@@ -1,6 +1,7 @@
 // Sema stage for pit::driver: declare + resolve + rendered diagnostics.
 #include <pit/driver/driver.hpp>
 
+#include <pit/sema/check.hpp>
 #include <pit/sema/context.hpp>
 #include <pit/sema/decl_gather.hpp>
 #include <pit/sema/declare.hpp>
@@ -63,6 +64,9 @@ analyze(const ast::tree &tree,
   scope.push();
   pit::sema::collect_declarations(cx, file, module, items, scope);
   pit::sema::resolve_signatures(cx, tree, file, module, scope, token_text);
+
+  if (!cx.diags.has_errors())
+    pit::sema::check_bodies(cx, tree, file, module, scope, token_text);
   scope.pop();
 
   if (!cx.diags.has_errors())

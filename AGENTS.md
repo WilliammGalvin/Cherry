@@ -95,6 +95,12 @@ here.
   fails with `entry_not_found` unless `source_dir/entry` exists. `entry` is
   otherwise informational: linking keys off the `main` symbol, and the driver
   rejects `exe` output with no `main`.
+- `pit::sema` runs in full on every build (`src/pit/sema/check.cpp`):
+  signatures first, then body checking (declared-before-use with block
+  scoping, call arity/argument compatibility, assignment and return
+  compatibility, boolean conditions, loop discipline) — all reported as
+  `path:line:col` diagnostics with notes. Codegen errors carry the same
+  locations via `format_location`.
 - `examples/build_sys_test/` is the canonical fixture (dot manifest +
   parseable `fn main(): void { ... }` files). `examples/pit/*.pit` and most of
   `stdlib/` still use `@import`/`try`/`!void` future syntax the current parser
@@ -109,15 +115,18 @@ here.
   `(tag, tok, node, node)` / `(tag, tok, extra, extra)` overloads, and
   `operator[]` returns a `node` by value. `node_id::root == node_id::none == 0`
   is intentional-ish; don't rely on distinguishing them.
-- `codegen` (`src/pit/codegen/`) supports the one-file-plus subset: top-level
-  `fn` + `extern fn` decls, params, `const`/`var` locals, `=`/`op=`
-  assignment, integer arithmetic, calls with int/pointer args, string
-  literals (NUL-terminated globals), and `return`/expr statements. Types:
-  `void`, `i32`/`i64`/`u32`/`u64`/`u8`, `bool`, `*T`. One LLVM module per
-  whole program: `generate` takes all translation units, declares every
-  function first (so cross-file calls resolve), then emits bodies — string
-  globals get program-unique names. Two codegen targets: native (host
-  triple) and
+- `codegen` (`src/pit/codegen/`) supports: top-level `fn` + `extern fn`
+  decls, params, `const`/`var` locals with block scoping and shadowing,
+  `=`/`op=` assignment, integer and float arithmetic, string literals
+  (NUL-terminated globals), char literals, and `return`/expr statements;
+  `if`/`else` with merge blocks, `while`/`for` loops with `break`/`continue`
+  (for-steps run on `continue`). Types: `void`, `i32`/`i64`/`u32`/`u64`/`u8`,
+  `bool`, `f32`/`f64`, `*T` (mixed int/float converts like C; unsigned
+  comparisons use signed predicates — documented limitation). One LLVM
+  module per whole program: `generate` takes all translation units,
+  declares every function first (so cross-file calls resolve), then emits
+  bodies — string globals get program-unique names. Two codegen targets:
+  native (host triple) and
   wasm32 (`wasm32-unknown-unknown` + canonical datalayout, via `build
   --target wasm32`). The wasm link is `clang -nostdlib --no-entry
   --export-all --allow-undefined`, so `extern fn` decls become `env` imports

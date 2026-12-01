@@ -1,4 +1,5 @@
 add_library(pit_sema
+  check.cpp
   context.cpp
   declare.cpp
   intern_table.cpp
@@ -13,6 +14,7 @@ target_sources(pit_sema PUBLIC
   BASE_DIRS ${PROJECT_SOURCE_DIR}/src
   FILES
       arena.hpp
+      check.hpp
       context.hpp
       decl_gather.hpp
       declare.hpp

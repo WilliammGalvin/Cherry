@@ -272,6 +272,45 @@ int test_sema_failures() {
     CHERRY_CHECK(!pit::driver::compile(opts, sm).ok());
   }
 
+  // Body checking: use-before-declare, return mismatch, bad calls.
+  auto expect_sema_fail = [&](const char *name, std::string_view text,
+                              std::string_view needle) {
+    // Lex/parse inline, then inspect analyze() diagnostics.
+    common::io::source_info info{std::string_view{}, text};
+    pit::lex::lexer lx(0, info);
+    if (!static_cast<bool>(lx.lex()))
+      return false;
+    pit::parse::parser p(std::span<const common::lexing::token>(
+        lx.tokens().data(), lx.tokens().size()));
+    auto parsed = p.parse();
+    if (!parsed)
+      return false;
+    auto res = pit::driver::analyze(
+        *parsed,
+        std::span<const common::lexing::token>(lx.tokens().data(),
+                                               lx.tokens().size()),
+        text, name);
+    if (res.has_value())
+      return false;
+    for (const auto &msg : res.error()) {
+      if (msg.find(needle) != std::string::npos)
+        return true;
+    }
+    return false;
+  };
+
+  CHERRY_CHECK(expect_sema_fail(
+      "use.pit", "fn f(): void {\n  x = 1;\n}\n", "unknown variable"));
+  CHERRY_CHECK(expect_sema_fail(
+      "ret.pit", "fn f(): i32 {\n  return \"s\";\n}\n", "cannot return"));
+  CHERRY_CHECK(expect_sema_fail(
+      "arity.pit",
+      "extern fn puts(*u8 s): i32;\nfn f(): void {\n  puts();\n}\n",
+      "wrong number of arguments"));
+  CHERRY_CHECK(expect_sema_fail(
+      "cond.pit", "fn f(): void {\n  if 1 {\n  }\n}\n",
+      "condition must be a boolean"));
+
   return cherry_test::report("driver-sema");
 }
 
