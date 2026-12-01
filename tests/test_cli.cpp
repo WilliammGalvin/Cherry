@@ -8,8 +8,10 @@
 #include <system_error>
 #include <vector>
 
+#include <cstdio>
 #include <cstdlib>
 #include <sys/wait.h>
+#include <unistd.h>
 
 namespace {
 
@@ -21,11 +23,32 @@ const char *fixture_dir() {
   return dir.c_str();
 }
 
+// Handlers print to stdout directly (petal handlers receive no stream),
+// so capture fd 1 around the call and fold it into `out`.
 int invoke(std::ostringstream &out, std::ostringstream &err,
            std::initializer_list<const char *> args) {
+  int fds[2] = {-1, -1};
+  if (::pipe(fds) != 0)
+    return 99;
+  std::fflush(stdout);
+  const int saved = ::dup(STDOUT_FILENO);
+  ::dup2(fds[1], STDOUT_FILENO);
+  ::close(fds[1]);
+
   std::vector<const char *> argv(args);
-  return orchard::cli::app::run(static_cast<int>(argv.size()), argv.data(),
-                                 out, err);
+  const int rc = orchard::cli::app::run(static_cast<int>(argv.size()),
+                                        argv.data(), out, err);
+
+  std::fflush(stdout);
+  ::dup2(saved, STDOUT_FILENO);
+  ::close(saved);
+
+  char buf[4096];
+  ssize_t got = 0;
+  while ((got = ::read(fds[0], buf, sizeof(buf))) > 0)
+    out.write(buf, static_cast<std::streamsize>(got));
+  ::close(fds[0]);
+  return rc;
 }
 
 int test_help_and_version() {
@@ -50,7 +73,6 @@ int test_help_and_version() {
   CHERRY_CHECK(invoke(out, err, {"orchard", "--version"}) == 0);
   CHERRY_CHECK(out.str().find("0.1.0") != std::string::npos);
 
-  cherry_test::active = nullptr;
   return cherry_test::report("cli-help");
 }
 
@@ -63,7 +85,6 @@ int test_unknown_command() {
   CHERRY_CHECK(rc != 0);
   CHERRY_CHECK(err.str().find("unknown command") != std::string::npos);
 
-  cherry_test::active = nullptr;
   return cherry_test::report("cli-unknown");
 }
 
@@ -79,7 +100,6 @@ int test_check_fixture() {
   CHERRY_CHECK(invoke(out2, err2, {"orchard", "check", "/definitely/missing"}) !=
                0);
 
-  cherry_test::active = nullptr;
   return cherry_test::report("cli-check");
 }
 
@@ -151,7 +171,6 @@ int test_build_fixture() {
                        "--force", fixture_dir()}) == 0);
   CHERRY_CHECK(out9.str().find("kw_func") != std::string::npos);
 
-  cherry_test::active = nullptr;
   return cherry_test::report("cli-build");
 }
 
@@ -176,7 +195,6 @@ int test_run_fixture() {
                          fixture_dir()}) == 0);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("cli-run");
 }
 

@@ -49,6 +49,8 @@ private:
 
   lex_result _lex_string_literal();
 
+  lex_result _lex_char_literal();
+
   lex_result _lex_symbol();
 
   void _push_token(token_type type, std::uint32_t start) {

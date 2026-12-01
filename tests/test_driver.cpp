@@ -43,7 +43,6 @@ int test_lex_parse_ok() {
       CHERRY_CHECK(parsed->tree.items().size() == 1);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("driver-ok");
 }
 
@@ -67,7 +66,6 @@ int test_lex_parse_fail() {
     CHERRY_CHECK(false);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("driver-fail");
 }
 
@@ -104,7 +102,6 @@ int test_compile_stop_after_lex() {
   no_main.output_path = dir / "nomain";
   CHERRY_CHECK(!pit::driver::compile(no_main, sm).ok());
 
-  cherry_test::active = nullptr;
   return cherry_test::report("driver-compile");
 }
 
@@ -128,7 +125,6 @@ int test_build_and_run_exe() {
   const int status = std::system(cmd.c_str());
   CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
 
-  cherry_test::active = nullptr;
   return cherry_test::report("driver-exe");
 }
 
@@ -162,8 +158,42 @@ int test_wasm_magic_bytes() {
                  magic[3] == 109);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("driver-wasm");
+}
+
+int test_for_float_char_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "modern.pit", "extern fn putchar(i32 c): i32;\n"
+                    "fn main(): i32 {\n"
+                    "  i32 total = 0;\n"
+                    "  for i32 i = 1; i <= 5; i = i + 1 {\n"
+                    "    total = total + i;\n"
+                    "  }\n"
+                    "  const f64 x = 0.5 + 0.5;\n"
+                    "  if x == 1.0 {\n"
+                    "    putchar('A');\n"
+                    "    putchar(10);\n"
+                    "    return total;\n"
+                    "  }\n"
+                    "  return 0;\n"
+                    "}"));
+  opts.output_path = dir / "modern";
+  CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+
+  const std::string cmd = "'" + (dir / "modern").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 15);
+
+  return cherry_test::report("driver-modern");
 }
 
 int test_control_flow_runs() {
@@ -203,7 +233,6 @@ int test_control_flow_runs() {
   const int status = std::system(cmd.c_str());
   CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 55);
 
-  cherry_test::active = nullptr;
   return cherry_test::report("driver-flow");
 }
 
@@ -243,7 +272,6 @@ int test_sema_failures() {
     CHERRY_CHECK(!pit::driver::compile(opts, sm).ok());
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("driver-sema");
 }
 
@@ -278,7 +306,6 @@ int test_stop_after_stages() {
     CHERRY_CHECK(std::filesystem::exists(dir / "stages.ll"));
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("driver-stages");
 }
 
@@ -319,7 +346,6 @@ int test_extern_print_stdout() {  cherry_test::counter c;
   }
   CHERRY_CHECK(captured.find("hello pit") != std::string::npos);
 
-  cherry_test::active = nullptr;
   return cherry_test::report("driver-print");
 }
 
@@ -333,6 +359,7 @@ int main() {
   failures += test_build_and_run_exe();
   failures += test_wasm_magic_bytes();
   failures += test_control_flow_runs();
+  failures += test_for_float_char_runs();
   failures += test_sema_failures();
   failures += test_stop_after_stages();
   failures += test_extern_print_stdout();

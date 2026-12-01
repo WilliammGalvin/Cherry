@@ -39,7 +39,6 @@ int test_fn_decl() {
     CHERRY_CHECK(res->tag(root) == pit::ast::node_tag::fn_decl);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("parse-fn");
 }
 
@@ -67,7 +66,6 @@ int test_statements_exprs() {
       parse_text("fn f(i32 x): i32 { return x; }", held, info);
   CHERRY_CHECK(local_res.has_value());
 
-  cherry_test::active = nullptr;
   return cherry_test::report("parse-stmts");
 }
 
@@ -86,7 +84,6 @@ int test_errors() {
   if (empty)
     CHERRY_CHECK(empty->items().empty());
 
-  cherry_test::active = nullptr;
   return cherry_test::report("parse-errors");
 }
 
@@ -114,8 +111,46 @@ int test_extern_decl() {
   // Pointer-to-pointer parses.
   CHERRY_CHECK(parse_text("extern fn f(**u8 p): void;", held, info).has_value());
 
-  cherry_test::active = nullptr;
   return cherry_test::report("parse-extern");
+}
+
+int test_for_and_literals() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::vector<common::lexing::token> held;
+  common::io::source_info info;
+
+  auto res = parse_text("fn f(): i32 {\n"
+                        "  i32 total = 0;\n"
+                        "  for i32 i = 1; i <= 10; i = i + 1 {\n"
+                        "    total = total + i;\n"
+                        "  }\n"
+                        "  return total;\n"
+                        "}",
+                        held, info);
+  CHERRY_CHECK(res.has_value());
+  if (res) {
+    bool saw_for = false;
+    for (std::uint32_t i = 0; i < res->node_count(); ++i) {
+      if (res->tag(static_cast<pit::ast::node_id>(i)) ==
+                   pit::ast::node_tag::for_stmt)
+        saw_for = true;
+    }
+    CHERRY_CHECK(saw_for);
+  }
+
+  CHERRY_CHECK(parse_text("fn f(): f64 { return 1.5; }", held, info).has_value());
+  CHERRY_CHECK(parse_text("extern fn putchar(i32 c): i32;", held, info).has_value());
+  CHERRY_CHECK(parse_text("fn f(): void { putchar('A'); }", held, info).has_value());
+
+  // Missing step and missing semicolons are errors.
+  CHERRY_CHECK(
+      !parse_text("fn f(): void { for i32 i = 0; i < 1 { } }", held, info).has_value());
+  CHERRY_CHECK(
+      !parse_text("fn f(): void { for i32 i = 0 i < 1; i = i + 1 { } }", held, info).has_value());
+
+  return cherry_test::report("parse-for");
 }
 
 } // namespace
@@ -126,5 +161,6 @@ int main() {
   failures += test_statements_exprs();
   failures += test_errors();
   failures += test_extern_decl();
+  failures += test_for_and_literals();
   return failures == 0 ? 0 : 1;
 }

@@ -24,7 +24,6 @@ int test_intern_table() {
   CHERRY_CHECK(table.text(a) == "hello");
   CHERRY_CHECK(table.text(d) == "world");
 
-  cherry_test::active = nullptr;
   return cherry_test::report("sema-intern");
 }
 
@@ -53,7 +52,6 @@ int test_type_table() {
   CHERRY_CHECK(!types.coerces(pit::sema::type_id::i16, pit::sema::type_id::i8));
   CHERRY_CHECK(types.coerces(pit::sema::type_id::f32, pit::sema::type_id::f64));
 
-  cherry_test::active = nullptr;
   return cherry_test::report("sema-types");
 }
 
@@ -80,7 +78,6 @@ int test_scope_and_context() {
   CHERRY_CHECK(cx.builtin_type(cx.names.intern("nope")) ==
                pit::sema::type_id::invalid);
 
-  cherry_test::active = nullptr;
   return cherry_test::report("sema-scope");
 }
 

@@ -264,6 +264,8 @@ ast::node_id parser::parse_stmt() {
     return parse_if();
   case token_type::kw_while:
     return parse_while();
+  case token_type::kw_for:
+    return parse_for();
   case token_type::left_brace:
     return parse_block();
   case token_type::kw_return: {
@@ -350,6 +352,30 @@ ast::node_id parser::parse_while() {
   return tree_.add(ast::node_tag::while_stmt, tok, condition, body);
 }
 
+ast::node_id parser::parse_for() {
+  const auto tok = expect(token_type::kw_for, "'for'");
+
+  ast::node_id init = ast::node_id::none;
+  if (starts_declaration()) {
+    init = parse_local_decl();
+    expect(token_type::semi_colon, "';' after for-loop initializer");
+  } else {
+    init = parse_assign_or_expr_stmt();
+    expect(token_type::semi_colon, "';' after for-loop initializer");
+  }
+
+  const auto condition = parse_expr();
+  expect(token_type::semi_colon, "';' after for-loop condition");
+
+  const auto step = parse_assign_or_expr_stmt();
+  const auto body = parse_block();
+
+  const auto extra =
+      tree_.add_extra(ast::for_extra{condition, step, body});
+  return tree_.add(ast::node_tag::for_stmt, tok, init,
+                   static_cast<ast::node_id>(extra));
+}
+
 ast::node_id parser::parse_return() {
   const auto tok = expect(token_type::kw_return, "'return'");
 
@@ -427,6 +453,8 @@ ast::node_id parser::parse_primary() {
     return tree_.add(ast::node_tag::float_literal, advance());
   case token_type::string_literal:
     return tree_.add(ast::node_tag::string_literal, advance());
+  case token_type::char_literal:
+    return tree_.add(ast::node_tag::char_literal, advance());
   case token_type::boolean_literal_true:
   case token_type::boolean_literal_false:
     return tree_.add(ast::node_tag::bool_literal, advance());

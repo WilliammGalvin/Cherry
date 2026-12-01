@@ -24,7 +24,6 @@ int test_predicates() {
                !is_whitespace('x'));
   CHERRY_CHECK(is_punct(';') && !is_punct('a'));
 
-  cherry_test::active = nullptr;
   return cherry_test::report("cursor-predicates");
 }
 
@@ -66,7 +65,6 @@ int test_cursor_basics() {
   }
   CHERRY_CHECK(threw);
 
-  cherry_test::active = nullptr;
   return cherry_test::report("cursor-basics");
 }
 

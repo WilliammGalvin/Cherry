@@ -48,7 +48,6 @@ int test_scan_valid() {
                  !proj.modules()[0].files.empty());
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("project-valid");
 }
 
@@ -81,7 +80,6 @@ int test_manifest_forms() {
   orchard::project broken_proj(broken);
   CHERRY_CHECK(!broken_proj.scan().has_value());
 
-  cherry_test::active = nullptr;
   return cherry_test::report("project-manifest");
 }
 
@@ -122,7 +120,6 @@ int test_missing_layout() {  cherry_test::counter c;
   if (!bad_entry_res)
     CHERRY_CHECK(bad_entry_res.error() == orchard::project_error::entry_not_found);
 
-  cherry_test::active = nullptr;
   return cherry_test::report("project-layout");
 }
 

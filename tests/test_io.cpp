@@ -41,7 +41,6 @@ int test_source_manager() {
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
 
-  cherry_test::active = nullptr;
   return cherry_test::report("io-source-manager");
 }
 
@@ -73,7 +72,6 @@ int test_read_source_file() {
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
 
-  cherry_test::active = nullptr;
   return cherry_test::report("io-read-file");
 }
 

@@ -16,6 +16,7 @@ enum class token_type : common::lexing::base_token_type {
   integer_literal,
   float_literal,
   string_literal,
+  char_literal,
   boolean_literal_true,
   boolean_literal_false,
 
@@ -117,6 +118,8 @@ constexpr std::string_view token_type_to_str(token_type type) noexcept {
     return "float_literal";
   case token_type::string_literal:
     return "string_literal";
+  case token_type::char_literal:
+    return "char_literal";
   case token_type::boolean_literal_true:
     return "boolean_literal_true";
   case token_type::boolean_literal_false:

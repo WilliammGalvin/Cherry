@@ -42,6 +42,7 @@ enum class node_tag : tag_type {
   if_simple,
   if_full,
   while_stmt,
+  for_stmt,
   defer_stmt,
   errdefer_stmt,
   expr_stmt,

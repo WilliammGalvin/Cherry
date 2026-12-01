@@ -29,14 +29,16 @@ inline void check(bool cond, std::string_view expr, const char *file, int line,
 }
 
 inline int report(const char *name) {
-  if (active == nullptr)
+  counter *seen = active;
+  active = nullptr;
+  if (seen == nullptr)
     return 0;
-  if (active->failures == 0) {
-    std::printf("ok %s (%d checks)\n", name, active->checks);
+  if (seen->failures == 0) {
+    std::printf("ok %s (%d checks)\n", name, seen->checks);
     return 0;
   }
-  std::printf("FAILED %s (%d failures / %d checks)\n", name, active->failures,
-              active->checks);
+  std::printf("FAILED %s (%d failures / %d checks)\n", name, seen->failures,
+              seen->checks);
   return 1;
 }
 

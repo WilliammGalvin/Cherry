@@ -71,7 +71,6 @@ int test_main_i32() {
     CHERRY_CHECK(ir.find("ret i32 0") != std::string::npos);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("codegen-main-i32");
 }
 
@@ -98,7 +97,6 @@ int test_main_void() {
     CHERRY_CHECK(ir.find("ret void") != std::string::npos);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("codegen-main-void");
 }
 
@@ -125,7 +123,6 @@ int test_neg_and_multi_fn() {
     CHERRY_CHECK(ir.find("@other") != std::string::npos);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("codegen-neg-multi");
 }
 
@@ -153,7 +150,6 @@ int test_extern_puts() {  cherry_test::counter c;
     CHERRY_CHECK(ir.find("hi") != std::string::npos);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("codegen-extern");
 }
 
@@ -185,7 +181,6 @@ int test_params_and_locals() {
     CHERRY_CHECK(ir.find("ret i32") != std::string::npos);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("codegen-vars");
 }
 
@@ -233,7 +228,6 @@ int test_branches_and_loops() {
     CHERRY_CHECK(ir.find("br i1") != std::string::npos);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("codegen-flow");
 }
 
@@ -241,9 +235,12 @@ int test_bool_logic() {
   cherry_test::counter c;
   cherry_test::active = &c;
 
-  auto f = lex_parse("fn main(): i32 {\n"
+  auto f = lex_parse("fn neg(bool b): bool {\n"
+                     "  return !b;\n"
+                     "}\n"
+                     "fn main(): i32 {\n"
                      "  const bool t = true;\n"
-                     "  const bool g = t && !false || true;\n"
+                     "  const bool g = neg(t) && true || false;\n"
                      "  if g {\n"
                      "    return 1;\n"
                      "  }\n"
@@ -267,7 +264,6 @@ int test_bool_logic() {
     CHERRY_CHECK(ir.find("xor i1") != std::string::npos);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("codegen-bool");
 }
 
@@ -296,7 +292,6 @@ int test_wasm_triple() {  cherry_test::counter c;
     CHERRY_CHECK(ir.find("declare i32 @puts(ptr") != std::string::npos);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("codegen-wasm");
 }
 
@@ -366,7 +361,6 @@ int test_codegen_errors() {
     }
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("codegen-errors");
 }
 

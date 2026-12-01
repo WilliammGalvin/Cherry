@@ -72,6 +72,7 @@ private:
   ast::node_id parse_assign_or_expr_stmt();
   ast::node_id parse_if();
   ast::node_id parse_while();
+  ast::node_id parse_for();
   ast::node_id parse_return();
 
   // --- expressions --------------------------------------------------------

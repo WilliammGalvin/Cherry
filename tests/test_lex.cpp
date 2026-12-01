@@ -33,8 +33,8 @@ int test_keywords_identifiers() {
   cherry_test::active = &c;
 
   const auto types = lex_types("fn foo const bar if else while for return");
-  CHERRY_CHECK(types.size() == 9);
-  if (types.size() == 9) {
+  CHERRY_CHECK(types.size() == 10);
+  if (types.size() == 10) {
     CHERRY_CHECK(types[0] == token_type::kw_func);
     CHERRY_CHECK(types[1] == token_type::identifier);
     CHERRY_CHECK(types[2] == token_type::kw_const);
@@ -43,7 +43,8 @@ int test_keywords_identifiers() {
     CHERRY_CHECK(types[5] == token_type::kw_else);
     CHERRY_CHECK(types[6] == token_type::kw_while);
     CHERRY_CHECK(types[7] == token_type::kw_for);
-    CHERRY_CHECK(types[8] == token_type::eof);
+    CHERRY_CHECK(types[8] == token_type::kw_return);
+    CHERRY_CHECK(types[9] == token_type::eof);
   }
   {
     const auto ext = lex_types("extern fn");
@@ -55,7 +56,6 @@ int test_keywords_identifiers() {
                    token_type::identifier) == token_type::kw_func);
   CHERRY_CHECK(!pit::lex::keyword_from_text("nope").has_value());
 
-  cherry_test::active = nullptr;
   return cherry_test::report("lex-keywords");
 }
 
@@ -104,8 +104,38 @@ int test_literals() {
     CHERRY_CHECK(!lx.lex());
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("lex-literals");
+}
+
+int test_char_literals() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  {
+    const auto types = lex_types("'a' 'Z' '\\n' '\\\\'");
+    CHERRY_CHECK(types.size() == 5);
+    for (std::size_t i = 0; i + 1 < types.size(); ++i)
+      CHERRY_CHECK(types[i] == token_type::char_literal);
+    if (!types.empty())
+      CHERRY_CHECK(types.back() == token_type::eof);
+  }
+  {
+    common::io::source_info info;
+    auto lx = make_lexer("'ab'", info);
+    CHERRY_CHECK(!lx.lex());
+  }
+  {
+    common::io::source_info info;
+    auto lx = make_lexer("'a", info);
+    CHERRY_CHECK(!lx.lex());
+  }
+  {
+    common::io::source_info info;
+    auto lx = make_lexer("'\\q'", info);
+    CHERRY_CHECK(!lx.lex());
+  }
+
+  return cherry_test::report("lex-char");
 }
 
 int test_symbols_comments_directives() {
@@ -135,7 +165,6 @@ int test_symbols_comments_directives() {
     CHERRY_CHECK(lex_types("&&").size() == 2);
   }
 
-  cherry_test::active = nullptr;
   return cherry_test::report("lex-symbols");
 }
 
@@ -145,6 +174,7 @@ int main() {
   int failures = 0;
   failures += test_keywords_identifiers();
   failures += test_literals();
+  failures += test_char_literals();
   failures += test_symbols_comments_directives();
   return failures == 0 ? 0 : 1;
 }

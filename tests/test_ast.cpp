@@ -34,7 +34,6 @@ int test_tree_basics() {
   CHERRY_CHECK(static_cast<std::uint32_t>(back.args.start) ==
                static_cast<std::uint32_t>(range.start));
 
-  cherry_test::active = nullptr;
   return cherry_test::report("ast-tree");
 }
 

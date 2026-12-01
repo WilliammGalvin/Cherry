@@ -48,6 +48,8 @@ std::string_view node_tag_name(pit::ast::node_tag tag) {
     return "if_full";
   case node_tag::while_stmt:
     return "while_stmt";
+  case node_tag::for_stmt:
+    return "for_stmt";
   case node_tag::return_stmt:
     return "return_stmt";
   case node_tag::break_stmt:
@@ -58,6 +60,10 @@ std::string_view node_tag_name(pit::ast::node_tag tag) {
     return "int_literal";
   case node_tag::string_literal:
     return "string_literal";
+  case node_tag::char_literal:
+    return "char_literal";
+  case node_tag::float_literal:
+    return "float_literal";
   case node_tag::bool_literal:
     return "bool_literal";
   case node_tag::identifier:

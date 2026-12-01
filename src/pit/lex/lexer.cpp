@@ -45,6 +45,13 @@ std::expected<void, lex_error> lexer::lex() {
       continue;
     }
 
+    if (c == '\'') {
+      const auto result = _lex_char_literal();
+      if (!result)
+        return std::unexpected{result.error()};
+      continue;
+    }
+
     if (c == '@') {
       const auto result = _lex_directive();
       if (!result)
@@ -103,6 +110,56 @@ lexer::lex_result lexer::_lex_directive() {
   const auto start = static_cast<std::uint32_t>(_cursor.offset());
   _cursor.advance_while(is_ident_continue);
   _push_token(token_type::directive, start);
+  return {};
+}
+
+namespace {
+
+bool is_char_escape(char c) {
+  switch (c) {
+  case 'n':
+  case 't':
+  case 'r':
+  case '0':
+  case '\\':
+  case '\'':
+  case '"':
+    return true;
+  default:
+    return false;
+  }
+}
+
+} // namespace
+
+lexer::lex_result lexer::_lex_char_literal() {
+  const lex_error malformed =
+      _error_here(lex_error_kind::unexpected_character);
+
+  _cursor.advance(); // opening quote
+  const auto start = static_cast<std::uint32_t>(_cursor.offset());
+
+  if (_cursor.at_end())
+    return std::unexpected{malformed};
+
+  if (_cursor.peek() == '\\') {
+    _cursor.advance(); // backslash
+    if (_cursor.at_end() || !is_char_escape(_cursor.peek()))
+      return std::unexpected{
+          _error_here(lex_error_kind::invalid_escape_sequence)};
+    _cursor.advance(); // escaped character
+  } else if (_cursor.peek() == '\n' || _cursor.peek() == '\'') {
+    return std::unexpected{malformed};
+  } else {
+    _cursor.advance(); // single character
+  }
+
+  const auto stop = static_cast<std::uint32_t>(_cursor.offset());
+  if (_cursor.at_end() || _cursor.peek() != '\'')
+    return std::unexpected{malformed};
+  _cursor.advance(); // closing quote
+
+  _push_token(token_type::char_literal, start, stop);
   return {};
 }
 
