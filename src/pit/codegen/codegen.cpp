@@ -1,6 +1,7 @@
 #include <pit/ast/extra.hpp>
 #include <pit/ast/node_tag.hpp>
 #include <pit/codegen/codegen.hpp>
+#include <pit/lex/token_type.hpp>
 
 #include <charconv>
 #include <cstdint>
@@ -17,6 +18,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Type.h>
 #include <llvm/IR/Verifier.h>
+#include <llvm/IR/CFG.h>
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
 
@@ -30,6 +32,11 @@ using ast::token_id;
 
 struct scope_entry {
   llvm::AllocaInst *slot;
+};
+
+struct loop_info {
+  llvm::BasicBlock *cond;
+  llvm::BasicBlock *exit;
 };
 
 class generator {
@@ -73,6 +80,7 @@ private:
   std::string_view _text;
   std::unordered_map<std::string, llvm::Function *> _functions;
   std::unordered_map<std::string, scope_entry> _scope;
+  std::vector<loop_info> _loops;
   std::uint32_t _string_counter{0};
 
   std::string_view spelling(token_id tok) const {
@@ -119,6 +127,28 @@ private:
   }
 
   static bool is_int_type(llvm::Type *ty) { return ty->isIntegerTy(); }
+
+  static bool is_bool_type(llvm::Type *ty) { return ty->isIntegerTy(1); }
+
+  bool is_true_literal(node_id n) const {
+    const auto i = static_cast<std::uint32_t>(_tree->main_token(n));
+    return i < _tokens.size() &&
+           static_cast<pit::lex::token_type>(_tokens[i].type) ==
+               pit::lex::token_type::boolean_literal_true;
+  }
+
+  // Conditions must be i1; the language treats only booleans as truthy.
+  llvm::Value *emit_cond(node_id n, llvm::IRBuilder<> &builder,
+                         std::string &error) {
+    llvm::Value *v = emit_value(n, builder, error);
+    if (v == nullptr)
+      return nullptr;
+    if (!is_bool_type(v->getType())) {
+      error = "condition must be a boolean";
+      return nullptr;
+    }
+    return v;
+  }
 
   // Cast an integer value to ty, erroring when out of range or mismatched.
   llvm::Value *cast_int(llvm::Value *v, llvm::Type *ty, std::string &error) {
@@ -223,6 +253,9 @@ private:
     if (builder.GetInsertBlock()->getTerminator() == nullptr) {
       if (ret_ty->isVoidTy()) {
         builder.CreateRetVoid();
+      } else if (llvm::pred_empty(builder.GetInsertBlock())) {
+        // All paths returned; the merge block is unreachable.
+        builder.CreateUnreachable();
       } else {
         error = "function '" + name + "' is missing a return value";
         return false;
@@ -330,6 +363,101 @@ private:
       builder.CreateStore(v, it->second.slot);
       return true;
     }
+    case node_tag::if_simple: {
+      llvm::Value *cond =
+          emit_cond(_tree->lhs(stmt), builder, error);
+      if (cond == nullptr) {
+        error += " in 'if' in '" + fn_name + "'";
+        return false;
+      }
+      llvm::Function *fn = builder.GetInsertBlock()->getParent();
+      llvm::BasicBlock *then_bb =
+          llvm::BasicBlock::Create(_ctx, "if.then", fn);
+      llvm::BasicBlock *merge_bb =
+          llvm::BasicBlock::Create(_ctx, "if.end", fn);
+      builder.CreateCondBr(cond, then_bb, merge_bb);
+      builder.SetInsertPoint(then_bb);
+      if (!emit_block(_tree->rhs(stmt), builder, ret_ty, fn_name, error))
+        return false;
+      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+        builder.CreateBr(merge_bb);
+      builder.SetInsertPoint(merge_bb);
+      return true;
+    }
+    case node_tag::if_full: {
+      const auto extra =
+          _tree->extra<ast::if_extra>(_tree->rhs_extra(stmt));
+      llvm::Value *cond = emit_cond(_tree->lhs(stmt), builder, error);
+      if (cond == nullptr) {
+        error += " in 'if' in '" + fn_name + "'";
+        return false;
+      }
+      llvm::Function *fn = builder.GetInsertBlock()->getParent();
+      llvm::BasicBlock *then_bb =
+          llvm::BasicBlock::Create(_ctx, "if.then", fn);
+      llvm::BasicBlock *else_bb =
+          llvm::BasicBlock::Create(_ctx, "if.else", fn);
+      llvm::BasicBlock *merge_bb =
+          llvm::BasicBlock::Create(_ctx, "if.end", fn);
+      builder.CreateCondBr(cond, then_bb, else_bb);
+      builder.SetInsertPoint(then_bb);
+      if (!emit_block(extra.then_block, builder, ret_ty, fn_name, error))
+        return false;
+      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+        builder.CreateBr(merge_bb);
+      builder.SetInsertPoint(else_bb);
+      if (!emit_block(extra.else_block, builder, ret_ty, fn_name, error))
+        return false;
+      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+        builder.CreateBr(merge_bb);
+      builder.SetInsertPoint(merge_bb);
+      return true;
+    }
+    case node_tag::while_stmt: {
+      const auto cond_node = _tree->lhs(stmt);
+      const auto body_node = _tree->rhs(stmt);
+      llvm::Function *fn = builder.GetInsertBlock()->getParent();
+      llvm::BasicBlock *cond_bb =
+          llvm::BasicBlock::Create(_ctx, "while.cond", fn);
+      llvm::BasicBlock *body_bb =
+          llvm::BasicBlock::Create(_ctx, "while.body", fn);
+      llvm::BasicBlock *exit_bb =
+          llvm::BasicBlock::Create(_ctx, "while.end", fn);
+      builder.CreateBr(cond_bb);
+      builder.SetInsertPoint(cond_bb);
+      llvm::Value *cond = emit_cond(cond_node, builder, error);
+      if (cond == nullptr) {
+        error += " in 'while' in '" + fn_name + "'";
+        return false;
+      }
+      builder.CreateCondBr(cond, body_bb, exit_bb);
+      builder.SetInsertPoint(body_bb);
+      _loops.push_back(loop_info{cond_bb, exit_bb});
+      const bool ok = emit_block(body_node, builder, ret_ty, fn_name, error);
+      _loops.pop_back();
+      if (!ok)
+        return false;
+      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+        builder.CreateBr(cond_bb);
+      builder.SetInsertPoint(exit_bb);
+      return true;
+    }
+    case node_tag::break_stmt: {
+      if (_loops.empty()) {
+        error = "break outside of a loop";
+        return false;
+      }
+      builder.CreateBr(_loops.back().exit);
+      return true;
+    }
+    case node_tag::continue_stmt: {
+      if (_loops.empty()) {
+        error = "continue outside of a loop";
+        return false;
+      }
+      builder.CreateBr(_loops.back().cond);
+      return true;
+    }
     default:
       error = "statement is not supported yet in '" + fn_name + "'";
       return false;
@@ -373,6 +501,99 @@ private:
       }
       return builder.CreateLoad(it->second.slot->getAllocatedType(),
                                 it->second.slot, name);
+    }
+    case node_tag::bool_literal:
+      return llvm::ConstantInt::get(llvm::Type::getInt1Ty(_ctx),
+                                    is_true_literal(n) ? 1 : 0,
+                                    /*isSigned=*/false);
+    case node_tag::logical_not: {
+      llvm::Value *inner =
+          emit_value(_tree->lhs(n), builder, error);
+      if (inner == nullptr)
+        return nullptr;
+      if (!is_bool_type(inner->getType())) {
+        error = "'!' needs a boolean";
+        return nullptr;
+      }
+      return builder.CreateNot(inner);
+    }
+    case node_tag::eq:
+    case node_tag::ne:
+    case node_tag::lt:
+    case node_tag::le:
+    case node_tag::gt:
+    case node_tag::ge: {
+      // NOTE: signed predicates; u32/u64/u8 values above the signed range
+      // compare incorrectly. Threading signedness through is future work.
+      llvm::Value *lhs = emit_value(_tree->lhs(n), builder, error);
+      if (lhs == nullptr)
+        return nullptr;
+      llvm::Value *rhs = emit_value(_tree->rhs(n), builder, error);
+      if (rhs == nullptr)
+        return nullptr;
+      if (!is_int_type(lhs->getType()) || !is_int_type(rhs->getType())) {
+        error = "comparisons need integers";
+        return nullptr;
+      }
+      rhs = cast_int(rhs, lhs->getType(), error);
+      if (rhs == nullptr)
+        return nullptr;
+      using llvm::CmpInst;
+      switch (_tree->tag(n)) {
+      case node_tag::eq:
+        return builder.CreateICmp(CmpInst::ICMP_EQ, lhs, rhs);
+      case node_tag::ne:
+        return builder.CreateICmp(CmpInst::ICMP_NE, lhs, rhs);
+      case node_tag::lt:
+        return builder.CreateICmp(CmpInst::ICMP_SLT, lhs, rhs);
+      case node_tag::le:
+        return builder.CreateICmp(CmpInst::ICMP_SLE, lhs, rhs);
+      case node_tag::gt:
+        return builder.CreateICmp(CmpInst::ICMP_SGT, lhs, rhs);
+      default:
+        return builder.CreateICmp(CmpInst::ICMP_SGE, lhs, rhs);
+      }
+    }
+    case node_tag::logical_and:
+    case node_tag::logical_or: {
+      const bool is_and = _tree->tag(n) == node_tag::logical_and;
+      llvm::Function *fn = builder.GetInsertBlock()->getParent();
+      llvm::BasicBlock *rhs_bb = llvm::BasicBlock::Create(
+          _ctx, is_and ? "and.rhs" : "or.rhs", fn);
+      llvm::BasicBlock *merge_bb = llvm::BasicBlock::Create(
+          _ctx, is_and ? "and.end" : "or.end", fn);
+      llvm::Value *lhs = emit_value(_tree->lhs(n), builder, error);
+      if (lhs == nullptr)
+        return nullptr;
+      if (!is_bool_type(lhs->getType())) {
+        error = "logical operators need booleans";
+        return nullptr;
+      }
+      llvm::BasicBlock *lhs_bb = builder.GetInsertBlock();
+      // Short-circuit: only evaluate the right side when it matters.
+      if (is_and)
+        builder.CreateCondBr(lhs, rhs_bb, merge_bb);
+      else
+        builder.CreateCondBr(lhs, merge_bb, rhs_bb);
+      builder.SetInsertPoint(rhs_bb);
+      llvm::Value *rhs = emit_value(_tree->rhs(n), builder, error);
+      if (rhs == nullptr)
+        return nullptr;
+      if (!is_bool_type(rhs->getType())) {
+        error = "logical operators need booleans";
+        return nullptr;
+      }
+      llvm::BasicBlock *rhs_end = builder.GetInsertBlock();
+      builder.CreateBr(merge_bb);
+      builder.SetInsertPoint(merge_bb);
+      llvm::PHINode *phi =
+          builder.CreatePHI(llvm::Type::getInt1Ty(_ctx), 2);
+      phi->addIncoming(
+          llvm::ConstantInt::get(llvm::Type::getInt1Ty(_ctx),
+                                  is_and ? 0 : 1),
+          lhs_bb);
+      phi->addIncoming(rhs, rhs_end);
+      return phi;
     }
     case node_tag::string_literal:
       return emit_string(spelling_of(n), builder, error);

@@ -161,6 +161,47 @@ int test_wasm_magic_bytes() {
   return cherry_test::report("driver-wasm");
 }
 
+int test_control_flow_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "flow.pit", "fn max(i32 a, i32 b): i32 {\n"
+                  "  if a > b {\n"
+                  "    return a;\n"
+                  "  } else {\n"
+                  "    return b;\n"
+                  "  }\n"
+                  "}\n"
+                  "fn main(): i32 {\n"
+                  "  i32 total = 0;\n"
+                  "  i32 i = 1;\n"
+                  "  while i <= 10 {\n"
+                  "    total = total + i;\n"
+                  "    i = i + 1;\n"
+                  "    if total > 100 {\n"
+                  "      break;\n"
+                  "    }\n"
+                  "  }\n"
+                  "  return max(total, 0);\n"
+                  "}"));
+  opts.output_path = dir / "flow";
+  CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+
+  const std::string cmd = "'" + (dir / "flow").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 55);
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("driver-flow");
+}
+
 int test_extern_print_stdout() {  cherry_test::counter c;
   cherry_test::active = &c;
 
@@ -211,6 +252,7 @@ int main() {
   failures += test_compile_stop_after_lex();
   failures += test_build_and_run_exe();
   failures += test_wasm_magic_bytes();
+  failures += test_control_flow_runs();
   failures += test_extern_print_stdout();
   return failures == 0 ? 0 : 1;
 }

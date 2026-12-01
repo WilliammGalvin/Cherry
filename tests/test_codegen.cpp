@@ -174,8 +174,83 @@ int test_params_and_locals() {
   return cherry_test::report("codegen-vars");
 }
 
-int test_wasm_triple() {
+int test_branches_and_loops() {
   cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto f = lex_parse("fn max(i32 a, i32 b): i32 {\n"
+                     "  if a > b {\n"
+                     "    return a;\n"
+                     "  } else {\n"
+                     "    return b;\n"
+                     "  }\n"
+                     "}\n"
+                     "fn main(): i32 {\n"
+                     "  i32 total = 0;\n"
+                     "  i32 i = 1;\n"
+                     "  while i <= 10 {\n"
+                     "    if i == 5 {\n"
+                     "      i = i + 1;\n"
+                     "      continue;\n"
+                     "    }\n"
+                     "    total = total + i;\n"
+                     "    i = i + 1;\n"
+                     "  }\n"
+                     "  return max(total, 0);\n"
+                     "}");
+  CHERRY_CHECK(f.parsed);
+
+  llvm::LLVMContext ctx;
+  pit::codegen::codegen_input in{&f.tree,
+                                 std::span<const common::lexing::token>(
+                                     f.tokens.data(), f.tokens.size()),
+                                 f.info.text, "test"};
+  auto mod = pit::codegen::generate(ctx, in);
+  CHERRY_CHECK(mod.has_value());
+  if (mod) {
+    const std::string ir = print_module(**mod);
+    CHERRY_CHECK(ir.find("icmp sgt") != std::string::npos);
+    CHERRY_CHECK(ir.find("icmp sle") != std::string::npos);
+    CHERRY_CHECK(ir.find("icmp eq") != std::string::npos);
+    CHERRY_CHECK(ir.find("br i1") != std::string::npos);
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("codegen-flow");
+}
+
+int test_bool_logic() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto f = lex_parse("fn main(): i32 {\n"
+                     "  const bool t = true;\n"
+                     "  const bool g = t && !false || true;\n"
+                     "  if g {\n"
+                     "    return 1;\n"
+                     "  }\n"
+                     "  return 0;\n"
+                     "}");
+  CHERRY_CHECK(f.parsed);
+
+  llvm::LLVMContext ctx;
+  pit::codegen::codegen_input in{&f.tree,
+                                 std::span<const common::lexing::token>(
+                                     f.tokens.data(), f.tokens.size()),
+                                 f.info.text, "test"};
+  auto mod = pit::codegen::generate(ctx, in);
+  CHERRY_CHECK(mod.has_value());
+  if (mod) {
+    const std::string ir = print_module(**mod);
+    CHERRY_CHECK(ir.find("phi i1") != std::string::npos);
+    CHERRY_CHECK(ir.find("xor i1") != std::string::npos);
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("codegen-bool");
+}
+
+int test_wasm_triple() {  cherry_test::counter c;
   cherry_test::active = &c;
 
   auto f = lex_parse("extern fn puts(*u8 s): i32;\n"
@@ -224,6 +299,10 @@ int test_codegen_errors() {
   CHERRY_CHECK(expect_fail("fn f(): i32 { return y; }")); // unknown var
   CHERRY_CHECK(expect_fail("fn f(): i32 { x = 1; return 0; }")); // unknown var
   CHERRY_CHECK(expect_fail("fn f(): i32 { puts(\"x\"); return 0; }")); // unknown fn
+  CHERRY_CHECK(expect_fail("fn f(): i32 { if 1 { return 0; } return 1; }"));
+  CHERRY_CHECK(expect_fail("fn f(): i32 { while 1 { } return 0; }"));
+  CHERRY_CHECK(expect_fail("fn f(): void { break; }"));
+  CHERRY_CHECK(expect_fail("fn f(): i32 { return 1 && 0; }"));
 
   // Empty translation unit.
   {
@@ -249,6 +328,8 @@ int main() {
   failures += test_neg_and_multi_fn();
   failures += test_extern_puts();
   failures += test_params_and_locals();
+  failures += test_branches_and_loops();
+  failures += test_bool_logic();
   failures += test_wasm_triple();
   failures += test_codegen_errors();
   return failures == 0 ? 0 : 1;
