@@ -4,6 +4,7 @@
 #include <pit/driver/driver.hpp>
 
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <print>
 #include <string>
@@ -174,6 +175,83 @@ int exec_and_wait(const std::filesystem::path &exe) {
   return 128;
 }
 
+// Default wasm host: bridges env.puts/env.putchar to stdout, calls the
+// exported main, and exits with its return code. Written to a temp file so
+// `run --target wasm32` needs no installed scripts — just node.
+int run_wasm_with_node(const std::filesystem::path &wasm) {
+  if (std::system("node --version >/dev/null 2>&1") != 0) {
+    std::println("error: node is required to run wasm targets");
+    return 2;
+  }
+
+  static constexpr std::string_view shim = R"JS(import { readFile } from "node:fs/promises";
+const bytes = await readFile(process.argv[2]);
+let memory = null;
+const readStr = (ptr) => {
+  const view = new Uint8Array(memory.buffer);
+  let out = "";
+  for (let i = ptr; view[i] !== 0; i++) out += String.fromCharCode(view[i]);
+  return out;
+};
+const ns = {
+  env: {
+    puts: (ptr) => {
+      const s = readStr(ptr);
+      process.stdout.write(s + "\n");
+      return s.length;
+    },
+    putchar: (c) => {
+      process.stdout.write(String.fromCharCode(c));
+      return c;
+    },
+  },
+};
+const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), ns);
+memory = instance.exports.memory;
+if (typeof instance.exports.main !== "function") {
+  process.stderr.write("error: wasm module has no exported main\n");
+  process.exit(2);
+}
+const rc = instance.exports.main();
+process.exitCode = rc & 0xff;
+)JS";
+
+  const auto shim_path = std::filesystem::temp_directory_path() /
+                         ("cherry-run-" + std::to_string(::getpid()) + ".mjs");
+  {
+    std::error_code ec;
+    std::ofstream out(shim_path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      std::println("error: cannot write wasm runner");
+      return 2;
+    }
+    out << shim;
+    out.close();
+    (void)ec;
+  }
+
+  const std::string wasm_path = wasm.string();
+  const std::string shim_str = shim_path.string();
+  const pid_t pid = ::fork();
+  if (pid < 0) {
+    std::println("error: cannot fork to run node");
+    return 2;
+  }
+  if (pid == 0) {
+    ::execl("/usr/bin/env", "env", "node", shim_str.c_str(),
+            wasm_path.c_str(), static_cast<char *>(nullptr));
+    ::_exit(127); // execl failed
+  }
+  int status = 0;
+  while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  std::error_code ec;
+  std::filesystem::remove(shim_path, ec);
+  if (WIFEXITED(status))
+    return WEXITSTATUS(status);
+  return 128;
+}
+
 } // namespace
 
 int cmd_check(const petal::command_context &ctx) {
@@ -232,19 +310,15 @@ int cmd_run(const petal::command_context &ctx) {
                  ctx.value("target").value_or(""));
     return 2;
   }
-  if (*tgt != pit::driver::build_target::native) {
-    std::println("error: run only supports the native target;");
-    std::println("build the wasm module, then run it with node, e.g.");
-    std::println("  orchard build --target wasm32 <dir>");
-    std::println("  node run-wasm.mjs build/<project>.wasm");
-    return 2;
-  }
   build_request req;
   req.root = project_dir(ctx);
   req.force = force_rebuild(ctx);
+  req.target = *tgt;
   const auto built = do_build(req);
   if (built.exit_code != 0)
     return built.exit_code;
+  if (*tgt == pit::driver::build_target::wasm32)
+    return run_wasm_with_node(built.output);
   return exec_and_wait(built.output);
 }
 

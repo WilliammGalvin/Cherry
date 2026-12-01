@@ -167,13 +167,14 @@ int test_run_fixture() {
   CHERRY_CHECK(invoke(out2, err2,
                       {"orchard", "run", "/definitely/missing"}) != 0);
 
-  // run refuses wasm targets with a pointer to the node workflow.
-  std::ostringstream out3, err3;
-  const int wasm_rc = invoke(out3, err3,
-                             {"orchard", "run", "--target", "wasm32",
-                              fixture_dir()});
-  CHERRY_CHECK(wasm_rc != 0);
-  CHERRY_CHECK(out3.str().find("node") != std::string::npos);
+  // run --target wasm32 executes under node and forwards the exit code.
+  // Skip cleanly where node is unavailable.
+  if (std::system("node --version >/dev/null 2>&1") == 0) {
+    std::ostringstream out3, err3;
+    CHERRY_CHECK(invoke(out3, err3,
+                        {"orchard", "run", "--target", "wasm32",
+                         fixture_dir()}) == 0);
+  }
 
   cherry_test::active = nullptr;
   return cherry_test::report("cli-run");
