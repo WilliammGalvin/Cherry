@@ -336,13 +336,34 @@ int test_codegen_errors() {
     auto f = lex_parse("");
     CHERRY_CHECK(f.parsed);
     const pit::codegen::unit_input unit_vec[] = {{
-      &f.tree,
-      std::span<const common::lexing::token>(f.tokens.data(),
-                                             f.tokens.size()),
-      f.info.text,
-  }};
-  pit::codegen::codegen_input in{unit_vec, "test"};
+        &f.tree,
+        std::span<const common::lexing::token>(f.tokens.data(),
+                                               f.tokens.size()),
+        f.info.text,
+    }};
+    pit::codegen::codegen_input in{unit_vec, "test"};
     CHERRY_CHECK(!pit::codegen::generate(ctx, in).has_value());
+  }
+
+  // Located errors: unit index, node, and message.
+  {
+    auto f = lex_parse("fn main(): i32 { const i32 x = y; return x; }");
+    CHERRY_CHECK(f.parsed);
+    const pit::codegen::unit_input unit_vec[] = {{
+        &f.tree,
+        std::span<const common::lexing::token>(f.tokens.data(),
+                                               f.tokens.size()),
+        f.info.text,
+    }};
+    pit::codegen::codegen_input in{unit_vec, "test"};
+    auto mod = pit::codegen::generate(ctx, in);
+    CHERRY_CHECK(!mod.has_value());
+    if (!mod) {
+      CHERRY_CHECK(mod.error().unit == 0);
+      CHERRY_CHECK(mod.error().node != pit::ast::node_id::none);
+      CHERRY_CHECK(mod.error().message.find("unknown variable") !=
+                   std::string::npos);
+    }
   }
 
   cherry_test::active = nullptr;

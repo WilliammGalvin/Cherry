@@ -101,6 +101,35 @@ std::string_view node_tag_name(pit::ast::node_tag tag) {
 
 } // namespace
 
+std::string format_location(std::span<const common::lexing::token> tokens,
+                            std::string_view text, pit::ast::token_id token,
+                            std::string_view path) {
+  std::uint32_t offset = 0;
+  const auto i = static_cast<std::uint32_t>(token);
+  if (i < tokens.size())
+    offset = tokens[i].offset;
+
+  std::uint32_t line = 1;
+  std::uint32_t col = 1;
+  const std::uint32_t end =
+      offset < text.size() ? offset : static_cast<std::uint32_t>(text.size());
+  for (std::uint32_t at = 0; at < end; ++at) {
+    if (text[at] == '\n') {
+      ++line;
+      col = 1;
+    } else {
+      ++col;
+    }
+  }
+
+  std::string out(path);
+  out += ':';
+  out += std::to_string(line);
+  out += ':';
+  out += std::to_string(col);
+  return out;
+}
+
 void dump_tokens(std::span<const common::lexing::token> tokens,
                  std::string_view text) {
   for (std::uint32_t i = 0; i < tokens.size(); ++i) {

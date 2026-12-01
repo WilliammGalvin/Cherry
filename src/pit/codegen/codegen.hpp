@@ -27,13 +27,20 @@ struct unit_input {
   std::string_view source_text;
 };
 
+// Failure location: which unit and which AST node carried the error.
+struct codegen_error {
+  std::string message;
+  std::uint32_t unit{0};
+  ast::node_id node{ast::node_id::none};
+};
+
 struct codegen_input {
   std::span<const unit_input> units;
   std::string module_name{"cherry"};
   codegen_target target{codegen_target::native};
 };
 
-[[nodiscard]] std::expected<std::unique_ptr<llvm::Module>, std::string>
+[[nodiscard]] std::expected<std::unique_ptr<llvm::Module>, codegen_error>
 generate(llvm::LLVMContext &ctx, const codegen_input &in);
 
 } // namespace pit::codegen

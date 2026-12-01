@@ -14,43 +14,17 @@ namespace pit::driver {
 
 namespace {
 
-std::pair<std::uint32_t, std::uint32_t>
-line_col(std::string_view text, std::uint32_t offset) {
-  std::uint32_t line = 1;
-  std::uint32_t col = 1;
-  const std::uint32_t end =
-      offset < text.size() ? offset : static_cast<std::uint32_t>(text.size());
-  for (std::uint32_t i = 0; i < end; ++i) {
-    if (text[i] == '\n') {
-      ++line;
-      col = 1;
-    } else {
-      ++col;
-    }
-  }
-  return {line, col};
-}
-
 std::string render_one(const pit::sema::diagnostic &diag,
                        std::span<const common::lexing::token> tokens,
                        std::string_view text, std::string_view path) {
-  std::uint32_t offset = 0;
-  const auto idx = static_cast<std::uint32_t>(diag.token);
-  if (idx < tokens.size())
-    offset = tokens[idx].offset;
-
-  const auto [line, col] = line_col(text, offset);
   const char *sev = "error";
   if (diag.sev == pit::sema::severity::warning)
     sev = "warning";
   else if (diag.sev == pit::sema::severity::note)
     sev = "note";
 
-  std::string out(path);
-  out += ':';
-  out += std::to_string(line);
-  out += ':';
-  out += std::to_string(col);
+  std::string out =
+      pit::driver::format_location(tokens, text, diag.token, path);
   out += ": ";
   out += sev;
   out += ": ";

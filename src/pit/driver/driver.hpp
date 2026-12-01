@@ -52,6 +52,11 @@ void dump_tokens(std::span<const common::lexing::token> tokens,
 void dump_ast(const pit::ast::tree &tree,
               std::span<const common::lexing::token> tokens,
               std::string_view text);
+
+// "path:line:col" for an AST token. Used to render located diagnostics.
+std::string format_location(std::span<const common::lexing::token> tokens,
+                            std::string_view text, pit::ast::token_id token,
+                            std::string_view path);
 bool write_ir_to_file(const llvm::Module &mod,
                       const std::filesystem::path &ll, std::string &error);
 

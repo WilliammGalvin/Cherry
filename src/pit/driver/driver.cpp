@@ -173,7 +173,17 @@ compile_result compile(const compile_options &options,
   codegen::codegen_input in{cg_units, module_name, cg_target};
   auto combined = codegen::generate(ctx, in);
   if (!combined) {
-    std::fprintf(stderr, "codegen error: %s\n", combined.error().c_str());
+    const auto &err = combined.error();
+    std::string where = out_path.string() + ":1:1";
+    if (err.unit < units.size()) {
+      const auto &eu = units[err.unit];
+      const auto eu_info = sm.get_source(eu.id);
+      where = format_location(
+          std::span<const common::lexing::token>(eu.tokens), eu_info.text,
+          eu.tree.main_token(err.node), eu_info.path);
+    }
+    std::fprintf(stderr, "%s: error: %s\n", where.c_str(),
+                 err.message.c_str());
     return user_errors(1);
   }
 

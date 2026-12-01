@@ -49,19 +49,25 @@ public:
     std::string_view text;
   };
 
-  void set_unit(const unit_input &unit) {
+  void set_unit(const unit_input &unit, std::uint32_t index) {
     _cur.tree = unit.tree;
     _cur.tokens = unit.tokens;
     _cur.text = unit.source_text;
+    _err_unit = index;
   }
+
+  std::uint32_t err_unit() const { return _err_unit; }
+  node_id err_node() const { return _err_node; }
 
   bool run(std::span<const unit_input> units, std::string &error) {
     // Pass 1: declare every function in every unit so calls resolve
     // regardless of file or order.
     std::size_t roots = 0;
+    std::uint32_t ui = 0;
     for (const auto &unit : units) {
-      set_unit(unit);
+      set_unit(unit, ui++);
       for (node_id root : _cur.tree->items()) {
+        _err_node = root;
         const auto tag = _cur.tree->tag(root);
         if (tag != node_tag::fn_decl && tag != node_tag::extern_fn) {
           error = "only top-level functions are supported yet";
@@ -77,9 +83,11 @@ public:
       return false;
     }
     // Pass 2: emit bodies.
+    ui = 0;
     for (const auto &unit : units) {
-      set_unit(unit);
+      set_unit(unit, ui++);
       for (node_id root : _cur.tree->items()) {
+        _err_node = root;
         if (_cur.tree->tag(root) == node_tag::fn_decl) {
           if (!emit_body(root, error))
             return false;
@@ -97,6 +105,8 @@ private:
   std::unordered_map<std::string, scope_entry> _scope;
   std::vector<loop_info> _loops;
   std::uint32_t _string_counter{0};
+  std::uint32_t _err_unit{0};
+  node_id _err_node{node_id::none};
 
   std::string_view spelling(token_id tok) const {
     const auto i = static_cast<std::uint32_t>(tok);
@@ -113,6 +123,7 @@ private:
   }
 
   llvm::Type *resolve_type(node_id n, std::string &error) {
+    _err_node = n;
     switch (_cur.tree->tag(n)) {
     case node_tag::type_name: {
       const auto name = spelling_of(n);
@@ -297,6 +308,7 @@ private:
 
   bool emit_stmt(node_id stmt, llvm::IRBuilder<> &builder, llvm::Type *ret_ty,
                  const std::string &fn_name, std::string &error) {
+    _err_node = stmt;
     switch (_cur.tree->tag(stmt)) {
     case node_tag::return_stmt: {
       const auto value = _cur.tree->lhs(stmt);
@@ -481,6 +493,7 @@ private:
 
   llvm::Value *emit_value(node_id n, llvm::IRBuilder<> &builder,
                           std::string &error) {
+    _err_node = n;
     switch (_cur.tree->tag(n)) {
     case node_tag::int_literal: {
       const auto word = spelling_of(n);
@@ -754,10 +767,10 @@ private:
 
 } // namespace
 
-std::expected<std::unique_ptr<llvm::Module>, std::string>
+std::expected<std::unique_ptr<llvm::Module>, codegen_error>
 generate(llvm::LLVMContext &ctx, const codegen_input &in) {
   if (in.units.empty())
-    return std::unexpected<std::string>{"no translation units provided"};
+    return std::unexpected(codegen_error{"no translation units provided", 0, ast::node_id::none});
 
   auto mod = std::make_unique<llvm::Module>(in.module_name, ctx);
   if (in.target == codegen_target::wasm32) {
@@ -772,13 +785,14 @@ generate(llvm::LLVMContext &ctx, const codegen_input &in) {
 
   std::string error;
   if (!gen.run(in.units, error))
-    return std::unexpected(error);
+    return std::unexpected(
+        codegen_error{std::move(error), gen.err_unit(), gen.err_node()});
 
   std::string verify_msg;
   llvm::raw_string_ostream verify_out(verify_msg);
   if (llvm::verifyModule(*mod, &verify_out)) {
     verify_out.flush();
-    return std::unexpected<std::string>{"invalid IR: " + verify_msg};
+    return std::unexpected(codegen_error{"invalid IR: " + verify_msg, 0, gen.err_node()});
   }
 
   return mod;
