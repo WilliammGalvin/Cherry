@@ -4,6 +4,7 @@
 #include <pit/driver/driver.hpp>
 
 #include <filesystem>
+#include <optional>
 #include <print>
 #include <string>
 #include <system_error>
@@ -26,6 +27,16 @@ std::filesystem::path project_dir(const petal::command_context &ctx) {
 
 bool force_rebuild(const petal::command_context &ctx) {
   return ctx.flag("force");
+}
+
+std::optional<pit::driver::build_target>
+parse_target(const petal::command_context &ctx) {
+  const auto value = ctx.value("target");
+  if (!value.has_value() || value->empty() || *value == "native")
+    return pit::driver::build_target::native;
+  if (*value == "wasm32")
+    return pit::driver::build_target::wasm32;
+  return std::nullopt;
 }
 
 bool output_is_fresh(const project &proj,
@@ -60,7 +71,8 @@ struct build_result {
   std::filesystem::path output;
 };
 
-build_result do_build(const std::filesystem::path &root, bool force) {
+build_result do_build(const std::filesystem::path &root, bool force,
+                      pit::driver::build_target tgt) {
   project proj(root);
   if (auto res = proj.scan(); !res) {
     std::println("error: cannot load project");
@@ -70,7 +82,9 @@ build_result do_build(const std::filesystem::path &root, bool force) {
   const auto out_dir = root / "build";
   std::error_code ec;
   std::filesystem::create_directories(out_dir, ec);
-  const auto output = out_dir / proj.manifest().project;
+  auto output = out_dir / proj.manifest().project;
+  if (tgt == pit::driver::build_target::wasm32)
+    output += ".wasm";
 
   if (!force && output_is_fresh(proj, output)) {
     std::println("up to date: {}", output.string());
@@ -85,6 +99,7 @@ build_result do_build(const std::filesystem::path &root, bool force) {
   }
   opts.output_path = output;
   opts.emit = pit::driver::emit_kind::exe;
+  opts.target = tgt;
 
   const auto result = pit::driver::compile(opts, sm);
   if (result.ok())
@@ -131,14 +146,20 @@ int cmd_check(const petal::command_context &ctx) {
 }
 
 int cmd_build(const petal::command_context &ctx) {
+  const auto tgt = parse_target(ctx);
+  if (!tgt.has_value()) {
+    std::println("error: unknown target '{}' (expected native or wasm32)",
+                 ctx.value("target").value_or(""));
+    return 2;
+  }
   const auto res =
-      do_build(project_dir(ctx), force_rebuild(ctx));
+      do_build(project_dir(ctx), force_rebuild(ctx), *tgt);
   return res.exit_code;
 }
 
 int cmd_run(const petal::command_context &ctx) {
-  const auto built =
-      do_build(project_dir(ctx), force_rebuild(ctx));
+  const auto built = do_build(project_dir(ctx), force_rebuild(ctx),
+                              pit::driver::build_target::native);
   if (built.exit_code != 0)
     return built.exit_code;
   return exec_and_wait(built.output);

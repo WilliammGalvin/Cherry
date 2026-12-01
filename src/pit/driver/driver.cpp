@@ -22,8 +22,14 @@ compile_result user_errors(std::uint32_t n) {
 
 std::filesystem::path default_output(const compile_options &options,
                                      emit_kind emit) {
-  if (options.output_path.has_value())
+  if (options.output_path.has_value()) {
+    // Wasm executables always carry the .wasm extension so they never
+    // collide with native binaries of the same project name.
+    if (options.target == build_target::wasm32 && emit == emit_kind::exe &&
+        options.output_path->extension() != ".wasm")
+      return options.output_path->string() + ".wasm";
     return *options.output_path;
+  }
   if (!options.input_paths.empty()) {
     auto base = options.input_paths.front();
     base.replace_extension("");
@@ -31,9 +37,15 @@ std::filesystem::path default_output(const compile_options &options,
       base.replace_extension("ll");
     else if (emit == emit_kind::obj)
       base.replace_extension("o");
+    else if (options.target == build_target::wasm32)
+      base.replace_extension("wasm");
     return base;
   }
-  return emit == emit_kind::ir ? "a.ll" : "a.out";
+  if (emit == emit_kind::ir)
+    return "a.ll";
+  if (options.target == build_target::wasm32)
+    return "a.wasm";
+  return "a.out";
 }
 
 } // namespace
@@ -118,10 +130,13 @@ compile_result compile(const compile_options &options,
                                            : out_path.filename().string();
 
   auto combined = std::make_unique<llvm::Module>(module_name, ctx);
+  const auto cg_target = options.target == build_target::wasm32
+                             ? codegen::codegen_target::wasm32
+                             : codegen::codegen_target::native;
   for (auto &u : units) {
     codegen::codegen_input in{&u.tree,
                               std::span<const common::lexing::token>(u.tokens),
-                              u.text, module_name};
+                              u.text, module_name, cg_target};
     auto single = codegen::generate(ctx, in);
     if (!single)
       return user_errors(1);
@@ -161,8 +176,11 @@ compile_result compile(const compile_options &options,
       return io_failure();
   }
   std::string error;
-  const bool ok = link_with_clang(tmp_ll, out_path,
-                                  options.emit == emit_kind::obj, error);
+  const bool is_wasm = options.target == build_target::wasm32;
+  const bool ok = is_wasm ? link_wasm(tmp_ll, out_path,
+                                      options.emit == emit_kind::obj, error)
+                          : link_native(tmp_ll, out_path,
+                                        options.emit == emit_kind::obj, error);
   std::error_code ec;
   std::filesystem::remove(tmp_ll, ec);
   if (!ok)

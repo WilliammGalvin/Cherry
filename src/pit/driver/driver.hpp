@@ -39,9 +39,16 @@ run_parser(common::io::source_manager &sm, common::io::source_id source);
 
 // emit.cpp helpers (defined for tests + compile).
 bool write_ir_to_file(const llvm::Module &mod,
-                       const std::filesystem::path &ll, std::string &error);
-bool link_with_clang(const std::filesystem::path &ll,
-                      const std::filesystem::path &output, bool compile_only,
-                      std::string &error);
+                      const std::filesystem::path &ll, std::string &error);
+
+bool link_native(const std::filesystem::path &ll,
+                 const std::filesystem::path &output, bool compile_only,
+                 std::string &error);
+
+// wasm32-unknown-unknown: undefined symbols become env imports, everything
+// is exported for the host. Needs wasm-ld (usually shipped with clang).
+bool link_wasm(const std::filesystem::path &ll,
+               const std::filesystem::path &output, bool compile_only,
+               std::string &error);
 
 } // namespace pit::driver

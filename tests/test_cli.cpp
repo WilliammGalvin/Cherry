@@ -113,6 +113,19 @@ int test_build_fixture() {
                       {"orchard", "build", "--force", fixture_dir()}) == 0);
   CHERRY_CHECK(out3.str().find("built") != std::string::npos);
 
+  // Same project to wasm32: separate .wasm artifact next to the native exe.
+  std::ostringstream out4, err4;
+  CHERRY_CHECK(invoke(out4, err4,
+                      {"orchard", "build", "--target", "wasm32",
+                       fixture_dir()}) == 0);
+  CHERRY_CHECK(std::filesystem::exists(std::filesystem::path(fixture_dir()) /
+                                       "build" / "HelloWorld.wasm"));
+
+  std::ostringstream out5, err5;
+  CHERRY_CHECK(invoke(out5, err5,
+                      {"orchard", "build", "--target", "wasm64",
+                       fixture_dir()}) != 0);
+
   cherry_test::active = nullptr;
   return cherry_test::report("cli-build");
 }

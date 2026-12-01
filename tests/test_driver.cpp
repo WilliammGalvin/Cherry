@@ -127,8 +127,41 @@ int test_build_and_run_exe() {
   return cherry_test::report("driver-exe");
 }
 
-int test_extern_print_stdout() {
+int test_wasm_magic_bytes() {
   cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.target = pit::driver::build_target::wasm32;
+  opts.input_paths.push_back(write_temp(
+      "wasm_me.pit", "extern fn puts(*u8 s): i32;\n"
+                     "fn main(): i32 { puts(\"hi\"); return 0; }"));
+  opts.output_path = dir / "wasm_me";
+  const auto res = pit::driver::compile(opts, sm);
+  CHERRY_CHECK(res.ok());
+
+  // Explicit output gets the .wasm extension appended by the driver.
+  const auto wasm = dir / "wasm_me.wasm";
+  CHERRY_CHECK(std::filesystem::exists(wasm));
+  if (std::filesystem::exists(wasm)) {
+    std::ifstream in(wasm, std::ios::binary);
+    unsigned char magic[4] = {};
+    in.read(reinterpret_cast<char *>(magic), sizeof(magic));
+    CHERRY_CHECK(in.gcount() == 4);
+    CHERRY_CHECK(magic[0] == 0 && magic[1] == 97 && magic[2] == 115 &&
+                 magic[3] == 109);
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("driver-wasm");
+}
+
+int test_extern_print_stdout() {  cherry_test::counter c;
   cherry_test::active = &c;
 
   const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
@@ -177,6 +210,7 @@ int main() {
   failures += test_lex_parse_fail();
   failures += test_compile_stop_after_lex();
   failures += test_build_and_run_exe();
+  failures += test_wasm_magic_bytes();
   failures += test_extern_print_stdout();
   return failures == 0 ? 0 : 1;
 }

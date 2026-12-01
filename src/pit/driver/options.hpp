@@ -13,6 +13,8 @@ enum class stage : std::uint8_t { lex, parse, sema, codegen };
 
 enum class optimization_level : std::uint8_t { o0, o1, o2, o3 };
 
+enum class build_target : std::uint8_t { native, wasm32 };
+
 struct compile_options {
   using file_path = std::filesystem::path;
 
@@ -21,6 +23,7 @@ struct compile_options {
 
   emit_kind emit{emit_kind::exe};
   optimization_level opt_level{optimization_level::o0};
+  build_target target{build_target::native};
 
   std::optional<stage> stop_after;
 

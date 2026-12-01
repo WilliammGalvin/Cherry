@@ -3,6 +3,7 @@
 #include <common/lexing/token.hpp>
 #include <pit/ast/tree.hpp>
 
+#include <cstdint>
 #include <expected>
 #include <memory>
 #include <span>
@@ -16,11 +17,14 @@ class Module;
 
 namespace pit::codegen {
 
+enum class codegen_target : std::uint8_t { native, wasm32 };
+
 struct codegen_input {
   const ast::tree *tree{nullptr};
   std::span<const common::lexing::token> tokens;
   std::string_view source_text;
   std::string module_name{"cherry"};
+  codegen_target target{codegen_target::native};
 };
 
 [[nodiscard]] std::expected<std::unique_ptr<llvm::Module>, std::string>

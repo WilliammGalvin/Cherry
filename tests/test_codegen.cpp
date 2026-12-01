@@ -120,8 +120,7 @@ int test_neg_and_multi_fn() {
   return cherry_test::report("codegen-neg-multi");
 }
 
-int test_extern_puts() {
-  cherry_test::counter c;
+int test_extern_puts() {  cherry_test::counter c;
   cherry_test::active = &c;
 
   auto f = lex_parse("extern fn puts(*u8 s): i32;\n"
@@ -175,6 +174,33 @@ int test_params_and_locals() {
   return cherry_test::report("codegen-vars");
 }
 
+int test_wasm_triple() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto f = lex_parse("extern fn puts(*u8 s): i32;\n"
+                     "fn main(): i32 { puts(\"hi\"); return 0; }");
+  CHERRY_CHECK(f.parsed);
+
+  llvm::LLVMContext ctx;
+  pit::codegen::codegen_input in{&f.tree,
+                                 std::span<const common::lexing::token>(
+                                     f.tokens.data(), f.tokens.size()),
+                                 f.info.text, "test",
+                                 pit::codegen::codegen_target::wasm32};
+  auto mod = pit::codegen::generate(ctx, in);
+  CHERRY_CHECK(mod.has_value());
+  if (mod) {
+    const std::string ir = print_module(**mod);
+    CHERRY_CHECK(ir.find("wasm32-unknown-unknown") != std::string::npos);
+    CHERRY_CHECK(ir.find("target datalayout") != std::string::npos);
+    CHERRY_CHECK(ir.find("declare i32 @puts(ptr") != std::string::npos);
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("codegen-wasm");
+}
+
 int test_codegen_errors() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -223,6 +249,7 @@ int main() {
   failures += test_neg_and_multi_fn();
   failures += test_extern_puts();
   failures += test_params_and_locals();
+  failures += test_wasm_triple();
   failures += test_codegen_errors();
   return failures == 0 ? 0 : 1;
 }

@@ -1,4 +1,4 @@
-// IR emission + clang link helpers for pit::driver.
+// IR emission + link helpers for pit::driver.
 #include <pit/driver/driver.hpp>
 
 #include <cstdio>
@@ -42,15 +42,32 @@ bool write_ir_to_file(const llvm::Module &mod, const std::filesystem::path &ll,
   return true;
 }
 
-bool link_with_clang(const std::filesystem::path &ll,
-                     const std::filesystem::path &output, bool compile_only,
-                     std::string &error) {
+bool link_native(const std::filesystem::path &ll,
+                 const std::filesystem::path &output, bool compile_only,
+                 std::string &error) {
   std::string cmd = "clang -x ir ";
   if (compile_only)
     cmd += "-c ";
   cmd += quote(ll) + " -o " + quote(output);
   if (run_command(cmd) != 0) {
     error = "clang failed for '" + ll.string() + "'";
+    return false;
+  }
+  return true;
+}
+
+bool link_wasm(const std::filesystem::path &ll,
+               const std::filesystem::path &output, bool compile_only,
+               std::string &error) {
+  std::string cmd = "clang --target=wasm32-unknown-unknown -x ir ";
+  if (compile_only) {
+    cmd += "-c ";
+  } else {
+    cmd += "-nostdlib -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined ";
+  }
+  cmd += quote(ll) + " -o " + quote(output);
+  if (run_command(cmd) != 0) {
+    error = "clang wasm link failed for '" + ll.string() + "'";
     return false;
   }
   return true;

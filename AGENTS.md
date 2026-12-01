@@ -67,10 +67,11 @@ here.
   `.orchard` parsing is entirely `orchard::dot`.
 - `tools/orchard.cpp` is just `return orchard::cli::run(argc, argv)`. The
   `check`/`build`/`run` commands live in `src/orchard/cli/`; `--help`,
-  `<cmd> --help`, `--force`/`-f`, and `--version` come free from petal.
-  `build` writes `<root>/build/<project>`, skips when the output is newer
+  `<cmd> --help`, `--force`/`-f`, `--target <native|wasm32>`, and
+  `--version` come free from petal. `build` writes `<root>/build/<project>`
+  (plus `.wasm` for the wasm32 target), skips when the output is newer
   than the manifest + all sources ("up to date"), and `run` builds (if
-  stale) then execs the binary, forwarding its exit code.
+  stale, native only) then execs the binary, forwarding its exit code.
 - `tests/` — 10 executables + `support/test.hpp` (CHECK macros, no framework).
   Fixtures are inline or under temp dirs; the repo fixture is
   `examples/build_sys_test/`. `test_driver` includes a build-and-run case
@@ -112,9 +113,15 @@ here.
   literals (NUL-terminated globals), and `return`/expr statements. Types:
   `void`, `i32`/`i64`/`u32`/`u64`/`u8`, `bool`, `*T`. Multi-file projects
   merge per-file modules with `llvm::Linker::linkModules` (hence the
-  `linker` LLVM component). Unsupported constructs (e.g. `if`/`while`,
+  `linker` LLVM component). Two codegen targets: native (host triple) and
+  wasm32 (`wasm32-unknown-unknown` + canonical datalayout, via `build
+  --target wasm32`). The wasm link is `clang -nostdlib --no-entry
+  --export-all --allow-undefined`, so `extern fn` decls become `env` imports
+  and every function is exported; `examples/print_hello/run-wasm.mjs` is the
+  minimal node host. Unsupported constructs (e.g. `if`/`while`,
   comparisons, unknown names) are clean `user_errors`, not crashes. No sema
   runs before codegen yet; no `dynamic_cast`/RTTI-dependent code (LLVM is
   `-fno-rtti`). Emit kinds: `ir` writes `.ll`, `obj`/`exe` go through
-  `clang -x ir` in `emit.cpp`. Runnable C-interop demo:
+  `clang -x ir` in `emit.cpp` (wasm appends `.wasm` to the output name).
+  Runnable C-interop demo:
   `examples/print_hello/` (`extern fn puts`, params, locals, stdout).

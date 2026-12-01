@@ -524,8 +524,14 @@ generate(llvm::LLVMContext &ctx, const codegen_input &in) {
     return std::unexpected<std::string>{"no AST provided"};
 
   auto mod = std::make_unique<llvm::Module>(in.module_name, ctx);
-  mod->setTargetTriple(
-      llvm::Triple(llvm::sys::getDefaultTargetTriple()));
+  if (in.target == codegen_target::wasm32) {
+    mod->setTargetTriple(llvm::Triple("wasm32-unknown-unknown"));
+    // Canonical wasm32 data layout (matches clang's default).
+    mod->setDataLayout("e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128");
+  } else {
+    mod->setTargetTriple(
+        llvm::Triple(llvm::sys::getDefaultTargetTriple()));
+  }
   generator gen(ctx, mod.get(), in.tree, in.tokens, in.source_text);
 
   std::string error;

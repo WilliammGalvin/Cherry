@@ -32,8 +32,22 @@ inline constexpr petal::option force_option{
     .flags = petal::option_flag::none,
 };
 
+inline constexpr petal::option target_option{
+    .long_name = "target",
+    .short_name = '\0',
+    .description = "Compiler target: native or wasm32",
+    .value_name = "TARGET",
+    .default_value = "native",
+    .flags = petal::option_flag::takes_value,
+};
+
 inline constexpr std::array<petal::option, 1> force_options{{
     force_option,
+}};
+
+inline constexpr std::array<petal::option, 2> build_options{{
+    force_option,
+    target_option,
 }};
 
 } // namespace detail
@@ -58,7 +72,7 @@ struct orchard_config {
       {
           .name = "build",
           .description = "Compile the project to <root>/build/<project>",
-          .options = detail::force_options,
+          .options = detail::build_options,
           .positionals = detail::dir_positionals,
           .usage = {},
           .epilog = {},
