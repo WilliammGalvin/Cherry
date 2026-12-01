@@ -78,20 +78,42 @@ here.
   `orchard::cli`). The old hand-rolled `manifest/` lexer/parser were deleted;
   `.orchard` parsing is entirely `orchard::dot`.
 - `tools/orchard.cpp` is just `return orchard::cli::run(argc, argv)`. The
-  `check`/`build`/`run` commands live in `src/orchard/cli/`; `--help`,
-  `<cmd> --help`, `--force`/`-f`, `--target <native|wasm32>`,
+  `check`/`build`/`run`/`lsp` commands live in `src/orchard/cli/`;
+  `--help`, `<cmd> --help`, `--force`/`-f`, `--target <native|wasm32>`,
   `--emit <exe|obj|ir>`, `--opt <0-3>`, `--dump-tokens/--dump-ast/--dump-ir`,
   and `--version` come free from petal. `build` writes `<root>/build/<project>`
   (plus `.wasm`/`.ll`/`.o` for non-default emits), skips when the output is
   newer than the manifest + all sources ("up to date"), and `run` builds (if
-  stale, native only — wasm gets a pointer to the node workflow) then execs
-  the binary, forwarding its exit code.
-- `tests/` — 10 executables + `support/test.hpp` (CHECK macros, no framework).
+  stale, native only — wasm runs via the embedded node host) then execs
+  the binary, forwarding its exit code. `lsp` runs the Pit language server
+  on stdio (see below).
+- `tests/` — 11 executables + `support/test.hpp` (CHECK macros, no framework).
   Fixtures are inline or under temp dirs; the repo fixture is
   `examples/build_sys_test/`. `test_driver` includes a build-and-run case
   (`return 42` → exit 42); `test_codegen` checks IR text for `@main`;
   `test_cli` drives the real petal CLI (`help`/`--version`/`check`/`build`,
   output captured via streams).
+
+## Pit language server
+
+- `src/pit/lsp/` implements a JSON-RPC 2.0 server over stdio (`pit::lsp`,
+  runnable as `orchard lsp`): full-sync `didOpen`/`didChange` with
+  `publishDiagnostics`, `hover`, `shutdown`/`exit`. No third-party JSON —
+  `json.{hpp,cpp}` is a hand-rolled value model, parser, and serializer.
+- Diagnostics come straight from the real pipeline: lexer errors, parser
+  errors, and sema diagnostics (converted to 0-based LSP ranges; the note
+  level maps to Hint).
+- Hover resolves identifiers and call targets recorded during sema body
+  checking (`resolved_use` in `sema/check.hpp`, collected per document and
+  kept alive with the document's `sema_context`); rendered as a ```pit
+  code block, e.g. `extern fn puts(s: *u8): i32`.
+- Positions are byte offsets (UTF-16-correct only for ASCII); documents are
+  keyed by URI and re-analyzed wholesale on every change.
+- `tests/test_lsp.cpp` drives `run(istream, ostream)` in-process with
+  scripted sessions (no subprocesses): JSON round-trip, a broken-then-fixed
+  file, hover on a call and on a definition, unknown-method handling.
+- The driver binary is the client-tested path: probe it with piped JSON
+  (`orchard lsp`), not the test harness, when behavior is in doubt.
 
 ## Orchard / dot.orchard gotchas
 

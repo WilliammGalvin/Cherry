@@ -58,6 +58,21 @@ Useful `orchard` commands (run from the repo root):
 
 Treat warnings as errors with `-DCHERRY_WARNINGS_AS_ERRORS=ON`.
 
+## Editor support
+
+`orchard lsp` runs a Pit language server over stdio (JSON-RPC with
+`Content-Length` framing). Any editor that speaks LSP can use it:
+
+```json
+{
+  "command": ["orchard", "lsp"]
+}
+```
+
+It publishes diagnostics (lexer, parser, and type errors with source
+positions) as you type, and answers hover requests with the resolved
+signature or local type under the cursor.
+
 ## Layout
 
 - `src/pit/` — the Pit compiler: `lex` → `parse` → `ast` → `sema` →

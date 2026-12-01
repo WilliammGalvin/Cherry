@@ -13,6 +13,7 @@ namespace orchard::cli {
 int cmd_check(const petal::command_context &ctx);
 int cmd_build(const petal::command_context &ctx);
 int cmd_run(const petal::command_context &ctx);
+int cmd_lsp(const petal::command_context &ctx);
 
 namespace detail {
 
@@ -112,7 +113,18 @@ struct orchard_config {
   static constexpr std::string_view version = CHERRY_VERSION;
   static constexpr petal::help_style help{.layout =
                                               petal::help_layout::auto_};
-  static constexpr std::array<petal::command, 3> commands{{
+  static constexpr std::array<petal::command, 4> commands{{
+      {
+          .name = "lsp",
+          .description = "Run the Pit language server over stdio",
+          .options = {},
+          .positionals = {},
+          .usage = {},
+          .epilog = {},
+          .aliases = {},
+          .help = std::nullopt,
+          .handler = &cmd_lsp,
+      },
       {
           .name = "check",
           .description = "Print the project manifest and modules",

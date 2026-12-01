@@ -2,9 +2,11 @@
 #include <orchard/cli/cli.hpp>
 #include <orchard/project/project.hpp>
 #include <pit/driver/driver.hpp>
+#include <pit/lsp/lsp.hpp>
 
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <optional>
 #include <cstdio>
 #include <string>
@@ -303,8 +305,11 @@ int cmd_build(const petal::command_context &ctx) {
   return res.exit_code;
 }
 
-int cmd_run(const petal::command_context &ctx) {
-  const auto tgt = parse_target(ctx);
+int cmd_lsp(const petal::command_context &) {
+  return pit::lsp::run(std::cin, std::cout, CHERRY_VERSION);
+}
+
+int cmd_run(const petal::command_context &ctx) {  const auto tgt = parse_target(ctx);
   if (!tgt.has_value()) {
     std::printf("error: unknown target '%s' (expected native or wasm32)\n",
                  std::string(ctx.value("target").value_or("")).c_str());

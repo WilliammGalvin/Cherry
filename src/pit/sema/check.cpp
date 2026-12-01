@@ -17,8 +17,10 @@ using ast::token_id;
 class body_checker {
 public:
   body_checker(sema_context &cx, const ast::tree &tree, file_id file,
-               module_scope &scope, const token_text_fn &text)
-      : _cx(cx), _tree(tree), _file(file), _scope(scope), _text(text) {}
+               module_scope &scope, const token_text_fn &text,
+               std::vector<resolved_use> *uses)
+      : _cx(cx), _tree(tree), _file(file), _scope(scope), _text(text),
+        _uses(uses) {}
 
   void check_all(def_id module) {
     for (std::uint32_t i = 1; i < static_cast<std::uint32_t>(_cx.defs.end_id());
@@ -39,6 +41,12 @@ private:
   file_id _file;
   module_scope &_scope;
   const token_text_fn &_text;
+  std::vector<resolved_use> *_uses;
+
+  void note_use(ast::token_id tok, std::string detail) {
+    if (_uses != nullptr)
+      _uses->push_back(resolved_use{tok, std::move(detail)});
+  }
 
   std::vector<std::unordered_map<name_id, type_id>> _locals;
   int _loop_depth{0};
@@ -61,6 +69,7 @@ private:
 
   void check_fn(def_id fn) {
     const def &d = _cx.defs.get(fn);
+    note_use(d.name_token, fn_signature(fn));
     type_id ret = type_id::void_;
     if (_cx.types.is_compound(d.type) && _cx.types.is_fn(d.type))
       ret = _cx.types.info(d.type).elem;
@@ -71,11 +80,38 @@ private:
 
     for (const def &p :
          _cx.defs.slice(d.first_child, d.child_count)) {
-      if (p.kind == def_kind::param)
-        _locals.back()[p.name] = p.type;
+      if (p.kind != def_kind::param)
+        continue;
+      _locals.back()[p.name] = p.type;
+      note_use(p.name_token, "param " + std::string(_cx.names.text(p.name)) +
+                                 ": " + _cx.type_name(p.type));
     }
 
     check_block(_tree.rhs(d.decl), ret);
+  }
+
+  std::string fn_signature(def_id id) {
+    const def &f = _cx.defs.get(id);
+    std::string s =
+        f.kind == def_kind::extern_fn ? "extern fn " : "fn ";
+    s += std::string(_cx.names.text(f.name));
+    s += "(";
+    bool first = true;
+    for (const def &p : _cx.defs.slice(f.first_child, f.child_count)) {
+      if (p.kind != def_kind::param)
+        continue;
+      if (!first)
+        s += ", ";
+      first = false;
+      s += std::string(_cx.names.text(p.name)) + ": " +
+           _cx.type_name(p.type);
+    }
+    s += "): ";
+    if (_cx.types.is_compound(f.type) && _cx.types.is_fn(f.type))
+      s += _cx.type_name(_cx.types.info(f.type).elem);
+    else
+      s += "?";
+    return s;
   }
 
   const type_id *lookup_local(name_id name) const {
@@ -263,8 +299,11 @@ private:
     case node_tag::identifier: {
       const token_id name_tok = _tree.main_token(n);
       const name_id name = intern_token(name_tok);
-      if (const type_id *local = lookup_local(name))
+      if (const type_id *local = lookup_local(name)) {
+        note_use(name_tok, "local " + std::string(_text(name_tok)) + ": " +
+                               _cx.type_name(*local));
         return *local;
+      }
       error(name_tok,
             "unknown variable '" + std::string(_text(name_tok)) + "'");
       return type_id::error;
@@ -343,6 +382,7 @@ private:
       error(_tree.main_token(n), "call target is not a function");
       return type_id::error;
     }
+    note_use(_tree.main_token(callee_node), fn_signature(*found));
     if (!_cx.types.is_compound(target.type) ||
         !_cx.types.is_fn(target.type)) {
       error(_tree.main_token(n), "call target is not a function");
@@ -374,8 +414,10 @@ private:
 
 void check_bodies(sema_context &cx, const ast::tree &tree, file_id file,
                   def_id module, module_scope &scope,
-                  const token_text_fn &token_text) {
-  body_checker(cx, tree, file, scope, token_text).check_all(module);
+                  const token_text_fn &token_text,
+                  std::vector<resolved_use> *uses) {
+  body_checker(cx, tree, file, scope, token_text, uses)
+      .check_all(module);
 }
 
 } // namespace pit::sema

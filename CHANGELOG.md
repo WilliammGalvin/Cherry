@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Pit language server (`orchard lsp`): JSON-RPC over stdio with
+  `publishDiagnostics` (lexer, parser, and sema errors) and hover
+  showing resolved function signatures and local types. No third-party
+  JSON dependency; scripted in-process session tests.
+
 ## 0.1.0 - 2026-12-01
 
 First public release: one source file in, a runnable program out — on Linux

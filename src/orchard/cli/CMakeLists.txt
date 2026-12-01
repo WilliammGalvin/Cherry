@@ -13,6 +13,6 @@ target_compile_definitions(orchard_cli_lib PUBLIC
   "CHERRY_VERSION=\"${PROJECT_VERSION}\"")
 
 target_link_libraries(orchard_cli_lib
-  PUBLIC petal::petal orchard::project pit::driver common::io
+  PUBLIC petal::petal orchard::project pit::driver pit::lsp common::io
   PRIVATE cherry::options
 )

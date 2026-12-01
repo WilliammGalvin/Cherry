@@ -39,3 +39,6 @@ target_link_libraries(test_codegen PRIVATE common::io pit::lex pit::ast pit::par
 
 cherry_add_test(test_project test_project.cpp)
 target_link_libraries(test_project PRIVATE orchard::project orchard::dot)
+
+cherry_add_test(test_lsp test_lsp.cpp)
+target_link_libraries(test_lsp PRIVATE pit::lsp)
