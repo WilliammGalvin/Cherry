@@ -1,0 +1,22 @@
+extern fn putchar(i32 c): i32;
+
+fn print_num(i32 n): void {
+  if n >= 10 {
+    print_num(n / 10);
+  }
+  putchar(48 + n % 10);
+}
+
+fn fact(i32 n): i32 {
+  if n <= 1 {
+    return 1;
+  }
+  return n * fact(n - 1);
+}
+
+fn main(): i32 {
+  const i32 f = fact(5);
+  print_num(f);
+  putchar(10);
+  return 0;
+}

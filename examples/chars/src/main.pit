@@ -1,0 +1,10 @@
+extern fn putchar(i32 c): i32;
+
+fn main(): i32 {
+  const u8 h = 'H';
+  putchar(h);
+  putchar('i');
+  putchar('!');
+  putchar('\n');
+  return 0;
+}

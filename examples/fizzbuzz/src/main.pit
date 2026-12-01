@@ -1,0 +1,33 @@
+extern fn puts(*u8 s): i32;
+extern fn putchar(i32 c): i32;
+
+fn print_num(i32 n): void {
+  if n >= 10 {
+    print_num(n / 10);
+  }
+  putchar(48 + n % 10);
+}
+
+fn fizzbuzz(i32 n): void {
+  if n % 15 == 0 {
+    puts("fizzbuzz");
+  } else {
+    if n % 3 == 0 {
+      puts("fizz");
+    } else {
+      if n % 5 == 0 {
+        puts("buzz");
+      } else {
+        print_num(n);
+        putchar(10);
+      }
+    }
+  }
+}
+
+fn main(): i32 {
+  for i32 i = 1; i <= 15; i = i + 1 {
+    fizzbuzz(i);
+  }
+  return 0;
+}

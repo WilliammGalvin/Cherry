@@ -135,10 +135,13 @@ here.
   compatibility, boolean conditions, loop discipline) — all reported as
   `path:line:col` diagnostics with notes. Codegen errors carry the same
   locations via `format_location`.
-- `examples/build_sys_test/` is the canonical fixture (dot manifest +
-  parseable `fn main(): void { ... }` files). `examples/pit/*.pit` and most of
-  `stdlib/` still use `@import`/`try`/`!void` future syntax the current parser
-  does not accept — don't use them as parse fixtures.
+- `examples/` holds the runnable collection (see `examples/README.md` for the
+  index: hello, countdown, fizzbuzz, factorial, fibonacci, floats, chars,
+  multi, print_hello). `examples/build_sys_test/` is the canonical fixture
+  (dot manifest + parseable `fn main(): void { ... }` files).
+  `examples/pit/*.pit` and most of `stdlib/` still use `@import`/`try`/`!void`
+  future syntax the current parser does not accept — don't use them as parse
+  fixtures.
 - `stdlib/pit/std/` has both legacy `orchard.toml` and canonical
   `build.orchard`. Only `build.orchard` is read.
 - `pit::lex` keyword table + `token_type_to_str` live in

@@ -1,0 +1,17 @@
+extern fn putchar(i32 c): i32;
+
+fn print_num(i32 n): void {
+  if n >= 10 {
+    print_num(n / 10);
+  }
+  putchar(48 + n % 10);
+}
+
+fn main(): i32 {
+  const i32 total = add(20, 22);
+  print_num(total);
+  putchar(10);
+  print_num(mul(6, 7));
+  putchar(10);
+  return 0;
+}

@@ -1,0 +1,6 @@
+extern fn puts(*u8 s): i32;
+
+fn main(): i32 {
+  puts("hello, pit!");
+  return 0;
+}

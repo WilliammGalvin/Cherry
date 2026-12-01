@@ -1,0 +1,4 @@
+project = "chars";
+version = "0.1.0";
+source_dir = "src";
+entry = "main.pit";
