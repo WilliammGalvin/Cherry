@@ -59,14 +59,22 @@ run_lexer(common::io::source_manager &sm, common::io::source_id source) {
     return std::unexpected(io_failure());
 
   lex::lexer lx(source, info);
-  if (const auto res = lx.lex(); !res)
+  if (const auto res = lx.lex(); !res) {
+    const auto &err = res.error();
+    std::fprintf(stderr, "%.*s:%u:%u: error: %.*s\n",
+                 static_cast<int>(info.path.size()), info.path.data(),
+                 err.line, err.column,
+                 static_cast<int>(common::lexing::to_str(err.kind).size()),
+                 common::lexing::to_str(err.kind).data());
     return std::unexpected(user_errors(1));
+  }
 
   return lex_output{source, lx.tokens()};
 }
 
 std::expected<parse_output, compile_result>
 run_parser(common::io::source_manager &sm, common::io::source_id source) {
+  const auto info = sm.get_source(source);
   auto lexed = run_lexer(sm, source);
   if (!lexed)
     return std::unexpected(lexed.error());
@@ -74,8 +82,27 @@ run_parser(common::io::source_manager &sm, common::io::source_id source) {
   parse::parser parser(
       std::span<const common::lexing::token>(lexed->tokens));
   auto parsed = parser.parse();
-  if (!parsed)
+  if (!parsed) {
+    const auto &err = parsed.error();
+    const auto text = sm.get_source(source).text;
+    std::uint32_t line = 1;
+    std::uint32_t col = 1;
+    const std::uint32_t stop =
+        err.offset < text.size() ? err.offset
+                                 : static_cast<std::uint32_t>(text.size());
+    for (std::uint32_t i = 0; i < stop; ++i) {
+      if (text[i] == '\n') {
+        ++line;
+        col = 1;
+      } else {
+        ++col;
+      }
+    }
+    std::fprintf(stderr, "%.*s:%u:%u: error: %s\n",
+                 static_cast<int>(info.path.size()), info.path.data(), line,
+                 col, err.message.c_str());
     return std::unexpected(user_errors(1));
+  }
 
   return parse_output{source, std::move(lexed->tokens), std::move(*parsed)};
 }
@@ -132,12 +159,18 @@ compile_result compile(const compile_options &options,
        *options.stop_after == stage::parse))
     return compile_result{};
 
-  // Sema: declare + resolve every unit before any codegen.
-  for (auto &u : units) {
-    const auto sema_info = sm.get_source(u.id);
-    auto sema_res = analyze(
-        u.tree, std::span<const common::lexing::token>(u.tokens),
-        sema_info.text, sema_info.path);
+  // Sema: one shared scope for the whole program so cross-file
+  // calls resolve, then codegen.
+  {
+    std::vector<sema_unit> sema_units;
+    sema_units.reserve(units.size());
+    for (auto &u : units) {
+      const auto sema_info = sm.get_source(u.id);
+      sema_units.push_back(
+          sema_unit{&u.tree, std::span<const common::lexing::token>(u.tokens),
+                    sema_info.text, sema_info.path});
+    }
+    auto sema_res = analyze_all(sema_units);
     if (!sema_res) {
       std::uint32_t errors = 0;
       for (const auto &msg : sema_res.error()) {

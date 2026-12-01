@@ -159,10 +159,11 @@ void analyze_document(document &doc) {
   pit::lex::lexer lx(0, {std::string_view{}, doc.text});
   if (const auto lexed = lx.lex(); !lexed) {
     const auto &err = lexed.error();
+    std::string message(common::lexing::to_str(err.kind));
     position p{err.line > 0 ? err.line - 1 : 0,
                err.column > 0 ? err.column - 1 : 0};
     doc.diagnostics.push_back(
-        diagnostic{{p, p}, kSevError, "unexpected character"});
+        diagnostic{{p, p}, kSevError, std::move(message)});
     return;
   }
   doc.tokens = lx.tokens();

@@ -36,8 +36,19 @@ run_lexer(common::io::source_manager &sm, common::io::source_id source);
 [[nodiscard]] std::expected<parse_output, compile_result>
 run_parser(common::io::source_manager &sm, common::io::source_id source);
 
-// Sema stage: declare + resolve the parsed tree, returning rendered
+// Sema stage: declare + resolve + check a whole program (all units share
+// one module scope so cross-file calls resolve), returning rendered
 // "path:line:col: error: message" diagnostics on failure.
+struct sema_unit {
+  const pit::ast::tree *tree{nullptr};
+  std::span<const common::lexing::token> tokens;
+  std::string_view source_text;
+  std::string_view source_path;
+};
+
+[[nodiscard]] std::expected<void, std::vector<std::string>>
+analyze_all(std::span<const sema_unit> units);
+
 [[nodiscard]] std::expected<void, std::vector<std::string>>
 analyze(const ast::tree &tree,
         std::span<const common::lexing::token> tokens,

@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace pit::driver {
 
@@ -33,40 +34,64 @@ std::string render_one(const pit::sema::diagnostic &diag,
   return out;
 }
 
+std::string_view slice_token(const common::lexing::token &tok,
+                             std::string_view text) {
+  if (tok.offset > text.size() || tok.length > text.size() - tok.offset)
+    return {};
+  return text.substr(tok.offset, tok.length);
+}
+
 } // namespace
 
 std::expected<void, std::vector<std::string>>
-analyze(const ast::tree &tree,
-        std::span<const common::lexing::token> tokens,
-        std::string_view source_text, std::string_view source_path) {
+analyze_all(std::span<const sema_unit> units) {
+  if (units.empty())
+    return {};
+
   pit::sema::sema_context cx(64 * 1024);
-  constexpr pit::sema::file_id file{1};
 
-  const auto token_text = [&](ast::token_id tok) -> std::string_view {
-    const auto i = static_cast<std::uint32_t>(tok);
-    if (i >= tokens.size())
-      return {};
-    const auto &t = tokens[i];
-    if (t.offset > source_text.size() ||
-        t.length > source_text.size() - t.offset)
-      return {};
-    return source_text.substr(t.offset, t.length);
-  };
-
-  auto items = pit::sema::gather_decl_items(tree, cx, token_text);
-
+  // One shared module: every file's top-level declarations land in the
+  // same scope so cross-file calls resolve, while per-file ids keep
+  // definitions distinct for diagnostics and layout.
   pit::sema::def module_def;
   module_def.kind = pit::sema::def_kind::module;
-  module_def.file = file;
+  module_def.file = static_cast<pit::sema::file_id>(1);
   const pit::sema::def_id module = cx.defs.add(module_def);
 
   pit::sema::module_scope scope;
   scope.push();
-  pit::sema::collect_declarations(cx, file, module, items, scope);
-  pit::sema::resolve_signatures(cx, tree, file, module, scope, token_text);
 
-  if (!cx.diags.has_errors())
-    pit::sema::check_bodies(cx, tree, file, module, scope, token_text);
+  std::vector<pit::sema::token_text_fn> text_fns;
+  text_fns.reserve(units.size());
+  for (const auto &u : units) {
+    text_fns.push_back([tokens = u.tokens,
+                        text = u.source_text](pit::ast::token_id tok) {
+      const auto i = static_cast<std::uint32_t>(tok);
+      if (i >= tokens.size())
+        return std::string_view{};
+      return slice_token(tokens[i], text);
+    });
+  }
+
+  for (std::size_t ui = 0; ui < units.size(); ++ui) {
+    const auto file = static_cast<pit::sema::file_id>(ui + 1);
+    auto items =
+        pit::sema::gather_decl_items(*units[ui].tree, cx, text_fns[ui]);
+    pit::sema::collect_declarations(cx, file, module, items, scope);
+  }
+  for (std::size_t ui = 0; ui < units.size(); ++ui) {
+    const auto file = static_cast<pit::sema::file_id>(ui + 1);
+    pit::sema::resolve_signatures(cx, *units[ui].tree, file, module, scope,
+                                  text_fns[ui]);
+  }
+
+  if (!cx.diags.has_errors()) {
+    for (std::size_t ui = 0; ui < units.size(); ++ui) {
+      const auto file = static_cast<pit::sema::file_id>(ui + 1);
+      pit::sema::check_bodies(cx, *units[ui].tree, file, module, scope,
+                              text_fns[ui]);
+    }
+  }
   scope.pop();
 
   if (!cx.diags.has_errors())
@@ -77,11 +102,24 @@ analyze(const ast::tree &tree,
   for (const auto &diag : cx.diags.all()) {
     if (diag.sev == pit::sema::severity::error)
       ++errors;
-    rendered.push_back(render_one(diag, tokens, source_text, source_path));
+    const auto fi = static_cast<std::size_t>(diag.file);
+    const sema_unit *unit = &units.front();
+    if (fi >= 1 && fi <= units.size())
+      unit = &units[fi - 1];
+    rendered.push_back(
+        render_one(diag, unit->tokens, unit->source_text, unit->source_path));
   }
   if (errors == 0)
     return {};
   return std::unexpected(std::move(rendered));
+}
+
+std::expected<void, std::vector<std::string>>
+analyze(const ast::tree &tree,
+        std::span<const common::lexing::token> tokens,
+        std::string_view source_text, std::string_view source_path) {
+  const sema_unit unit{&tree, tokens, source_text, source_path};
+  return analyze_all(std::span<const sema_unit>(&unit, 1));
 }
 
 } // namespace pit::driver
