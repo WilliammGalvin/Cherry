@@ -15,6 +15,7 @@ enum class project_error {
   manifest_parse_error,
   manifest_invalid,
   src_directory_not_found,
+  entry_not_found,
 };
 
 class project {
@@ -27,6 +28,7 @@ public:
 
   const project_manifest &manifest() const { return _manifest; }
   const file_path &manifest_path() const { return _manifest_path; }
+  file_path entry_path() const { return _root / _manifest.source_dir / _manifest.entry; }
   const std::vector<module> &modules() const { return _modules; }
 
   bool scanned() const { return _scanned; }

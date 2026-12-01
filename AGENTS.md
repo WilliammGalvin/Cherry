@@ -66,8 +66,11 @@ here.
   `orchard::cli`). The old hand-rolled `manifest/` lexer/parser were deleted;
   `.orchard` parsing is entirely `orchard::dot`.
 - `tools/orchard.cpp` is just `return orchard::cli::run(argc, argv)`. The
-  `check`/`build` commands live in `src/orchard/cli/`; `--help`,
-  `<cmd> --help`, and `--version` come free from petal.
+  `check`/`build`/`run` commands live in `src/orchard/cli/`; `--help`,
+  `<cmd> --help`, `--force`/`-f`, and `--version` come free from petal.
+  `build` writes `<root>/build/<project>`, skips when the output is newer
+  than the manifest + all sources ("up to date"), and `run` builds (if
+  stale) then execs the binary, forwarding its exit code.
 - `tests/` — 10 executables + `support/test.hpp` (CHECK macros, no framework).
   Fixtures are inline or under temp dirs; the repo fixture is
   `examples/build_sys_test/`. `test_driver` includes a build-and-run case
@@ -85,7 +88,10 @@ here.
   `from_value<project_manifest>` (`src/orchard/project/manifest.hpp`):
   `project` + `entry` required, `version` defaults to `0.0.1`, `source_dir`
   defaults to `src`, `author` (string) and `authors` (list) merge. Unknown keys
-  are allowed. Then it recursively collects `*.pit` under `source_dir`.
+  are allowed. Then it recursively collects `*.pit` under `source_dir` and
+  fails with `entry_not_found` unless `source_dir/entry` exists. `entry` is
+  otherwise informational: linking keys off the `main` symbol, and the driver
+  rejects `exe` output with no `main`.
 - `examples/build_sys_test/` is the canonical fixture (dot manifest +
   parseable `fn main(): void { ... }` files). `examples/pit/*.pit` and most of
   `stdlib/` still use `@import`/`try`/`!void` future syntax the current parser

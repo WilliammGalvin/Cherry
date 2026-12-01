@@ -85,8 +85,7 @@ int test_manifest_forms() {
   return cherry_test::report("project-manifest");
 }
 
-int test_missing_layout() {
-  cherry_test::counter c;
+int test_missing_layout() {  cherry_test::counter c;
   cherry_test::active = &c;
 
   // No manifest at all.
@@ -113,6 +112,15 @@ int test_missing_layout() {
   std::filesystem::rename(legacy / "build.orchard", legacy / "build.orch", ec);
   orchard::project legacy_proj(legacy);
   CHERRY_CHECK(!legacy_proj.scan().has_value());
+
+  // Manifest entry pointing at a file that does not exist.
+  const auto bad_entry = make_project(
+      "bad-entry", "project = \"s\";\nentry = \"nope.pit\";\n", true);
+  orchard::project bad_entry_proj(bad_entry);
+  const auto bad_entry_res = bad_entry_proj.scan();
+  CHERRY_CHECK(!bad_entry_res.has_value());
+  if (!bad_entry_res)
+    CHERRY_CHECK(bad_entry_res.error() == orchard::project_error::entry_not_found);
 
   cherry_test::active = nullptr;
   return cherry_test::report("project-layout");

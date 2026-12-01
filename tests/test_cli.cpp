@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <cstdlib>
@@ -86,9 +87,14 @@ int test_build_fixture() {
   cherry_test::counter c;
   cherry_test::active = &c;
 
+  // Force a real compile, then prove the second build is a no-op.
+  std::error_code ec;
+  std::filesystem::remove_all(std::filesystem::path(fixture_dir()) / "build",
+                              ec);
+
   std::ostringstream out, err;
-  const int rc = invoke(out, err, {"orchard", "build", fixture_dir()});
-  CHERRY_CHECK(rc == 0);
+  CHERRY_CHECK(invoke(out, err, {"orchard", "build", fixture_dir()}) == 0);
+  CHERRY_CHECK(out.str().find("built") != std::string::npos);
 
   const auto exe = std::filesystem::path(fixture_dir()) / "build" / "HelloWorld";
   CHERRY_CHECK(std::filesystem::exists(exe));
@@ -98,8 +104,33 @@ int test_build_fixture() {
     CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
   }
 
+  std::ostringstream out2, err2;
+  CHERRY_CHECK(invoke(out2, err2, {"orchard", "build", fixture_dir()}) == 0);
+  CHERRY_CHECK(out2.str().find("up to date") != std::string::npos);
+
+  std::ostringstream out3, err3;
+  CHERRY_CHECK(invoke(out3, err3,
+                      {"orchard", "build", "--force", fixture_dir()}) == 0);
+  CHERRY_CHECK(out3.str().find("built") != std::string::npos);
+
   cherry_test::active = nullptr;
   return cherry_test::report("cli-build");
+}
+
+int test_run_fixture() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::ostringstream out, err;
+  // Fixture main returns 0; run forwards the program's exit code.
+  CHERRY_CHECK(invoke(out, err, {"orchard", "run", fixture_dir()}) == 0);
+
+  std::ostringstream out2, err2;
+  CHERRY_CHECK(invoke(out2, err2,
+                      {"orchard", "run", "/definitely/missing"}) != 0);
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("cli-run");
 }
 
 } // namespace
@@ -110,5 +141,6 @@ int main() {
   failures += test_unknown_command();
   failures += test_check_fixture();
   failures += test_build_fixture();
+  failures += test_run_fixture();
   return failures == 0 ? 0 : 1;
 }

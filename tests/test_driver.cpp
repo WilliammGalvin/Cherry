@@ -92,6 +92,13 @@ int test_compile_stop_after_lex() {
   missing.input_paths.push_back("/definitely/not/here.pit");
   CHERRY_CHECK(!pit::driver::compile(missing, sm).ok());
 
+  // Executables require a main function.
+  pit::driver::compile_options no_main;
+  no_main.emit = pit::driver::emit_kind::exe;
+  no_main.input_paths.push_back(write_temp("nomain.pit", "fn f(): void {}"));
+  no_main.output_path = dir / "nomain";
+  CHERRY_CHECK(!pit::driver::compile(no_main, sm).ok());
+
   cherry_test::active = nullptr;
   return cherry_test::report("driver-compile");
 }

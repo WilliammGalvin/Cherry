@@ -8,6 +8,7 @@ namespace orchard::cli {
 // `orchard` binary and the CLI test so both exercise the same dispatch.
 int cmd_check(const petal::command_context &ctx);
 int cmd_build(const petal::command_context &ctx);
+int cmd_run(const petal::command_context &ctx);
 
 namespace detail {
 
@@ -22,6 +23,19 @@ inline constexpr std::array<petal::positional, 1> dir_positionals{{
     dir_positional,
 }};
 
+inline constexpr petal::option force_option{
+    .long_name = "force",
+    .short_name = 'f',
+    .description = "Rebuild even if the output is up to date",
+    .value_name = {},
+    .default_value = {},
+    .flags = petal::option_flag::none,
+};
+
+inline constexpr std::array<petal::option, 1> force_options{{
+    force_option,
+}};
+
 } // namespace detail
 
 struct orchard_config {
@@ -29,7 +43,7 @@ struct orchard_config {
   static constexpr std::string_view version = "0.1.0";
   static constexpr petal::help_style help{.layout =
                                               petal::help_layout::auto_};
-  static constexpr std::array<petal::command, 2> commands{{
+  static constexpr std::array<petal::command, 3> commands{{
       {
           .name = "check",
           .description = "Print the project manifest and modules",
@@ -44,13 +58,24 @@ struct orchard_config {
       {
           .name = "build",
           .description = "Compile the project to <root>/build/<project>",
-          .options = {},
+          .options = detail::force_options,
           .positionals = detail::dir_positionals,
           .usage = {},
           .epilog = {},
           .aliases = {},
           .help = std::nullopt,
           .handler = &cmd_build,
+      },
+      {
+          .name = "run",
+          .description = "Build (if stale) and run the project",
+          .options = detail::force_options,
+          .positionals = detail::dir_positionals,
+          .usage = {},
+          .epilog = {},
+          .aliases = {},
+          .help = std::nullopt,
+          .handler = &cmd_run,
       },
   }};
 };

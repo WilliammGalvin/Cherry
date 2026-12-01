@@ -129,6 +129,10 @@ compile_result compile(const compile_options &options,
       return user_errors(1);
   }
 
+  if (options.emit == emit_kind::exe &&
+      combined->getFunction("main") == nullptr)
+    return user_errors(1);
+
   const bool want_ir =
       options.emit == emit_kind::ir || options.dump_ir;
   if (want_ir) {

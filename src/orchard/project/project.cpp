@@ -55,6 +55,11 @@ std::expected<void, project_error> project::scan() {
     return a.path.string() < b.path.string();
   });
   _modules.push_back(std::move(top));
+
+  std::error_code entry_ec;
+  if (!std::filesystem::exists(entry_path(), entry_ec))
+    return std::unexpected(project_error::entry_not_found);
+
   _scanned = true;
   return {};
 }
