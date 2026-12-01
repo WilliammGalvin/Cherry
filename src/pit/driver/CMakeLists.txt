@@ -1,4 +1,4 @@
-add_library(pit_driver driver.cpp sema.cpp emit.cpp)
+add_library(pit_driver driver.cpp sema.cpp emit.cpp dump.cpp)
 add_library(pit::driver ALIAS pit_driver)
 
 target_sources(pit_driver PUBLIC

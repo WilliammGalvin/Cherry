@@ -39,6 +39,32 @@ parse_target(const petal::command_context &ctx) {
   return std::nullopt;
 }
 
+std::optional<pit::driver::emit_kind>
+parse_emit(const petal::command_context &ctx) {
+  const auto value = ctx.value("emit");
+  if (!value.has_value() || value->empty() || *value == "exe")
+    return pit::driver::emit_kind::exe;
+  if (*value == "obj")
+    return pit::driver::emit_kind::obj;
+  if (*value == "ir")
+    return pit::driver::emit_kind::ir;
+  return std::nullopt;
+}
+
+std::optional<pit::driver::optimization_level>
+parse_opt(const petal::command_context &ctx) {
+  const auto value = ctx.value("opt");
+  if (!value.has_value() || value->empty() || *value == "0")
+    return pit::driver::optimization_level::o0;
+  if (*value == "1")
+    return pit::driver::optimization_level::o1;
+  if (*value == "2")
+    return pit::driver::optimization_level::o2;
+  if (*value == "3")
+    return pit::driver::optimization_level::o3;
+  return std::nullopt;
+}
+
 bool output_is_fresh(const project &proj,
                      const std::filesystem::path &output) {
   std::error_code ec;
@@ -71,8 +97,21 @@ struct build_result {
   std::filesystem::path output;
 };
 
-build_result do_build(const std::filesystem::path &root, bool force,
-                      pit::driver::build_target tgt) {
+struct build_request {
+  std::filesystem::path root;
+  bool force{false};
+  pit::driver::build_target target{pit::driver::build_target::native};
+  pit::driver::emit_kind emit{pit::driver::emit_kind::exe};
+  pit::driver::optimization_level opt{pit::driver::optimization_level::o0};
+  bool dump_tokens{false};
+  bool dump_ast{false};
+  bool dump_ir{false};
+};
+
+build_result do_build(const build_request &req) {
+  const auto &root = req.root;
+  const bool force = req.force;
+  const auto tgt = req.target;
   project proj(root);
   if (auto res = proj.scan(); !res) {
     std::println("error: cannot load project");
@@ -83,8 +122,13 @@ build_result do_build(const std::filesystem::path &root, bool force,
   std::error_code ec;
   std::filesystem::create_directories(out_dir, ec);
   auto output = out_dir / proj.manifest().project;
-  if (tgt == pit::driver::build_target::wasm32)
+  if (tgt == pit::driver::build_target::wasm32 &&
+      req.emit == pit::driver::emit_kind::exe)
     output += ".wasm";
+  else if (req.emit == pit::driver::emit_kind::ir)
+    output += ".ll";
+  else if (req.emit == pit::driver::emit_kind::obj)
+    output += ".o";
 
   if (!force && output_is_fresh(proj, output)) {
     std::println("up to date: {}", output.string());
@@ -98,8 +142,12 @@ build_result do_build(const std::filesystem::path &root, bool force,
       opts.input_paths.push_back(file.path);
   }
   opts.output_path = output;
-  opts.emit = pit::driver::emit_kind::exe;
+  opts.emit = req.emit;
+  opts.opt_level = req.opt;
   opts.target = tgt;
+  opts.dump_tokens = req.dump_tokens;
+  opts.dump_ast = req.dump_ast;
+  opts.dump_ir = req.dump_ir;
 
   const auto result = pit::driver::compile(opts, sm);
   if (result.ok())
@@ -146,20 +194,55 @@ int cmd_check(const petal::command_context &ctx) {
 }
 
 int cmd_build(const petal::command_context &ctx) {
+  build_request req;
+  req.root = project_dir(ctx);
+  req.force = force_rebuild(ctx);
   const auto tgt = parse_target(ctx);
   if (!tgt.has_value()) {
     std::println("error: unknown target '{}' (expected native or wasm32)",
                  ctx.value("target").value_or(""));
     return 2;
   }
-  const auto res =
-      do_build(project_dir(ctx), force_rebuild(ctx), *tgt);
+  req.target = *tgt;
+  const auto emit = parse_emit(ctx);
+  if (!emit.has_value()) {
+    std::println("error: unknown emit kind '{}' (expected exe, obj, or ir)",
+                 ctx.value("emit").value_or(""));
+    return 2;
+  }
+  req.emit = *emit;
+  const auto opt = parse_opt(ctx);
+  if (!opt.has_value()) {
+    std::println("error: unknown opt level '{}' (expected 0-3)",
+                 ctx.value("opt").value_or(""));
+    return 2;
+  }
+  req.opt = *opt;
+  req.dump_tokens = ctx.flag("dump-tokens");
+  req.dump_ast = ctx.flag("dump-ast");
+  req.dump_ir = ctx.flag("dump-ir");
+  const auto res = do_build(req);
   return res.exit_code;
 }
 
 int cmd_run(const petal::command_context &ctx) {
-  const auto built = do_build(project_dir(ctx), force_rebuild(ctx),
-                              pit::driver::build_target::native);
+  const auto tgt = parse_target(ctx);
+  if (!tgt.has_value()) {
+    std::println("error: unknown target '{}' (expected native or wasm32)",
+                 ctx.value("target").value_or(""));
+    return 2;
+  }
+  if (*tgt != pit::driver::build_target::native) {
+    std::println("error: run only supports the native target;");
+    std::println("build the wasm module, then run it with node, e.g.");
+    std::println("  orchard build --target wasm32 <dir>");
+    std::println("  node run-wasm.mjs build/<project>.wasm");
+    return 2;
+  }
+  build_request req;
+  req.root = project_dir(ctx);
+  req.force = force_rebuild(ctx);
+  const auto built = do_build(req);
   if (built.exit_code != 0)
     return built.exit_code;
   return exec_and_wait(built.output);

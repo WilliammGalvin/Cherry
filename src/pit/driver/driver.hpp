@@ -46,7 +46,12 @@ analyze(const ast::tree &tree,
 [[nodiscard]] compile_result compile(const compile_options &options,
                                      common::io::source_manager &sm);
 
-// emit.cpp helpers (defined for tests + compile).
+// Debug printers (--dump-tokens, --dump-ast). Print to stdout.
+void dump_tokens(std::span<const common::lexing::token> tokens,
+                 std::string_view text);
+void dump_ast(const pit::ast::tree &tree,
+              std::span<const common::lexing::token> tokens,
+              std::string_view text);
 bool write_ir_to_file(const llvm::Module &mod,
                       const std::filesystem::path &ll, std::string &error);
 

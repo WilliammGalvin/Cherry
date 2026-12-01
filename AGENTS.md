@@ -67,11 +67,13 @@ here.
   `.orchard` parsing is entirely `orchard::dot`.
 - `tools/orchard.cpp` is just `return orchard::cli::run(argc, argv)`. The
   `check`/`build`/`run` commands live in `src/orchard/cli/`; `--help`,
-  `<cmd> --help`, `--force`/`-f`, `--target <native|wasm32>`, and
-  `--version` come free from petal. `build` writes `<root>/build/<project>`
-  (plus `.wasm` for the wasm32 target), skips when the output is newer
-  than the manifest + all sources ("up to date"), and `run` builds (if
-  stale, native only) then execs the binary, forwarding its exit code.
+  `<cmd> --help`, `--force`/`-f`, `--target <native|wasm32>`,
+  `--emit <exe|obj|ir>`, `--opt <0-3>`, `--dump-tokens/--dump-ast/--dump-ir`,
+  and `--version` come free from petal. `build` writes `<root>/build/<project>`
+  (plus `.wasm`/`.ll`/`.o` for non-default emits), skips when the output is
+  newer than the manifest + all sources ("up to date"), and `run` builds (if
+  stale, native only — wasm gets a pointer to the node workflow) then execs
+  the binary, forwarding its exit code.
 - `tests/` — 10 executables + `support/test.hpp` (CHECK macros, no framework).
   Fixtures are inline or under temp dirs; the repo fixture is
   `examples/build_sys_test/`. `test_driver` includes a build-and-run case

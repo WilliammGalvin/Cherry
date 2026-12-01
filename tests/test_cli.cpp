@@ -126,6 +126,31 @@ int test_build_fixture() {
                       {"orchard", "build", "--target", "wasm64",
                        fixture_dir()}) != 0);
 
+  // Alternate emit kinds and optimization levels work.
+  std::ostringstream out6, err6;
+  CHERRY_CHECK(invoke(out6, err6,
+                      {"orchard", "build", "--emit", "ir", "--force",
+                       fixture_dir()}) == 0);
+  CHERRY_CHECK(std::filesystem::exists(std::filesystem::path(fixture_dir()) /
+                                       "build" / "HelloWorld.ll"));
+
+  std::ostringstream out7, err7;
+  CHERRY_CHECK(invoke(out7, err7,
+                      {"orchard", "build", "--opt", "2", "--force",
+                       fixture_dir()}) == 0);
+
+  std::ostringstream out8, err8;
+  CHERRY_CHECK(invoke(out8, err8,
+                      {"orchard", "build", "--emit", "bogus", "--force",
+                       fixture_dir()}) != 0);
+
+  // Dump flags print to stdout.
+  std::ostringstream out9, err9;
+  CHERRY_CHECK(invoke(out9, err9,
+                      {"orchard", "build", "--dump-tokens", "--emit", "ir",
+                       "--force", fixture_dir()}) == 0);
+  CHERRY_CHECK(out9.str().find("kw_func") != std::string::npos);
+
   cherry_test::active = nullptr;
   return cherry_test::report("cli-build");
 }
@@ -141,6 +166,14 @@ int test_run_fixture() {
   std::ostringstream out2, err2;
   CHERRY_CHECK(invoke(out2, err2,
                       {"orchard", "run", "/definitely/missing"}) != 0);
+
+  // run refuses wasm targets with a pointer to the node workflow.
+  std::ostringstream out3, err3;
+  const int wasm_rc = invoke(out3, err3,
+                             {"orchard", "run", "--target", "wasm32",
+                              fixture_dir()});
+  CHERRY_CHECK(wasm_rc != 0);
+  CHERRY_CHECK(out3.str().find("node") != std::string::npos);
 
   cherry_test::active = nullptr;
   return cherry_test::report("cli-run");

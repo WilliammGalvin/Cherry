@@ -9,6 +9,7 @@
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Linker/Linker.h>
+#include <llvm/Passes/PassBuilder.h>
 
 namespace pit::driver {
 
@@ -99,8 +100,13 @@ compile_result compile(const compile_options &options,
       return io_failure();
 
     if (options.stop_after.has_value() && *options.stop_after == stage::lex) {
-      if (!run_lexer(sm, *id))
+      auto lexed = run_lexer(sm, *id);
+      if (!lexed)
         return user_errors(1);
+      if (options.dump_tokens) {
+        const auto dump_info = sm.get_source(*id);
+        dump_tokens(lexed->tokens, dump_info.text);
+      }
       continue;
     }
 
@@ -113,6 +119,10 @@ compile_result compile(const compile_options &options,
       continue;
 
     const auto info = sm.get_source(*id);
+    if (options.dump_tokens)
+      dump_tokens(parsed->tokens, info.text);
+    if (options.dump_ast)
+      dump_ast(parsed->tree, parsed->tokens, info.text);
     units.push_back(
         unit{*id, std::move(parsed->tokens), std::move(parsed->tree),
              info.text});
@@ -170,6 +180,32 @@ compile_result compile(const compile_options &options,
   if (options.emit == emit_kind::exe &&
       combined->getFunction("main") == nullptr)
     return user_errors(1);
+
+  if (options.opt_level != optimization_level::o0) {
+    llvm::PassBuilder pb;
+    llvm::LoopAnalysisManager lam;
+    llvm::FunctionAnalysisManager fam;
+    llvm::CGSCCAnalysisManager cgam;
+    llvm::ModuleAnalysisManager mam;
+    pb.registerModuleAnalyses(mam);
+    pb.registerCGSCCAnalyses(cgam);
+    pb.registerFunctionAnalyses(fam);
+    pb.registerLoopAnalyses(lam);
+    pb.crossRegisterProxies(lam, fam, cgam, mam);
+    llvm::OptimizationLevel ol = llvm::OptimizationLevel::O2;
+    switch (options.opt_level) {
+    case optimization_level::o1:
+      ol = llvm::OptimizationLevel::O1;
+      break;
+    case optimization_level::o3:
+      ol = llvm::OptimizationLevel::O3;
+      break;
+    default:
+      break;
+    }
+    llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(ol);
+    mpm.run(*combined, mam);
+  }
 
   const bool want_ir =
       options.emit == emit_kind::ir || options.dump_ir;

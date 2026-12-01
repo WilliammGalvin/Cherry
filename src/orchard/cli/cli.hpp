@@ -41,11 +41,62 @@ inline constexpr petal::option target_option{
     .flags = petal::option_flag::takes_value,
 };
 
-inline constexpr std::array<petal::option, 1> force_options{{
+inline constexpr petal::option emit_option{
+    .long_name = "emit",
+    .short_name = '\0',
+    .description = "Output kind: exe, obj, or ir",
+    .value_name = "KIND",
+    .default_value = "exe",
+    .flags = petal::option_flag::takes_value,
+};
+
+inline constexpr petal::option opt_option{
+    .long_name = "opt",
+    .short_name = 'O',
+    .description = "Optimization level: 0, 1, 2, or 3",
+    .value_name = "LEVEL",
+    .default_value = "0",
+    .flags = petal::option_flag::takes_value,
+};
+
+inline constexpr petal::option dump_tokens_option{
+    .long_name = "dump-tokens",
+    .short_name = '\0',
+    .description = "Print the lexer token stream",
+    .value_name = {},
+    .default_value = {},
+    .flags = petal::option_flag::none,
+};
+
+inline constexpr petal::option dump_ast_option{
+    .long_name = "dump-ast",
+    .short_name = '\0',
+    .description = "Print the parsed AST",
+    .value_name = {},
+    .default_value = {},
+    .flags = petal::option_flag::none,
+};
+
+inline constexpr petal::option dump_ir_option{
+    .long_name = "dump-ir",
+    .short_name = '\0',
+    .description = "Write the LLVM IR next to the output",
+    .value_name = {},
+    .default_value = {},
+    .flags = petal::option_flag::none,
+};
+
+inline constexpr std::array<petal::option, 7> build_options{{
     force_option,
+    target_option,
+    emit_option,
+    opt_option,
+    dump_tokens_option,
+    dump_ast_option,
+    dump_ir_option,
 }};
 
-inline constexpr std::array<petal::option, 2> build_options{{
+inline constexpr std::array<petal::option, 2> run_options{{
     force_option,
     target_option,
 }};
@@ -83,7 +134,7 @@ struct orchard_config {
       {
           .name = "run",
           .description = "Build (if stale) and run the project",
-          .options = detail::force_options,
+          .options = detail::run_options,
           .positionals = detail::dir_positionals,
           .usage = {},
           .epilog = {},

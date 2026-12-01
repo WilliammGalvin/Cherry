@@ -8,7 +8,8 @@ llvm_map_components_to_libnames(pit_llvm_libs
     mc
     native
     nativecodegen
-    linker)
+    linker
+    passes)
 
 add_library(pit_codegen codegen.cpp)
 add_library(pit::codegen ALIAS pit_codegen)
