@@ -9,6 +9,6 @@ target_sources(pit_lexer_debug INTERFACE
 )
 
 target_link_libraries(pit_lexer_debug INTERFACE
-  pit::lexer
+  pit::lex
   common::lexing_debug
 )

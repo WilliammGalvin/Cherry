@@ -1,6 +1,6 @@
 #pragma once
 
-#include <pit/lex/token.hpp>
+#include <common/lexing/token.hpp>
 #include <pit/lex/token_type.hpp>
 
 #include <cassert>
@@ -11,19 +11,24 @@ namespace pit::parse {
 
 class token_cursor {
 public:
-  using token = lexer::token;
-  using token_type = lexer::token_type;
+  using token = common::lexing::token;
+  using token_type = lex::token_type;
   using token_span = std::span<const token>;
   using position_type = std::size_t;
 
   explicit token_cursor(token_span tokens) : _tokens{tokens} {
-    assert(!tokens.empty() && tokens.back().type == token_type::eof &&
+    assert(!tokens.empty() &&
+           static_cast<token_type>(tokens.back().type) == token_type::eof &&
            "token_cursor expects a valid token span");
   }
 
   const token &peek(std::size_t ahead = 0) const {
     const auto i = _pos + ahead;
     return i < _tokens.size() ? _tokens[i] : _tokens.back();
+  }
+
+  token_type peek_type(std::size_t ahead = 0) const {
+    return static_cast<token_type>(peek(ahead).type);
   }
 
   const token &next() {
@@ -34,7 +39,7 @@ public:
     return t;
   }
 
-  bool check(token_type type) const { return peek().type == type; }
+  bool check(token_type type) const { return peek_type() == type; }
 
   bool match(token_type type) {
     if (!check(type))

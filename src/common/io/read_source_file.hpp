@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <span>
 #include <system_error>
 
 namespace common::io {

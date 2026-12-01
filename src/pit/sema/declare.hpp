@@ -2,7 +2,7 @@
 
 #include <pit/sema/context.hpp>
 #include <pit/sema/def.hpp>
-#include <pit/sema/pit/ast/node.hpp>
+#include <pit/ast/node.hpp>
 #include <pit/sema/scope.hpp>
 #include <pit/sema/type.hpp>
 

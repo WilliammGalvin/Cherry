@@ -4,11 +4,11 @@ add_library(pit::lex ALIAS pit_lex)
 target_sources(pit_lex PUBLIC
   FILE_SET HEADERS
   BASE_DIRS ${PROJECT_SOURCE_DIR}/src
-  FILES lexer.hpp
+  FILES lexer.hpp token_type.hpp
 )
 
 target_link_libraries(pit_lex
-  PUBLIC common::lexing
+  PUBLIC common::lexing common::cursor common::io
   PRIVATE cherry::options
 )
 

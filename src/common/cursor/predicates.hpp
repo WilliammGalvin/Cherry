@@ -25,7 +25,7 @@ constexpr bool is_ident_continue(char c) noexcept {
 }
 
 constexpr bool is_bin_digit(char c) noexcept { return c == '0' || c == '1'; }
-constexpr bool is_oct_digit(char c) noexcept { return c >= '0' && c <= '8'; }
+constexpr bool is_oct_digit(char c) noexcept { return c >= '0' && c <= '7'; }
 
 constexpr bool is_digit_or_sep(char c) noexcept {
   return is_digit(c) || c == '_';

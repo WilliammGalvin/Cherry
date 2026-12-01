@@ -1,10 +1,15 @@
-#include <common/text/char_class.hpp>
+#include <common/cursor/predicates.hpp>
 #include <pit/lex/lexer.hpp>
 #include <pit/lex/token_type.hpp>
 
-#include <unistd.h>
-
 namespace pit::lex {
+
+using common::cursor::is_digit;
+using common::cursor::is_ident_continue;
+using common::cursor::is_ident_start;
+using common::cursor::is_whitespace;
+using common::lexing::lex_error;
+using common::lexing::lex_error_kind;
 
 std::expected<void, lex_error> lexer::lex() {
   _reset();
@@ -17,16 +22,16 @@ std::expected<void, lex_error> lexer::lex() {
     if (_cursor.at_end())
       break;
 
-    const auto c = _cursor.peek();
+    const char c = _cursor.peek();
 
-    if (common::text::is_ident_start(c)) {
+    if (is_ident_start(c)) {
       const auto result = _lex_identifier_or_keyword();
       if (!result)
         return std::unexpected{result.error()};
       continue;
     }
 
-    if (common::text::is_digit(c)) {
+    if (is_digit(c)) {
       const auto result = _lex_number();
       if (!result)
         return std::unexpected{result.error()};
@@ -57,9 +62,9 @@ std::expected<void, lex_error> lexer::lex() {
 }
 
 lexer::lex_result lexer::_lex_identifier_or_keyword() {
-  const auto start = _cursor.offset();
+  const auto start = static_cast<std::uint32_t>(_cursor.offset());
   _cursor.advance(); // first character
-  _cursor.advance_while(common::text::is_ident_continue);
+  _cursor.advance_while(is_ident_continue);
 
   const auto word = _cursor.slice(start, _cursor.offset());
   const auto type = keyword_from_text(word).value_or(token_type::identifier);
@@ -69,16 +74,19 @@ lexer::lex_result lexer::_lex_identifier_or_keyword() {
 
 lexer::lex_result lexer::_lex_number() {
   bool is_float = false;
-  const auto start = _cursor.offset();
-  _cursor.advance_while(common::text::is_digit);
+  const auto start = static_cast<std::uint32_t>(_cursor.offset());
+  _cursor.advance_while(is_digit);
 
-  if (_cursor.peek() == '.' && _cursor.is_peek(common::text::is_digit, 1)) {
+  const auto *dot = _cursor.try_peek();
+  if (dot != nullptr && *dot == '.' &&
+      _cursor.is_peek(is_digit, 1)) {
     is_float = true;
     _cursor.advance(); // decimal point
-    _cursor.advance_while(common::text::is_digit);
+    _cursor.advance_while(is_digit);
   }
 
-  if (_cursor.peek() == 'f' || _cursor.peek() == 'F') {
+  const auto *suffix = _cursor.try_peek();
+  if (suffix != nullptr && (*suffix == 'f' || *suffix == 'F')) {
     is_float = true;
     _cursor.advance(); // float suffix
   }
@@ -92,8 +100,8 @@ lexer::lex_result lexer::_lex_number() {
 lexer::lex_result lexer::_lex_directive() {
   _cursor.advance(); // prefix
 
-  const auto start = _cursor.offset();
-  _cursor.advance_while(common::text::is_ident_continue);
+  const auto start = static_cast<std::uint32_t>(_cursor.offset());
+  _cursor.advance_while(is_ident_continue);
   _push_token(token_type::directive, start);
   return {};
 }
@@ -103,7 +111,7 @@ lexer::lex_result lexer::_lex_string_literal() {
       _error_here(lex_error_kind::unterminated_string);
 
   _cursor.advance(); // opening quote
-  const auto start = _cursor.offset();
+  const auto start = static_cast<std::uint32_t>(_cursor.offset());
 
   while (true) {
     if (_cursor.at_end() || _cursor.peek() == '\n')
@@ -111,7 +119,7 @@ lexer::lex_result lexer::_lex_string_literal() {
 
     const char c = _cursor.peek();
     if (c == '"') {
-      const auto stop = _cursor.offset();
+      const auto stop = static_cast<std::uint32_t>(_cursor.offset());
       _cursor.advance(); // closing quote
       _push_token(token_type::string_literal, start, stop);
       return {};
@@ -152,7 +160,8 @@ lexer::lex_result lexer::_lex_symbol() {
   const auto pick = [&](char second, token_type two, token_type one) {
     _cursor.advance();
 
-    if (_cursor.peek() == second) {
+    const auto *next = _cursor.try_peek();
+    if (next != nullptr && *next == second) {
       _cursor.advance();
       _push_token(two);
       return;
@@ -194,24 +203,24 @@ lexer::lex_result lexer::_lex_symbol() {
   case '>':
     pick('=', token_type::greater_equal, token_type::greater);
     return {};
-
-  case '&':
-    if (_cursor.peek(1) == '&') {
+  case '&': {
+    const auto *second = _cursor.try_peek(1);
+    if (second != nullptr && *second == '&') {
       _cursor.advance(2);
       _push_token(token_type::logical_and);
       return {};
     }
-
     return std::unexpected{_error_here(lex_error_kind::unexpected_character)};
-
-  case '|':
-    if (_cursor.peek(1) == '|') {
+  }
+  case '|': {
+    const auto *second = _cursor.try_peek(1);
+    if (second != nullptr && *second == '|') {
       _cursor.advance(2);
       _push_token(token_type::logical_or);
       return {};
     }
-
     return std::unexpected{_error_here(lex_error_kind::unexpected_character)};
+  }
   case ';':
     single(token_type::semi_colon);
     return {};
@@ -250,10 +259,12 @@ lexer::lex_result lexer::_lex_symbol() {
 
 lexer::lex_result lexer::_skip_comments_and_whitespace() {
   while (!_cursor.at_end()) {
-    _cursor.advance_while(common::text::is_whitespace);
+    _cursor.advance_while(is_whitespace);
 
-    if (_cursor.starts_with("//"))
+    if (_cursor.starts_with("//")) {
       _cursor.advance_while([](char c) { return c != '\n'; });
+      continue;
+    }
 
     if (_cursor.starts_with("/*")) {
       const lex_error unterminated =

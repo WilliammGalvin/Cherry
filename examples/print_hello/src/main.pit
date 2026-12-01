@@ -1,0 +1,12 @@
+extern fn puts(*u8 s): i32;
+
+fn shout(*u8 msg): i32 {
+  return puts(msg);
+}
+
+fn main(): i32 {
+  const i32 a = 20;
+  const i32 b = 22;
+  shout("hello pit");
+  return a + b;
+}

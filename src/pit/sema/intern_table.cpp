@@ -26,7 +26,7 @@ name_id intern_table::intern(std::string_view text) {
 
   const auto id = static_cast<std::uint32_t>(_strings.size());
   _strings.push_back(owned);
-  _map.emplace(owned, id);
+  _map.emplace(owned, static_cast<name_id>(id));
   return static_cast<name_id>(id);
 }
 

@@ -1,13 +1,16 @@
+#include <pit/ast/extra.hpp>
 #include <pit/ast/node_tag.hpp>
+#include <pit/lex/token_type.hpp>
 #include <pit/parse/parser.hpp>
 
 #include <optional>
 #include <sstream>
+#include <string_view>
 #include <utility>
 
 namespace pit::parse {
 
-using lexer::token_type;
+using lex::token_type;
 
 namespace {
 
@@ -81,13 +84,14 @@ std::string parse_error::to_str() const {
 
 // --- token access -----------------------------------------------------------
 
-const lexer::token &parser::peek(std::uint32_t ahead) const noexcept {
+const common::lexing::token &
+parser::peek(std::uint32_t ahead) const noexcept {
   const std::uint32_t at = index_ + ahead;
   return tokens_[at < tokens_.size() ? at : tokens_.size() - 1];
 }
 
-token_type parser::peek_type(std::uint32_t ahead) const noexcept {
-  return peek(ahead).type;
+parser::token_type parser::peek_type(std::uint32_t ahead) const noexcept {
+  return static_cast<token_type>(peek(ahead).type);
 }
 
 ast::token_id parser::here() const noexcept {
@@ -120,7 +124,7 @@ ast::token_id parser::expect(token_type type, std::string_view what) {
   if (!check(type)) {
     std::ostringstream out;
     out << "expected " << what << ", found "
-        << lexer::token_type_to_str(peek_type());
+        << lex::token_type_to_str(peek_type());
     fail(out.str());
   }
 
@@ -128,9 +132,9 @@ ast::token_id parser::expect(token_type type, std::string_view what) {
 }
 
 void parser::fail(std::string message) const {
-  const lexer::token &tok = peek();
+  const common::lexing::token &tok = peek();
   throw error_signal{
-      parse_error{std::move(message), tok.offset, tok.line, tok.column}};
+      parse_error{std::move(message), tok.offset, 1, 1}};
 }
 
 // --- entry point ------------------------------------------------------------
@@ -150,13 +154,13 @@ parse_result parser::parse() {
 ast::node_id parser::parse_decl() {
   if (check(token_type::kw_func))
     return parse_fn_decl();
+  if (check(token_type::kw_extern))
+    return parse_extern_decl();
 
   fail("expected a top-level declaration");
 }
 
-ast::node_id parser::parse_fn_decl() {
-  expect(token_type::kw_func, "'fn'");
-  const auto name = expect(token_type::identifier, "function name");
+ast::sub_range parser::parse_param_list() {
   expect(token_type::left_paren, "'(' after function name");
 
   const auto mark = scratch_.size();
@@ -168,18 +172,43 @@ ast::node_id parser::parse_fn_decl() {
 
   expect(token_type::right_paren, "')' after parameters");
 
-  const auto [params_start, params_end] =
+  const auto range =
       tree_.add_range(std::span{scratch_}.subspan(mark));
   scratch_.resize(mark);
+  return range;
+}
+
+ast::node_id parser::parse_fn_decl() {
+  expect(token_type::kw_func, "'fn'");
+  const auto name = expect(token_type::identifier, "function name");
+  const auto params = parse_param_list();
 
   expect(token_type::colon, "':' before return type");
   const auto return_type = parse_type();
   const auto body = parse_block();
 
-  const auto extra =
-      tree_.add_extra(ast::fn_extra{params_start, params_end, return_type});
+  const auto extra = tree_.add_extra(ast::fn_extra{
+      {params.start, params.start}, params, return_type,
+      {params.end, params.end}});
   return tree_.add(ast::node_tag::fn_decl, name,
                    static_cast<ast::node_id>(extra), body);
+}
+
+ast::node_id parser::parse_extern_decl() {
+  expect(token_type::kw_extern, "'extern'");
+  expect(token_type::kw_func, "'fn' after 'extern'");
+  const auto name = expect(token_type::identifier, "function name");
+  const auto params = parse_param_list();
+
+  expect(token_type::colon, "':' before return type");
+  const auto return_type = parse_type();
+  expect(token_type::semi_colon, "';' after extern declaration");
+
+  const auto extra = tree_.add_extra(ast::fn_extra{
+      {params.start, params.start}, params, return_type,
+      {params.end, params.end}});
+  return tree_.add(ast::node_tag::extern_fn, name,
+                   static_cast<ast::node_id>(extra), ast::node_id::none);
 }
 
 ast::node_id parser::parse_param() {
@@ -189,6 +218,12 @@ ast::node_id parser::parse_param() {
 }
 
 ast::node_id parser::parse_type() {
+  if (check(token_type::star)) {
+    const auto star = advance();
+    const auto inner = parse_type();
+    return tree_.add(ast::node_tag::type_pointer, star, inner);
+  }
+
   const auto name = expect(token_type::identifier, "a type name");
   return tree_.add(ast::node_tag::type_name, name);
 }
@@ -206,9 +241,7 @@ ast::node_id parser::parse_block() {
   const auto [start, end] = tree_.add_range(std::span{scratch_}.subspan(mark));
   scratch_.resize(mark);
 
-  return tree_.add(ast::node_tag::block, brace,
-                   static_cast<ast::node_id>(start),
-                   static_cast<ast::node_id>(end));
+  return tree_.add(ast::node_tag::block, brace, start, end);
 }
 
 bool parser::starts_declaration() const noexcept {
@@ -277,7 +310,7 @@ ast::node_id parser::parse_assign_or_expr_stmt() {
   if (!is_assignment(peek_type()))
     return tree_.add(ast::node_tag::expr_stmt, here(), target);
 
-  if (tree_[target].kind != ast::node_tag::identifier)
+  if (tree_[target].tag != ast::node_tag::identifier)
     fail("left-hand side of assignment is not assignable");
 
   const auto target_token = tree_[target].main_token;
@@ -299,13 +332,14 @@ ast::node_id parser::parse_if() {
   const auto then_block = parse_block();
 
   if (!match(token_type::kw_else))
-    return tree_.add(ast::node_tag::if_stmt, tok, condition, then_block);
+    return tree_.add(ast::node_tag::if_simple, tok, condition, then_block);
 
   const auto else_branch =
       check(token_type::kw_if) ? parse_if() : parse_block();
 
-  const auto extra = tree_.add_extra(ast::if_extra{then_block, else_branch});
-  return tree_.add(ast::node_tag::if_else, tok, condition,
+  const auto extra = tree_.add_extra(ast::if_extra{ast::token_id::none,
+                                                  then_block, else_branch});
+  return tree_.add(ast::node_tag::if_full, tok, condition,
                    static_cast<ast::node_id>(extra));
 }
 

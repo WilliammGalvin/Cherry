@@ -1,0 +1,228 @@
+#include "support/test.hpp"
+
+#include <common/io/source_manager.hpp>
+#include <common/lexing/token.hpp>
+#include <pit/ast/tree.hpp>
+#include <pit/codegen/codegen.hpp>
+#include <pit/lex/lexer.hpp>
+#include <pit/parse/parser.hpp>
+
+#include <llvm/IR/LLVMContext.h>
+#include <llvm/IR/Module.h>
+#include <llvm/Support/raw_ostream.h>
+
+#include <span>
+#include <string>
+
+namespace {
+
+struct fixture {
+  common::io::source_info info;
+  std::vector<common::lexing::token> tokens;
+  pit::ast::tree tree;
+  bool parsed{false};
+};
+
+fixture lex_parse(std::string_view text) {
+  fixture f;
+  f.info = common::io::source_info{std::string_view{}, text};
+  pit::lex::lexer lx(0, f.info);
+  if (!lx.lex())
+    return f;
+  f.tokens = lx.tokens();
+  pit::parse::parser p(
+      std::span<const common::lexing::token>(f.tokens.data(),
+                                             f.tokens.size()));
+  auto res = p.parse();
+  if (!res)
+    return f;
+  f.tree = std::move(*res);
+  f.parsed = true;
+  return f;
+}
+
+std::string print_module(const llvm::Module &mod) {
+  std::string out;
+  llvm::raw_string_ostream os(out);
+  mod.print(os, nullptr);
+  return out;
+}
+
+int test_main_i32() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto f = lex_parse("fn main(): i32 { return 0; }");
+  CHERRY_CHECK(f.parsed);
+
+  llvm::LLVMContext ctx;
+  pit::codegen::codegen_input in{&f.tree,
+                                 std::span<const common::lexing::token>(
+                                     f.tokens.data(), f.tokens.size()),
+                                 f.info.text, "test"};
+  auto mod = pit::codegen::generate(ctx, in);
+  CHERRY_CHECK(mod.has_value());
+  if (mod) {
+    const std::string ir = print_module(**mod);
+    CHERRY_CHECK(ir.find("@main") != std::string::npos);
+    CHERRY_CHECK(ir.find("ret i32 0") != std::string::npos);
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("codegen-main-i32");
+}
+
+int test_main_void() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto f = lex_parse("fn main(): void { return; }");
+  CHERRY_CHECK(f.parsed);
+
+  llvm::LLVMContext ctx;
+  pit::codegen::codegen_input in{&f.tree,
+                                 std::span<const common::lexing::token>(
+                                     f.tokens.data(), f.tokens.size()),
+                                 f.info.text, "test"};
+  auto mod = pit::codegen::generate(ctx, in);
+  CHERRY_CHECK(mod.has_value());
+  if (mod) {
+    const std::string ir = print_module(**mod);
+    CHERRY_CHECK(ir.find("@main") != std::string::npos);
+    CHERRY_CHECK(ir.find("ret void") != std::string::npos);
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("codegen-main-void");
+}
+
+int test_neg_and_multi_fn() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto f = lex_parse("fn neg(): i32 { return -7; } fn other(): void { return; }");
+  CHERRY_CHECK(f.parsed);
+
+  llvm::LLVMContext ctx;
+  pit::codegen::codegen_input in{&f.tree,
+                                 std::span<const common::lexing::token>(
+                                     f.tokens.data(), f.tokens.size()),
+                                 f.info.text, "test"};
+  auto mod = pit::codegen::generate(ctx, in);
+  CHERRY_CHECK(mod.has_value());
+  if (mod) {
+    const std::string ir = print_module(**mod);
+    CHERRY_CHECK(ir.find("@neg") != std::string::npos);
+    CHERRY_CHECK(ir.find("@other") != std::string::npos);
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("codegen-neg-multi");
+}
+
+int test_extern_puts() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto f = lex_parse("extern fn puts(*u8 s): i32;\n"
+                     "fn main(): i32 { puts(\"hi\"); return 0; }");
+  CHERRY_CHECK(f.parsed);
+
+  llvm::LLVMContext ctx;
+  pit::codegen::codegen_input in{&f.tree,
+                                 std::span<const common::lexing::token>(
+                                     f.tokens.data(), f.tokens.size()),
+                                 f.info.text, "test"};
+  auto mod = pit::codegen::generate(ctx, in);
+  CHERRY_CHECK(mod.has_value());
+  if (mod) {
+    const std::string ir = print_module(**mod);
+    CHERRY_CHECK(ir.find("declare i32 @puts(ptr") != std::string::npos);
+    CHERRY_CHECK(ir.find("call i32 @puts") != std::string::npos);
+    CHERRY_CHECK(ir.find("hi") != std::string::npos);
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("codegen-extern");
+}
+
+int test_params_and_locals() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto f = lex_parse("fn add(i32 a, i32 b): i32 { return a + b; }\n"
+                     "fn main(): i32 {\n"
+                     "  const i32 x = 40;\n"
+                     "  x = x + 2;\n"
+                     "  return add(x, 0);\n"
+                     "}");
+  CHERRY_CHECK(f.parsed);
+
+  llvm::LLVMContext ctx;
+  pit::codegen::codegen_input in{&f.tree,
+                                 std::span<const common::lexing::token>(
+                                     f.tokens.data(), f.tokens.size()),
+                                 f.info.text, "test"};
+  auto mod = pit::codegen::generate(ctx, in);
+  CHERRY_CHECK(mod.has_value());
+  if (mod) {
+    const std::string ir = print_module(**mod);
+    CHERRY_CHECK(ir.find("define i32 @add(i32") != std::string::npos);
+    CHERRY_CHECK(ir.find("ret i32") != std::string::npos);
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("codegen-vars");
+}
+
+int test_codegen_errors() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  llvm::LLVMContext ctx;
+  const auto expect_fail = [&](std::string_view text) {
+    auto f = lex_parse(text);
+    if (!f.parsed)
+      return false; // parse failure is not a codegen failure
+    pit::codegen::codegen_input in{&f.tree,
+                                   std::span<const common::lexing::token>(
+                                       f.tokens.data(), f.tokens.size()),
+                                   f.info.text, "test"};
+    return !pit::codegen::generate(ctx, in).has_value();
+  };
+
+  CHERRY_CHECK(expect_fail("fn f(): string { return; }")); // bad type
+  CHERRY_CHECK(expect_fail("fn f(): i32 { return; }"));      // missing value
+  CHERRY_CHECK(expect_fail("fn f(): void { return 0; }"));   // void + value
+  CHERRY_CHECK(expect_fail("fn f(): i32 { if x { return 0; } return 1; }"));
+  CHERRY_CHECK(expect_fail("fn f(): i32 { return y; }")); // unknown var
+  CHERRY_CHECK(expect_fail("fn f(): i32 { x = 1; return 0; }")); // unknown var
+  CHERRY_CHECK(expect_fail("fn f(): i32 { puts(\"x\"); return 0; }")); // unknown fn
+
+  // Empty translation unit.
+  {
+    auto f = lex_parse("");
+    CHERRY_CHECK(f.parsed);
+    pit::codegen::codegen_input in{&f.tree,
+                                   std::span<const common::lexing::token>(
+                                       f.tokens.data(), f.tokens.size()),
+                                   f.info.text, "test"};
+    CHERRY_CHECK(!pit::codegen::generate(ctx, in).has_value());
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("codegen-errors");
+}
+
+} // namespace
+
+int main() {
+  int failures = 0;
+  failures += test_main_i32();
+  failures += test_main_void();
+  failures += test_neg_and_multi_fn();
+  failures += test_extern_puts();
+  failures += test_params_and_locals();
+  failures += test_codegen_errors();
+  return failures == 0 ? 0 : 1;
+}

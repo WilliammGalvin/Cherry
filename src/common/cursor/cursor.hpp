@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <span>
@@ -53,14 +54,15 @@ public:
     return at_end(ahead) ? nullptr : &_source[_pos + ahead];
   }
 
-  constexpr const T &advance() noexcept {
+  constexpr const T &advance() {
+    assert(_pos < _source.size());
     const T &value = _source[_pos];
     _loc.update(value);
     ++_pos;
     return value;
   }
 
-  constexpr void advance(std::size_t count) noexcept {
+  constexpr void advance(std::size_t count) {
     while (count-- > 0 && !at_end())
       advance();
   }
@@ -97,6 +99,8 @@ public:
 
   // char only helpers
 
+  constexpr void reset() noexcept { _pos = 0; _loc = {}; }
+
   constexpr std::size_t line() const noexcept
     requires char_type<T>
   {
@@ -109,9 +113,11 @@ public:
     return _loc.column;
   }
 
-  constexpr bool starts_with(std::string_view prefix) const noexcept
+  constexpr bool starts_with(std::string_view prefix) const
     requires char_type<T>
   {
+    if (_pos > _source.size())
+      return false;
     return _view().substr(_pos).starts_with(prefix);
   }
 

@@ -1,0 +1,95 @@
+#include "support/test.hpp"
+
+#include <pit/sema/arena.hpp>
+#include <pit/sema/context.hpp>
+#include <pit/sema/intern_table.hpp>
+#include <pit/sema/scope.hpp>
+#include <pit/sema/type.hpp>
+
+namespace {
+
+int test_intern_table() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  pit::sema::arena arena(4096);
+  pit::sema::intern_table table(arena);
+
+  const auto a = table.intern("hello");
+  const auto b = table.intern("hello");
+  const auto d = table.intern("world");
+  CHERRY_CHECK(a == b);
+  CHERRY_CHECK(a != d);
+  CHERRY_CHECK(table.intern("") == pit::sema::name_id::none);
+  CHERRY_CHECK(table.text(a) == "hello");
+  CHERRY_CHECK(table.text(d) == "world");
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("sema-intern");
+}
+
+int test_type_table() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  pit::sema::type_table types;
+  const auto p1 = types.pointer_to(pit::sema::type_id::i32);
+  const auto p2 = types.pointer_to(pit::sema::type_id::i32);
+  CHERRY_CHECK(p1 == p2);
+  CHERRY_CHECK(types.is_pointer(p1));
+  CHERRY_CHECK(!types.is_pointer(pit::sema::type_id::i32));
+
+  const auto arr = types.array_of(pit::sema::type_id::u8, 4);
+  CHERRY_CHECK(types.is_array(arr));
+
+  const auto opt = types.optional_of(pit::sema::type_id::bool_);
+  CHERRY_CHECK(types.is_optional(opt));
+
+  const std::vector<pit::sema::type_id> params{pit::sema::type_id::i32};
+  const auto fn = types.fn_type(params, pit::sema::type_id::void_);
+  CHERRY_CHECK(types.is_fn(fn));
+
+  CHERRY_CHECK(types.coerces(pit::sema::type_id::i8, pit::sema::type_id::i16));
+  CHERRY_CHECK(!types.coerces(pit::sema::type_id::i16, pit::sema::type_id::i8));
+  CHERRY_CHECK(types.coerces(pit::sema::type_id::f32, pit::sema::type_id::f64));
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("sema-types");
+}
+
+int test_scope_and_context() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  pit::sema::scope_stack<int, int> scopes;
+  scopes.push();
+  CHERRY_CHECK(!scopes.declare(1, 10).has_value());
+  CHERRY_CHECK(scopes.lookup(1).value_or(-1) == 10);
+  CHERRY_CHECK(scopes.declare(1, 20).value_or(-1) == 10);
+  scopes.push();
+  CHERRY_CHECK(!scopes.declare(1, 30).has_value());
+  CHERRY_CHECK(scopes.lookup(1).value_or(-1) == 30);
+  CHERRY_CHECK(scopes.lookup_in_current(1).value_or(-1) == 30);
+  scopes.pop();
+  CHERRY_CHECK(scopes.lookup(1).value_or(-1) == 10);
+  scopes.pop();
+
+  pit::sema::sema_context cx(4096);
+  CHERRY_CHECK(cx.builtin_type(cx.names.intern("i32")) ==
+               pit::sema::type_id::i32);
+  CHERRY_CHECK(cx.builtin_type(cx.names.intern("nope")) ==
+               pit::sema::type_id::invalid);
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("sema-scope");
+}
+
+} // namespace
+
+int main() {
+  int failures = 0;
+  failures += test_intern_table();
+  failures += test_type_table();
+  failures += test_scope_and_context();
+  return failures == 0 ? 0 : 1;
+}

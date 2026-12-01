@@ -1,0 +1,545 @@
+#include <pit/ast/extra.hpp>
+#include <pit/ast/node_tag.hpp>
+#include <pit/codegen/codegen.hpp>
+
+#include <charconv>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+
+#include <llvm/IR/BasicBlock.h>
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/Function.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/LLVMContext.h>
+#include <llvm/IR/Module.h>
+#include <llvm/IR/Type.h>
+#include <llvm/IR/Verifier.h>
+#include <llvm/TargetParser/Host.h>
+#include <llvm/TargetParser/Triple.h>
+
+namespace pit::codegen {
+
+namespace {
+
+using ast::node_id;
+using ast::node_tag;
+using ast::token_id;
+
+struct scope_entry {
+  llvm::AllocaInst *slot;
+};
+
+class generator {
+public:
+  generator(llvm::LLVMContext &ctx, llvm::Module *mod,
+            const ast::tree *tree,
+            std::span<const common::lexing::token> tokens,
+            std::string_view text)
+      : _ctx(ctx), _mod(mod), _tree(tree), _tokens(tokens), _text(text) {}
+
+  bool run(std::string &error) {
+    // Pass 1: declare every function so calls resolve regardless of order.
+    for (node_id root : _tree->items()) {
+      const auto tag = _tree->tag(root);
+      if (tag != node_tag::fn_decl && tag != node_tag::extern_fn) {
+        error = "only top-level functions are supported yet";
+        return false;
+      }
+      if (!declare_function(root, error))
+        return false;
+    }
+    if (_tree->items().empty()) {
+      error = "empty translation unit";
+      return false;
+    }
+    // Pass 2: emit bodies.
+    for (node_id root : _tree->items()) {
+      if (_tree->tag(root) == node_tag::fn_decl) {
+        if (!emit_body(root, error))
+          return false;
+      }
+    }
+    return true;
+  }
+
+private:
+  llvm::LLVMContext &_ctx;
+  llvm::Module *_mod;
+  const ast::tree *_tree;
+  std::span<const common::lexing::token> _tokens;
+  std::string_view _text;
+  std::unordered_map<std::string, llvm::Function *> _functions;
+  std::unordered_map<std::string, scope_entry> _scope;
+  std::uint32_t _string_counter{0};
+
+  std::string_view spelling(token_id tok) const {
+    const auto i = static_cast<std::uint32_t>(tok);
+    if (i >= _tokens.size())
+      return {};
+    const auto &t = _tokens[i];
+    if (t.offset > _text.size() || t.length > _text.size() - t.offset)
+      return {};
+    return _text.substr(t.offset, t.length);
+  }
+
+  std::string_view spelling_of(node_id n) const {
+    return spelling(_tree->main_token(n));
+  }
+
+  llvm::Type *resolve_type(node_id n, std::string &error) {
+    switch (_tree->tag(n)) {
+    case node_tag::type_name: {
+      const auto name = spelling_of(n);
+      if (name == "void")
+        return llvm::Type::getVoidTy(_ctx);
+      if (name == "i32")
+        return llvm::Type::getInt32Ty(_ctx);
+      if (name == "i64")
+        return llvm::Type::getInt64Ty(_ctx);
+      if (name == "u32")
+        return llvm::Type::getInt32Ty(_ctx);
+      if (name == "u64")
+        return llvm::Type::getInt64Ty(_ctx);
+      if (name == "u8")
+        return llvm::Type::getInt8Ty(_ctx);
+      if (name == "bool")
+        return llvm::Type::getInt1Ty(_ctx);
+      error = "unsupported type '" + std::string(name) + "'";
+      return nullptr;
+    }
+    case node_tag::type_pointer:
+      return llvm::PointerType::getUnqual(_ctx);
+    default:
+      error = "unsupported type";
+      return nullptr;
+    }
+  }
+
+  static bool is_int_type(llvm::Type *ty) { return ty->isIntegerTy(); }
+
+  // Cast an integer value to ty, erroring when out of range or mismatched.
+  llvm::Value *cast_int(llvm::Value *v, llvm::Type *ty, std::string &error) {
+    if (v->getType() == ty)
+      return v;
+    if (!is_int_type(v->getType()) || !is_int_type(ty)) {
+      error = "type mismatch in conversion";
+      return nullptr;
+    }
+    if (const auto *c = llvm::dyn_cast<llvm::ConstantInt>(v)) {
+      if (!llvm::ConstantInt::isValueValidForType(ty, c->getSExtValue())) {
+        error = "integer out of range for target type";
+        return nullptr;
+      }
+    }
+    return _builder().CreateIntCast(v, ty, /*isSigned=*/true);
+  }
+
+  llvm::IRBuilder<> &_builder() { return *_builder_ptr; }
+  llvm::IRBuilder<> *_builder_ptr{nullptr};
+
+  bool declare_function(node_id fn, std::string &error) {
+    const std::string name(spelling_of(fn));
+    if (name.empty()) {
+      error = "function is missing a name";
+      return false;
+    }
+    if (_mod->getFunction(name) != nullptr) {
+      error = "duplicate function '" + name + "'";
+      return false;
+    }
+
+    const auto extra = _tree->extra<ast::fn_extra>(_tree->lhs_extra(fn));
+    if (!range_empty(extra.generic_params)) {
+      error = "generic functions are not supported yet: '" + name + "'";
+      return false;
+    }
+    if (!range_empty(extra.attributes)) {
+      error = "function attributes are not supported yet: '" + name + "'";
+      return false;
+    }
+
+    llvm::Type *ret_ty = resolve_type(extra.return_type, error);
+    if (ret_ty == nullptr) {
+      error += " in '" + name + "'";
+      return false;
+    }
+
+    std::vector<llvm::Type *> param_tys;
+    for (node_id p : _tree->range<node_id>(extra.params)) {
+      llvm::Type *pt = resolve_type(_tree->lhs(p), error);
+      if (pt == nullptr || pt->isVoidTy()) {
+        error = "unsupported parameter type in '" + name + "'";
+        return false;
+      }
+      param_tys.push_back(pt);
+    }
+
+    llvm::FunctionType *fn_ty =
+        llvm::FunctionType::get(ret_ty, param_tys, /*isVarArg=*/false);
+    llvm::Function *llvm_fn = llvm::Function::Create(
+        fn_ty, llvm::Function::ExternalLinkage, name, _mod);
+    _functions[name] = llvm_fn;
+    return true;
+  }
+
+  static bool range_empty(ast::sub_range r) {
+    return r.start == r.end;
+  }
+
+  bool emit_body(node_id fn, std::string &error) {
+    const std::string name(spelling_of(fn));
+    llvm::Function *llvm_fn = _mod->getFunction(name);
+    if (llvm_fn == nullptr) {
+      error = "internal error: missing declaration for '" + name + "'";
+      return false;
+    }
+
+    const auto extra = _tree->extra<ast::fn_extra>(_tree->lhs_extra(fn));
+    llvm::BasicBlock *entry =
+        llvm::BasicBlock::Create(_ctx, "entry", llvm_fn);
+    llvm::IRBuilder<> builder(entry);
+    _builder_ptr = &builder;
+    _scope.clear();
+
+    // Parameters become allocas so identifiers uniformly load from slots.
+    std::uint32_t i = 0;
+    for (node_id p : _tree->range<node_id>(extra.params)) {
+      const std::string pname(spelling_of(p));
+      llvm::Type *pt = llvm_fn->getFunctionType()->getParamType(i);
+      llvm::AllocaInst *slot = builder.CreateAlloca(pt, nullptr, pname);
+      builder.CreateStore(llvm_fn->getArg(i), slot);
+      _scope[pname] = scope_entry{slot};
+      ++i;
+    }
+
+    const auto body = _tree->rhs(fn);
+    llvm::Type *ret_ty = llvm_fn->getReturnType();
+    if (!emit_block(body, builder, ret_ty, name, error))
+      return false;
+
+    if (builder.GetInsertBlock()->getTerminator() == nullptr) {
+      if (ret_ty->isVoidTy()) {
+        builder.CreateRetVoid();
+      } else {
+        error = "function '" + name + "' is missing a return value";
+        return false;
+      }
+    }
+    _builder_ptr = nullptr;
+    return true;
+  }
+
+  bool emit_block(node_id block, llvm::IRBuilder<> &builder, llvm::Type *ret_ty,
+                  const std::string &fn_name, std::string &error) {
+    if (_tree->tag(block) != node_tag::block) {
+      error = "function '" + fn_name + "' body is not a block";
+      return false;
+    }
+    for (node_id stmt : _tree->range<node_id>(_tree->data_range(block))) {
+      if (!emit_stmt(stmt, builder, ret_ty, fn_name, error))
+        return false;
+      if (builder.GetInsertBlock()->getTerminator() != nullptr)
+        break; // dead code after return is ignored for now
+    }
+    return true;
+  }
+
+  bool emit_stmt(node_id stmt, llvm::IRBuilder<> &builder, llvm::Type *ret_ty,
+                 const std::string &fn_name, std::string &error) {
+    switch (_tree->tag(stmt)) {
+    case node_tag::return_stmt: {
+      const auto value = _tree->lhs(stmt);
+      if (ret_ty->isVoidTy()) {
+        if (value != node_id::none) {
+          error = "void function '" + fn_name +
+                  "' cannot return a value";
+          return false;
+        }
+        builder.CreateRetVoid();
+        return true;
+      }
+      if (value == node_id::none) {
+        error = "function '" + fn_name + "' must return a value";
+        return false;
+      }
+      llvm::Value *v = emit_value(value, builder, error);
+      if (v == nullptr)
+        return false;
+      v = cast_int(v, ret_ty, error);
+      if (v == nullptr) {
+        error += " in return of '" + fn_name + "'";
+        return false;
+      }
+      builder.CreateRet(v);
+      return true;
+    }
+    case node_tag::expr_stmt: {
+      const auto value = _tree->lhs(stmt);
+      return emit_value(value, builder, error) != nullptr;
+    }
+    case node_tag::const_decl:
+    case node_tag::var_decl: {
+      const std::string name(spelling_of(stmt));
+      if (name.empty() || _scope.contains(name)) {
+        error = "invalid or duplicate local '" + name + "'";
+        return false;
+      }
+      llvm::Type *ty = resolve_type(_tree->lhs(stmt), error);
+      if (ty == nullptr || ty->isVoidTy()) {
+        error = "unsupported local type for '" + name + "'";
+        return false;
+      }
+      const auto init = _tree->rhs(stmt);
+      if (init == node_id::none) {
+        error = "local '" + name + "' is missing an initializer";
+        return false;
+      }
+      llvm::Value *v = emit_value(init, builder, error);
+      if (v == nullptr)
+        return false;
+      v = cast_int(v, ty, error);
+      if (v == nullptr) {
+        error += " in initializer of '" + name + "'";
+        return false;
+      }
+      llvm::AllocaInst *slot = builder.CreateAlloca(ty, nullptr, name);
+      builder.CreateStore(v, slot);
+      _scope[name] = scope_entry{slot};
+      return true;
+    }
+    case node_tag::assign: {
+      const auto target = _tree->lhs(stmt);
+      const auto value = _tree->rhs(stmt);
+      const std::string name(spelling(_tree->main_token(target)));
+      const auto it = _scope.find(name);
+      if (it == _scope.end()) {
+        error = "assignment to unknown variable '" + name + "'";
+        return false;
+      }
+      llvm::Value *v = emit_value(value, builder, error);
+      if (v == nullptr)
+        return false;
+      v = cast_int(v, it->second.slot->getAllocatedType(), error);
+      if (v == nullptr) {
+        error += " in assignment to '" + name + "'";
+        return false;
+      }
+      builder.CreateStore(v, it->second.slot);
+      return true;
+    }
+    default:
+      error = "statement is not supported yet in '" + fn_name + "'";
+      return false;
+    }
+  }
+
+  llvm::Value *emit_value(node_id n, llvm::IRBuilder<> &builder,
+                          std::string &error) {
+    switch (_tree->tag(n)) {
+    case node_tag::int_literal: {
+      const auto word = spelling_of(n);
+      std::int64_t v = 0;
+      const auto *begin = word.data();
+      const auto r =
+          std::from_chars(begin, begin + word.size(), v);
+      if (r.ec != std::errc{} || r.ptr != begin + word.size()) {
+        error = "invalid integer literal";
+        return nullptr;
+      }
+      return llvm::ConstantInt::get(
+          llvm::Type::getInt32Ty(_ctx),
+          static_cast<std::uint64_t>(v), /*isSigned=*/true);
+    }
+    case node_tag::neg: {
+      llvm::Value *inner =
+          emit_value(_tree->lhs(n), builder, error);
+      if (inner == nullptr)
+        return nullptr;
+      if (!is_int_type(inner->getType())) {
+        error = "unary '-' needs an integer";
+        return nullptr;
+      }
+      return builder.CreateNeg(inner);
+    }
+    case node_tag::identifier: {
+      const std::string name(spelling_of(n));
+      const auto it = _scope.find(name);
+      if (it == _scope.end()) {
+        error = "unknown variable '" + name + "'";
+        return nullptr;
+      }
+      return builder.CreateLoad(it->second.slot->getAllocatedType(),
+                                it->second.slot, name);
+    }
+    case node_tag::string_literal:
+      return emit_string(spelling_of(n), builder, error);
+    case node_tag::call:
+      return emit_call(n, builder, error);
+    case node_tag::add:
+    case node_tag::sub:
+    case node_tag::mul:
+    case node_tag::div:
+    case node_tag::rem: {
+      llvm::Value *lhs = emit_value(_tree->lhs(n), builder, error);
+      if (lhs == nullptr)
+        return nullptr;
+      llvm::Value *rhs = emit_value(_tree->rhs(n), builder, error);
+      if (rhs == nullptr)
+        return nullptr;
+      if (!is_int_type(lhs->getType()) || !is_int_type(rhs->getType())) {
+        error = "arithmetic needs integers";
+        return nullptr;
+      }
+      rhs = cast_int(rhs, lhs->getType(), error);
+      if (rhs == nullptr)
+        return nullptr;
+      switch (_tree->tag(n)) {
+      case node_tag::add:
+        return builder.CreateAdd(lhs, rhs);
+      case node_tag::sub:
+        return builder.CreateSub(lhs, rhs);
+      case node_tag::mul:
+        return builder.CreateMul(lhs, rhs);
+      case node_tag::div:
+        return builder.CreateSDiv(lhs, rhs);
+      default:
+        return builder.CreateSRem(lhs, rhs);
+      }
+    }
+    default:
+      error = "expression is not supported yet";
+      return nullptr;
+    }
+  }
+
+  llvm::Value *emit_string(std::string_view raw, llvm::IRBuilder<> &builder,
+                          std::string &error) {
+    std::string cooked;
+    cooked.reserve(raw.size() + 1);
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+      if (raw[i] != '\\') {
+        cooked += raw[i];
+        continue;
+      }
+      if (++i >= raw.size()) {
+        error = "bad escape in string literal";
+        return nullptr;
+      }
+      switch (raw[i]) {
+      case 'n':
+        cooked += '\n';
+        break;
+      case 't':
+        cooked += '\t';
+        break;
+      case 'r':
+        cooked += '\r';
+        break;
+      case '0':
+        cooked += '\0';
+        break;
+      case '\\':
+        cooked += '\\';
+        break;
+      case '\'':
+        cooked += '\'';
+        break;
+      case '"':
+        cooked += '"';
+        break;
+      default:
+        error = "bad escape in string literal";
+        return nullptr;
+      }
+    }
+
+    llvm::Constant *data =
+        llvm::ConstantDataArray::getString(_ctx, cooked, /*AddNull=*/true);
+    const std::string global_name =
+        "__str_" + std::to_string(_string_counter++);
+    auto *global = new llvm::GlobalVariable(
+        *_mod, data->getType(), /*isConstant=*/true,
+        llvm::GlobalValue::PrivateLinkage, data, global_name);
+    global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    global->setAlignment(llvm::Align(1));
+
+    llvm::Value *zero =
+        llvm::ConstantInt::get(llvm::Type::getInt32Ty(_ctx), 0);
+    return builder.CreateInBoundsGEP(global->getValueType(), global,
+                                     {zero, zero});
+  }
+
+  llvm::Value *emit_call(node_id n, llvm::IRBuilder<> &builder,
+                         std::string &error) {
+    const auto callee_node = _tree->lhs(n);
+    const std::string name(spelling_of(callee_node));
+    llvm::Function *callee = _mod->getFunction(name);
+    if (callee == nullptr) {
+      error = "call to unknown function '" + name + "'";
+      return nullptr;
+    }
+    const auto args_range =
+        _tree->extra<ast::call_extra>(_tree->rhs_extra(n)).args;
+    const auto arg_ids = _tree->range<node_id>(args_range);
+    if (arg_ids.size() != callee->arg_size()) {
+      error = "wrong number of arguments in call to '" + name + "'";
+      return nullptr;
+    }
+    std::vector<llvm::Value *> args;
+    std::uint32_t i = 0;
+    for (node_id a : arg_ids) {
+      llvm::Value *v = emit_value(a, builder, error);
+      if (v == nullptr)
+        return nullptr;
+      llvm::Type *param_ty = callee->getFunctionType()->getParamType(i);
+      if (v->getType() != param_ty) {
+        if (is_int_type(v->getType()) && is_int_type(param_ty)) {
+          v = cast_int(v, param_ty, error);
+          if (v == nullptr) {
+            error += " in argument " + std::to_string(i) + " of '" + name +
+                     "'";
+            return nullptr;
+          }
+        } else {
+          error = "argument " + std::to_string(i) + " type mismatch in '" +
+                  name + "'";
+          return nullptr;
+        }
+      }
+      args.push_back(v);
+      ++i;
+    }
+    return builder.CreateCall(callee, args);
+  }
+};
+
+} // namespace
+
+std::expected<std::unique_ptr<llvm::Module>, std::string>
+generate(llvm::LLVMContext &ctx, const codegen_input &in) {
+  if (in.tree == nullptr)
+    return std::unexpected<std::string>{"no AST provided"};
+
+  auto mod = std::make_unique<llvm::Module>(in.module_name, ctx);
+  mod->setTargetTriple(
+      llvm::Triple(llvm::sys::getDefaultTargetTriple()));
+  generator gen(ctx, mod.get(), in.tree, in.tokens, in.source_text);
+
+  std::string error;
+  if (!gen.run(error))
+    return std::unexpected(error);
+
+  std::string verify_msg;
+  llvm::raw_string_ostream verify_out(verify_msg);
+  if (llvm::verifyModule(*mod, &verify_out)) {
+    verify_out.flush();
+    return std::unexpected<std::string>{"invalid IR: " + verify_msg};
+  }
+
+  return mod;
+}
+
+} // namespace pit::codegen

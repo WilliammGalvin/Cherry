@@ -1,8 +1,9 @@
 #pragma once
 
-#include <common/io/source_manager.hpp>
 #include <expected>
 #include <filesystem>
+#include <orchard/dot/load.hpp>
+#include <orchard/project/manifest.hpp>
 #include <orchard/project/module.hpp>
 #include <vector>
 
@@ -11,7 +12,8 @@ namespace orchard {
 enum class project_error {
   invalid_root_path,
   manifest_not_found,
-  source_manager_error,
+  manifest_parse_error,
+  manifest_invalid,
   src_directory_not_found,
 };
 
@@ -23,18 +25,19 @@ public:
 
   [[nodiscard]] std::expected<void, project_error> scan();
 
+  const project_manifest &manifest() const { return _manifest; }
+  const file_path &manifest_path() const { return _manifest_path; }
   const std::vector<module> &modules() const { return _modules; }
 
   bool scanned() const { return _scanned; }
 
 private:
   file_path _root;
-  common::io::source_manager _source_manager;
+  dot::source_map _map;
+  project_manifest _manifest;
+  file_path _manifest_path;
   std::vector<module> _modules;
   bool _scanned{false};
-
-  [[nodiscard]] std::expected<void, project_error>
-  _validate_project_root() const;
 
   [[nodiscard]] std::expected<file_path, project_error>
   _find_build_manifest() const;

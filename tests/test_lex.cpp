@@ -1,0 +1,150 @@
+#include "support/test.hpp"
+
+#include <common/io/source_manager.hpp>
+#include <pit/lex/lexer.hpp>
+#include <pit/lex/token_type.hpp>
+
+#include <span>
+#include <string_view>
+
+namespace {
+
+using pit::lex::token_type;
+
+pit::lex::lexer make_lexer(std::string_view text,
+                           common::io::source_info &info_storage) {
+  info_storage = common::io::source_info{std::string_view{}, text};
+  return pit::lex::lexer{0, info_storage};
+}
+
+std::vector<token_type> lex_types(std::string_view text) {
+  common::io::source_info info;
+  auto lx = make_lexer(text, info);
+  if (!lx.lex())
+    return {};
+  std::vector<token_type> out;
+  for (const auto &tok : lx.tokens())
+    out.push_back(static_cast<token_type>(tok.type));
+  return out;
+}
+
+int test_keywords_identifiers() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto types = lex_types("fn foo const bar if else while for return");
+  CHERRY_CHECK(types.size() == 9);
+  if (types.size() == 9) {
+    CHERRY_CHECK(types[0] == token_type::kw_func);
+    CHERRY_CHECK(types[1] == token_type::identifier);
+    CHERRY_CHECK(types[2] == token_type::kw_const);
+    CHERRY_CHECK(types[3] == token_type::identifier);
+    CHERRY_CHECK(types[4] == token_type::kw_if);
+    CHERRY_CHECK(types[5] == token_type::kw_else);
+    CHERRY_CHECK(types[6] == token_type::kw_while);
+    CHERRY_CHECK(types[7] == token_type::kw_for);
+    CHERRY_CHECK(types[8] == token_type::eof);
+  }
+  {
+    const auto ext = lex_types("extern fn");
+    CHERRY_CHECK(ext.size() == 3);
+    if (ext.size() == 3)
+      CHERRY_CHECK(ext[0] == token_type::kw_extern);
+  }
+  CHERRY_CHECK(pit::lex::keyword_from_text("fn").value_or(
+                   token_type::identifier) == token_type::kw_func);
+  CHERRY_CHECK(!pit::lex::keyword_from_text("nope").has_value());
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("lex-keywords");
+}
+
+int test_literals() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto ints = lex_types("42 3.5 1f");
+  CHERRY_CHECK(ints.size() == 4);
+  if (ints.size() == 4) {
+    CHERRY_CHECK(ints[0] == token_type::integer_literal);
+    CHERRY_CHECK(ints[1] == token_type::float_literal);
+    CHERRY_CHECK(ints[2] == token_type::float_literal);
+  }
+  const auto strs = lex_types("\"hi \\n\"");
+  CHERRY_CHECK(!strs.empty() && strs[0] == token_type::string_literal);
+  {
+    // String token covers exactly the inner text (no quotes).
+    const std::string_view text = "\"hi\"";
+    common::io::source_info info;
+    auto lx = make_lexer(text, info);
+    CHERRY_CHECK(static_cast<bool>(lx.lex()));
+    CHERRY_CHECK(lx.tokens().size() == 2);
+    if (lx.tokens().size() == 2) {
+      const auto tok = lx.tokens()[0];
+      CHERRY_CHECK(text.substr(tok.offset, tok.length) == "hi");
+    }
+  }
+  const auto bools = lex_types("true false");
+  CHERRY_CHECK(bools.size() == 3);
+  if (bools.size() == 3) {
+    CHERRY_CHECK(bools[0] == token_type::boolean_literal_true);
+    CHERRY_CHECK(bools[1] == token_type::boolean_literal_false);
+  }
+
+  // Unterminated string is an error.
+  {
+    common::io::source_info info;
+    auto lx = make_lexer("\"nope", info);
+    CHERRY_CHECK(!lx.lex());
+  }
+  // Bad escape is an error.
+  {
+    common::io::source_info info;
+    auto lx = make_lexer("\"\\q\"", info);
+    CHERRY_CHECK(!lx.lex());
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("lex-literals");
+}
+
+int test_symbols_comments_directives() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto types = lex_types("== != <= >= && || += @import // c\n/* x */ ;");
+  CHERRY_CHECK(!types.empty() && types.back() == token_type::eof);
+  bool saw_directive = false;
+  for (auto t : types)
+    saw_directive = saw_directive || (t == token_type::directive);
+  CHERRY_CHECK(saw_directive);
+
+  // Unterminated block comment is an error.
+  {
+    common::io::source_info info;
+    auto lx = make_lexer("/* nope", info);
+    CHERRY_CHECK(!lx.lex());
+  }
+  // Lone & is an error; && is fine.
+  {
+    common::io::source_info info;
+    auto lx = make_lexer("&", info);
+    CHERRY_CHECK(!lx.lex());
+  }
+  {
+    CHERRY_CHECK(lex_types("&&").size() == 2);
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("lex-symbols");
+}
+
+} // namespace
+
+int main() {
+  int failures = 0;
+  failures += test_keywords_identifiers();
+  failures += test_literals();
+  failures += test_symbols_comments_directives();
+  return failures == 0 ? 0 : 1;
+}

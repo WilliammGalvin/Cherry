@@ -1,0 +1,114 @@
+# AGENTS.md — Cherry monorepo
+
+CMake C++23 monorepo: `pit` (language compiler) + `orchard` (build driver).
+Active work is on `dev/pit`. `README.md` is one line; CMake files are the source
+of truth. `docs/` was removed (recreated elsewhere) — do not re-add prose docs
+here.
+
+## Build
+
+- Requires LLVM (`src/pit/codegen/CMakeLists.txt` does `find_package(LLVM REQUIRED CONFIG)`).
+- Requires `orchard::dot` (dot.orchard) and `petal::petal` (CLI). Root
+  `CMakeLists.txt` uses `../dependencies/dotorchard` and `../dependencies/petal`
+  when present (offline-friendly), else FetchContent from GitHub
+  (`WilliammGalvin/dotorchard@v1.0.0`, `WilliammGalvin/petal@v0.3.0`).
+- Configure once, rebuild incrementally (existing `build/` uses Unix Makefiles):
+  - `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug`
+  - `cmake --build build -j"$(nproc)"`
+  - `ctest --test-dir build --output-on-failure`
+- `include(CTest)` is at the root; `tests/CMakeLists.txt` registers 10 CTest
+  binaries (no GTest, no network): cursor, cli, io, lex, ast, parse, sema,
+  driver, codegen, project.
+- Warnings are strict: `-Wall -Wextra -Wpedantic -Wconversion` via
+  `cherry::options`. New code must be warning-clean, including implicit
+  conversions.
+- `cmake_minimum_required(VERSION 3.28)` — FILE_SET HEADERS is used everywhere,
+  so don't downgrade.
+- `build/`, `.cache/`, `Testing/` are gitignored build artifacts; never commit
+  them.
+
+## Targets & includes
+
+- Alias convention: `cherry::options`, `common::*`, `pit::*`, `orchard::*`,
+  plus external `orchard::dot` and `petal::petal`. Link aliases, never raw
+  library names.
+- Headers are exported via `FILE_SET HEADERS` with `BASE_DIRS src`, so include
+  cross-module headers as `<common/io/source_manager.hpp>`,
+  `<pit/lex/lexer.hpp>`, `<orchard/project/project.hpp>` — not relative paths.
+- `pit::compiler` aggregates lexer + ast + parser + sema only. It does **not**
+  include `pit::codegen` or `pit::driver` — link those explicitly when needed.
+- `common::cursor` is a real INTERFACE target (predicates + cursor). `pit::lex`
+  links `common::lexing common::cursor common::io`.
+- `pit::driver` is built (`driver.cpp` + `emit.cpp` + `options.hpp`/`result.hpp`)
+  and wraps the `run_lexer` → `run_parser` → codegen → clang pipeline over
+  `common::io::source_manager`. `orchard build` drives it and writes
+  `<root>/build/<project>`.
+- CLI parsing is `petal::petal` (`orchard::cli` in `src/orchard/cli/`). petal
+  configs are `constexpr` structs whose option/positional arrays must have
+  static storage duration (`inline constexpr` at namespace scope in
+  `cli.hpp`); a plain local `constexpr` array breaks the span. The CLI config
+  header is shared by the binary and `test_cli`, so both exercise the same
+  dispatch.
+- Every library keeps a (usually empty) `debug/` subdir for future
+  pretty-printers. Only `pit::lexer_debug` has content and it just re-exports
+  `pit::lex` keyword helpers. Link debug targets from tools/tests only.
+
+## Layout
+
+- `src/common/` — `lexing/` (generic token/error), `cursor/` (span cursor +
+  predicates), `io/` (block-allocator `source_manager`). The old hand-rolled
+  `common/cli/` was deleted; CLI parsing is entirely `petal`.
+- `src/pit/` — pipeline order: `lex` → `parse` → `ast` → `sema` → `codegen`,
+  plus `driver/` (orchestrates lex/parse/codegen/link over files). Stage
+  boundaries mirror the directories.
+- `src/orchard/` — `project/` (manifest via `orchard::dot` + `.pit` discovery)
+  and `cli/` (`cli.hpp` petal config + `cli.cpp` handlers, built as
+  `orchard::cli`). The old hand-rolled `manifest/` lexer/parser were deleted;
+  `.orchard` parsing is entirely `orchard::dot`.
+- `tools/orchard.cpp` is just `return orchard::cli::run(argc, argv)`. The
+  `check`/`build` commands live in `src/orchard/cli/`; `--help`,
+  `<cmd> --help`, and `--version` come free from petal.
+- `tests/` — 10 executables + `support/test.hpp` (CHECK macros, no framework).
+  Fixtures are inline or under temp dirs; the repo fixture is
+  `examples/build_sys_test/`. `test_driver` includes a build-and-run case
+  (`return 42` → exit 42); `test_codegen` checks IR text for `@main`;
+  `test_cli` drives the real petal CLI (`help`/`--version`/`check`/`build`,
+  output captured via streams).
+
+## Orchard / dot.orchard gotchas
+
+- Canonical manifest is `build.orchard` in the project root, dot syntax
+  (`key = value;`, `table { ... }`). `orchard::dot::load_path` rejects any
+  other extension, so `config.hpp` lists only `.orchard` — `build.orch` and
+  `orchard.toml` are legacy and are **not** discovered.
+- `orchard::project::scan()` loads via `dot::load_path`, converts with
+  `from_value<project_manifest>` (`src/orchard/project/manifest.hpp`):
+  `project` + `entry` required, `version` defaults to `0.0.1`, `source_dir`
+  defaults to `src`, `author` (string) and `authors` (list) merge. Unknown keys
+  are allowed. Then it recursively collects `*.pit` under `source_dir`.
+- `examples/build_sys_test/` is the canonical fixture (dot manifest +
+  parseable `fn main(): void { ... }` files). `examples/pit/*.pit` and most of
+  `stdlib/` still use `@import`/`try`/`!void` future syntax the current parser
+  does not accept — don't use them as parse fixtures.
+- `stdlib/pit/std/` has both legacy `orchard.toml` and canonical
+  `build.orchard`. Only `build.orchard` is read.
+- `pit::lex` keyword table + `token_type_to_str` live in
+  `pit/lex/token_type.hpp` (`pit::lex` namespace). `pit::debug::lex` only
+  re-exports them — don't add new keyword logic in debug headers.
+- `pit::ast::tree` owns roots in `_roots` (`add_root`/`items`); `add_range`
+  takes `span<T>` (mutable or const), `add` has `(tag, tok, node)` /
+  `(tag, tok, node, node)` / `(tag, tok, extra, extra)` overloads, and
+  `operator[]` returns a `node` by value. `node_id::root == node_id::none == 0`
+  is intentional-ish; don't rely on distinguishing them.
+- `codegen` (`src/pit/codegen/`) supports the one-file-plus subset: top-level
+  `fn` + `extern fn` decls, params, `const`/`var` locals, `=`/`op=`
+  assignment, integer arithmetic, calls with int/pointer args, string
+  literals (NUL-terminated globals), and `return`/expr statements. Types:
+  `void`, `i32`/`i64`/`u32`/`u64`/`u8`, `bool`, `*T`. Multi-file projects
+  merge per-file modules with `llvm::Linker::linkModules` (hence the
+  `linker` LLVM component). Unsupported constructs (e.g. `if`/`while`,
+  comparisons, unknown names) are clean `user_errors`, not crashes. No sema
+  runs before codegen yet; no `dynamic_cast`/RTTI-dependent code (LLVM is
+  `-fno-rtti`). Emit kinds: `ir` writes `.ll`, `obj`/`exe` go through
+  `clang -x ir` in `emit.cpp`. Runnable C-interop demo:
+  `examples/print_hello/` (`extern fn puts`, params, locals, stdout).

@@ -1,1 +1,3 @@
-@import subdir.sub_bar
+fn bar(): void {
+  return;
+}

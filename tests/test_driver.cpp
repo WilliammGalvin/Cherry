@@ -1,0 +1,175 @@
+#include "support/test.hpp"
+
+#include <common/io/source_manager.hpp>
+#include <pit/driver/driver.hpp>
+
+#include <filesystem>
+#include <fstream>
+
+#include <cstdio>
+#include <cstdlib>
+#include <sys/wait.h>
+
+namespace {
+
+std::filesystem::path write_temp(const char *name, std::string_view text) {
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+  const auto path = dir / name;
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out << text;
+  return path;
+}
+
+int test_lex_parse_ok() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  common::io::source_manager sm;
+  const auto path = write_temp("ok.pit", "fn main(): void { return; }");
+  const auto id = sm.add_source(path);
+  CHERRY_CHECK(id.has_value());
+  if (id) {
+    auto lexed = pit::driver::run_lexer(sm, *id);
+    CHERRY_CHECK(lexed.has_value());
+    auto parsed = pit::driver::run_parser(sm, *id);
+    CHERRY_CHECK(parsed.has_value());
+    if (parsed)
+      CHERRY_CHECK(parsed->tree.items().size() == 1);
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("driver-ok");
+}
+
+int test_lex_parse_fail() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  common::io::source_manager sm;
+  const auto bad_lex = write_temp("bad_lex.pit", "\"unterminated");
+  if (const auto id = sm.add_source(bad_lex); id) {
+    CHERRY_CHECK(!pit::driver::run_lexer(sm, *id).has_value());
+    CHERRY_CHECK(!pit::driver::run_parser(sm, *id).has_value());
+  } else {
+    CHERRY_CHECK(false);
+  }
+
+  const auto bad_parse = write_temp("bad_parse.pit", "fn broken( {}");
+  if (const auto id = sm.add_source(bad_parse); id) {
+    CHERRY_CHECK(!pit::driver::run_parser(sm, *id).has_value());
+  } else {
+    CHERRY_CHECK(false);
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("driver-fail");
+}
+
+int test_compile_stop_after_lex() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::ir;
+  opts.input_paths.push_back(write_temp("a.pit", "fn a(): void {}"));
+  opts.input_paths.push_back(write_temp("b.pit", "fn b(): void {}"));
+  opts.output_path = dir / "multi.ll";
+  const auto ok = pit::driver::compile(opts, sm);
+  CHERRY_CHECK(ok.ok());
+  CHERRY_CHECK(std::filesystem::exists(dir / "multi.ll"));
+
+  pit::driver::compile_options lex_only;
+  lex_only.input_paths.push_back(write_temp("c.pit", "fn c(): void {}"));
+  lex_only.stop_after = pit::driver::stage::lex;
+  CHERRY_CHECK(pit::driver::compile(lex_only, sm).ok());
+
+  pit::driver::compile_options missing;
+  missing.input_paths.push_back("/definitely/not/here.pit");
+  CHERRY_CHECK(!pit::driver::compile(missing, sm).ok());
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("driver-compile");
+}
+
+int test_build_and_run_exe() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp("run_me.pit", "fn main(): i32 { return 42; }"));
+  opts.output_path = dir / "run_me";
+  const auto res = pit::driver::compile(opts, sm);
+  CHERRY_CHECK(res.ok());
+
+  const std::string cmd =
+      "'" + (dir / "run_me").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("driver-exe");
+}
+
+int test_extern_print_stdout() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "print_me.pit", "extern fn puts(*u8 s): i32;\n"
+                      "fn main(): i32 {\n"
+                      "  const i32 code = puts(\"hello pit\");\n"
+                      "  return code + 1;\n"
+                      "}"));
+  opts.output_path = dir / "print_me";
+  const auto res = pit::driver::compile(opts, sm);
+  CHERRY_CHECK(res.ok());
+
+  std::string captured;
+  {
+    const std::string cmd =
+        "'" + (dir / "print_me").string() + "' 2>&1";
+    FILE *pipe = ::popen(cmd.c_str(), "r");
+    CHERRY_CHECK(pipe != nullptr);
+    if (pipe != nullptr) {
+      char buf[256];
+      std::size_t n = 0;
+      while ((n = std::fread(buf, 1, sizeof(buf), pipe)) > 0)
+        captured.append(buf, n);
+      const int status = ::pclose(pipe);
+      // puts returns non-negative; code+1 must be non-zero exit.
+      CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) != 0);
+    }
+  }
+  CHERRY_CHECK(captured.find("hello pit") != std::string::npos);
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("driver-print");
+}
+
+} // namespace
+
+int main() {
+  int failures = 0;
+  failures += test_lex_parse_ok();
+  failures += test_lex_parse_fail();
+  failures += test_compile_stop_after_lex();
+  failures += test_build_and_run_exe();
+  failures += test_extern_print_stdout();
+  return failures == 0 ? 0 : 1;
+}

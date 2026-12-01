@@ -1,4 +1,6 @@
-# Test comment
-project: "HelloWorld";
-author: "William";
-entry: main.pit;
+# Test project for the orchard build system (dot.orchard syntax).
+project = "HelloWorld";
+version = "0.0.1";
+authors = ["William"];
+source_dir = "src";
+entry = "main.pit";

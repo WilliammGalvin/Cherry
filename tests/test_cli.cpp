@@ -1,0 +1,114 @@
+#include "support/test.hpp"
+
+#include <orchard/cli/cli.hpp>
+
+#include <filesystem>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <cstdlib>
+#include <sys/wait.h>
+
+namespace {
+
+const char *fixture_dir() {
+  static const std::string dir =
+      (std::filesystem::path(__FILE__).parent_path().parent_path() /
+       "examples" / "build_sys_test")
+          .string();
+  return dir.c_str();
+}
+
+int invoke(std::ostringstream &out, std::ostringstream &err,
+           std::initializer_list<const char *> args) {
+  std::vector<const char *> argv(args);
+  return orchard::cli::app::run(static_cast<int>(argv.size()), argv.data(),
+                                 out, err);
+}
+
+int test_help_and_version() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::ostringstream out, err;
+  CHERRY_CHECK(invoke(out, err, {"orchard", "help"}) == 0);
+  CHERRY_CHECK(out.str().find("check") != std::string::npos);
+  CHERRY_CHECK(out.str().find("build") != std::string::npos);
+
+  out.str("");
+  out.clear();
+  CHERRY_CHECK(invoke(out, err, {"orchard", "--help"}) == 0);
+
+  out.str("");
+  out.clear();
+  CHERRY_CHECK(invoke(out, err, {"orchard", "check", "--help"}) == 0);
+
+  out.str("");
+  out.clear();
+  CHERRY_CHECK(invoke(out, err, {"orchard", "--version"}) == 0);
+  CHERRY_CHECK(out.str().find("0.1.0") != std::string::npos);
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("cli-help");
+}
+
+int test_unknown_command() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::ostringstream out, err;
+  const int rc = invoke(out, err, {"orchard", "frobnicate"});
+  CHERRY_CHECK(rc != 0);
+  CHERRY_CHECK(err.str().find("unknown command") != std::string::npos);
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("cli-unknown");
+}
+
+int test_check_fixture() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::ostringstream out, err;
+  CHERRY_CHECK(invoke(out, err, {"orchard", "check", fixture_dir()}) == 0);
+  CHERRY_CHECK(out.str().find("HelloWorld") != std::string::npos);
+
+  std::ostringstream out2, err2;
+  CHERRY_CHECK(invoke(out2, err2, {"orchard", "check", "/definitely/missing"}) !=
+               0);
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("cli-check");
+}
+
+int test_build_fixture() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::ostringstream out, err;
+  const int rc = invoke(out, err, {"orchard", "build", fixture_dir()});
+  CHERRY_CHECK(rc == 0);
+
+  const auto exe = std::filesystem::path(fixture_dir()) / "build" / "HelloWorld";
+  CHERRY_CHECK(std::filesystem::exists(exe));
+  if (std::filesystem::exists(exe)) {
+    const std::string cmd = "'" + exe.string() + "'";
+    const int status = std::system(cmd.c_str());
+    CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("cli-build");
+}
+
+} // namespace
+
+int main() {
+  int failures = 0;
+  failures += test_help_and_version();
+  failures += test_unknown_command();
+  failures += test_check_fixture();
+  failures += test_build_fixture();
+  return failures == 0 ? 0 : 1;
+}

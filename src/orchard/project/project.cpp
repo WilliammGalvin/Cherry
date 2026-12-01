@@ -1,39 +1,61 @@
-#include "common/io/source_manager.hpp"
 #include <algorithm>
-#include <expected>
 #include <filesystem>
 #include <orchard/config.hpp>
-#include <orchard/manifest/manifest.hpp>
 #include <orchard/project/project.hpp>
 #include <system_error>
 
 namespace orchard {
 
 std::expected<void, project_error> project::scan() {
-  const auto root_validate_res = _validate_project_root();
-  if (!root_validate_res)
-    return std::unexpected(root_validate_res.error());
-
-  return {};
-}
-
-std::expected<void, project_error> project::_validate_project_root() const {
-  if (!std::filesystem::exists(_root) || !std::filesystem::is_directory(_root))
+  if (!std::filesystem::exists(_root) ||
+      !std::filesystem::is_directory(_root))
     return std::unexpected(project_error::invalid_root_path);
 
-  const auto build_manifest_res = _find_build_manifest();
-  if (!build_manifest_res)
-    return std::unexpected(build_manifest_res.error());
+  const auto manifest_res = _find_build_manifest();
+  if (!manifest_res)
+    return std::unexpected(manifest_res.error());
+  _manifest_path = manifest_res.value();
 
-  const auto build_id = _source_manager.add_source(build_manifest_res.value());
-  if (!build_id)
-    return std::unexpected(project_error::source_manager_error);
+  auto doc = dot::load_path(_map, _manifest_path.string());
+  if (!doc)
+    return std::unexpected(project_error::manifest_parse_error);
 
-  manifest::manifest_data data =
-      manifest::from_source(build_id.value(), _source_manager);
+  auto model = from_value(dot::tag<project_manifest>{}, *doc);
+  if (!model)
+    return std::unexpected(project_error::manifest_invalid);
+  _manifest = std::move(*model);
 
-  //
+  const file_path src_dir = _root / _manifest.source_dir;
+  std::error_code ec;
+  if (!std::filesystem::exists(src_dir, ec) ||
+      !std::filesystem::is_directory(src_dir, ec))
+    return std::unexpected(project_error::src_directory_not_found);
 
+  _modules.clear();
+  module top;
+  top.name = _manifest.project;
+
+  std::error_code iter_ec;
+  std::filesystem::recursive_directory_iterator it(src_dir, iter_ec);
+  if (iter_ec)
+    return std::unexpected(project_error::src_directory_not_found);
+
+  for (const auto &entry : it) {
+    if (!entry.is_regular_file())
+      continue;
+    if (entry.path().extension() != config::pit_extensions[0])
+      continue;
+    source_file file;
+    file.path = entry.path();
+    file.type = source_file_type::pit;
+    top.files.push_back(std::move(file));
+  }
+
+  std::ranges::sort(top.files, [](const source_file &a, const source_file &b) {
+    return a.path.string() < b.path.string();
+  });
+  _modules.push_back(std::move(top));
+  _scanned = true;
   return {};
 }
 
@@ -49,11 +71,10 @@ project::_find_build_manifest() const {
       continue;
 
     const auto &path = entry.path();
-    if (path.stem() != config::project_manifest_filename)
+    if (path.stem().string() != config::project_manifest_filename)
       continue;
 
-    if (std::ranges::contains(config::project_manifest_extensions,
-                              path.extension()))
+    if (path.extension() == ".orchard")
       return path;
   }
 

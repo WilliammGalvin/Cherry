@@ -1,0 +1,29 @@
+#pragma once
+
+#include <common/lexing/token.hpp>
+#include <pit/ast/tree.hpp>
+
+#include <expected>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace llvm {
+class LLVMContext;
+class Module;
+} // namespace llvm
+
+namespace pit::codegen {
+
+struct codegen_input {
+  const ast::tree *tree{nullptr};
+  std::span<const common::lexing::token> tokens;
+  std::string_view source_text;
+  std::string module_name{"cherry"};
+};
+
+[[nodiscard]] std::expected<std::unique_ptr<llvm::Module>, std::string>
+generate(llvm::LLVMContext &ctx, const codegen_input &in);
+
+} // namespace pit::codegen

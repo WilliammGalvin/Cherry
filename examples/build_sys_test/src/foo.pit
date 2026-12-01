@@ -1,1 +1,3 @@
-@import subdir.sub_foo
+fn foo(): void {
+  return;
+}

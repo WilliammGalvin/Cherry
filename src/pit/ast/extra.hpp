@@ -40,6 +40,10 @@ struct catch_extra {
   node_id handler;
 };
 
+struct call_extra {
+  sub_range args;
+};
+
 static_assert(std::is_trivially_copyable_v<fn_extra> &&
               sizeof(fn_extra) % 4 == 0);
 static_assert(std::is_trivially_copyable_v<struct_extra> &&
@@ -52,5 +56,7 @@ static_assert(std::is_trivially_copyable_v<if_extra> &&
               sizeof(if_extra) % 4 == 0);
 static_assert(std::is_trivially_copyable_v<catch_extra> &&
               sizeof(catch_extra) % 4 == 0);
+static_assert(std::is_trivially_copyable_v<call_extra> &&
+              sizeof(call_extra) % 4 == 0);
 
 } // namespace pit::ast

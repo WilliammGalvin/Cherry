@@ -5,7 +5,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <type_traits>
+#include <vector>
 
 namespace pit::ast {
 
@@ -89,7 +91,7 @@ public:
   }
 
   id_view<node_id> items() const noexcept {
-    return range<node_id>(data_range(node_id{0}));
+    return {_roots.data(), _roots.size()};
   }
 
   node_id add(node_tag tag, token_id main, node_data data = {},
@@ -102,6 +104,35 @@ public:
     return id;
   }
 
+  node_id add(node_tag tag, token_id main, node_id lhs, node_flags flags = 0) {
+    return add(tag, main,
+               node_data{static_cast<id_type>(lhs), 0}, flags);
+  }
+
+  node_id add(node_tag tag, token_id main, node_id lhs, node_id rhs,
+              node_flags flags = 0) {
+    return add(tag, main,
+               node_data{static_cast<id_type>(lhs), static_cast<id_type>(rhs)},
+               flags);
+  }
+
+  node_id add(node_tag tag, token_id main, extra_id lhs, extra_id rhs,
+              node_flags flags = 0) {
+    return add(tag, main,
+               node_data{static_cast<id_type>(lhs), static_cast<id_type>(rhs)},
+               flags);
+  }
+
+  node_id add_root(node_id id) {
+    _roots.push_back(static_cast<std::uint32_t>(id));
+    return id;
+  }
+
+  node operator[](node_id id) const noexcept {
+    const auto i = _at(id);
+    return node{_tags[i], _main_tokens[i], _data[i]};
+  }
+
   void set_data(node_id id, node_data data) noexcept { _data[_at(id)] = data; }
 
   void set_tag(node_id id, node_tag tag) noexcept { _tags[_at(id)] = tag; }
@@ -110,9 +141,9 @@ public:
     _flags[_at(id)] |= flags;
   }
 
-  template <typename Id> sub_range add_range(std::span<const Id> ids) {
+  template <typename T> sub_range add_range(std::span<T> ids) {
     const auto start = _extra_size();
-    for (Id id : ids)
+    for (auto id : ids)
       _extra.push_back(static_cast<std::uint32_t>(id));
 
     return {static_cast<extra_id>(start), static_cast<extra_id>(_extra.size())};
@@ -149,6 +180,7 @@ private:
   std::vector<node_data> _data;
   std::vector<node_flags> _flags;
   std::vector<std::uint32_t> _extra;
+  std::vector<std::uint32_t> _roots;
 
   static std::uint32_t _at(node_id id) noexcept {
     return static_cast<std::uint32_t>(id);

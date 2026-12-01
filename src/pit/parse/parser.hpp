@@ -1,12 +1,14 @@
 #pragma once
 
+#include <common/lexing/token.hpp>
 #include <pit/ast/tree.hpp>
-#include <pit/lex/token.hpp>
+#include <pit/lex/token_type.hpp>
 
 #include <cstdint>
 #include <expected>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pit::parse {
@@ -24,7 +26,9 @@ using parse_result = std::expected<ast::tree, parse_error>;
 
 class parser {
 public:
-  explicit parser(std::span<const lexer::token> tokens) noexcept
+  using token_type = lex::token_type;
+
+  explicit parser(std::span<const common::lexing::token> tokens) noexcept
       : tokens_(tokens) {}
 
   parse_result parse();
@@ -34,28 +38,30 @@ private:
     parse_error error;
   };
 
-  std::span<const lexer::token> tokens_;
+  std::span<const common::lexing::token> tokens_;
   ast::tree tree_;
   std::uint32_t index_{0};
 
   std::vector<ast::node_id> scratch_;
 
   // --- token access -------------------------------------------------------
-  const lexer::token &peek(std::uint32_t ahead = 0) const noexcept;
-  lexer::token_type peek_type(std::uint32_t ahead = 0) const noexcept;
+  const common::lexing::token &peek(std::uint32_t ahead = 0) const noexcept;
+  token_type peek_type(std::uint32_t ahead = 0) const noexcept;
   ast::token_id here() const noexcept;
   bool at_end() const noexcept;
 
-  bool check(lexer::token_type type) const noexcept;
+  bool check(token_type type) const noexcept;
   ast::token_id advance() noexcept;
-  bool match(lexer::token_type type) noexcept;
-  ast::token_id expect(lexer::token_type type, std::string_view what);
+  bool match(token_type type) noexcept;
+  ast::token_id expect(token_type type, std::string_view what);
 
   [[noreturn]] void fail(std::string message) const;
 
   // --- declarations -------------------------------------------------------
   ast::node_id parse_decl();
   ast::node_id parse_fn_decl();
+  ast::node_id parse_extern_decl();
+  ast::sub_range parse_param_list();
   ast::node_id parse_param();
   ast::node_id parse_type();
 

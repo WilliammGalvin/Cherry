@@ -7,7 +7,8 @@ llvm_map_components_to_libnames(pit_llvm_libs
     target
     mc
     native
-    nativecodegen)
+    nativecodegen
+    linker)
 
 add_library(pit_codegen codegen.cpp)
 add_library(pit::codegen ALIAS pit_codegen)
@@ -18,8 +19,8 @@ target_sources(pit_codegen PUBLIC
     FILES codegen.hpp)
 
 target_link_libraries(pit_codegen
-    PUBLIC  pit::ast pit::lexer
-    PRIVATE cherry::options ${pit_llvm_libs})
+    PUBLIC  pit::ast pit::lex ${pit_llvm_libs}
+    PRIVATE cherry::options)
 
 target_include_directories(pit_codegen SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
 target_compile_definitions(pit_codegen PRIVATE ${LLVM_DEFINITIONS})
