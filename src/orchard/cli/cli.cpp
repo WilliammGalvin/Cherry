@@ -6,7 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
-#include <print>
+#include <cstdio>
 #include <string>
 #include <system_error>
 
@@ -115,7 +115,7 @@ build_result do_build(const build_request &req) {
   const auto tgt = req.target;
   project proj(root);
   if (auto res = proj.scan(); !res) {
-    std::println("error: cannot load project");
+    std::puts("error: cannot load project");
     return {2, {}};
   }
 
@@ -132,7 +132,7 @@ build_result do_build(const build_request &req) {
     output += ".o";
 
   if (!force && output_is_fresh(proj, output)) {
-    std::println("up to date: {}", output.string());
+    std::printf("up to date: %s\n", output.string().c_str());
     return {0, output};
   }
 
@@ -152,7 +152,7 @@ build_result do_build(const build_request &req) {
 
   const auto result = pit::driver::compile(opts, sm);
   if (result.ok())
-    std::println("built {}", output.string());
+    std::printf("built %s\n", output.string().c_str());
   return {result.exit_code(), output};
 }
 
@@ -160,7 +160,7 @@ int exec_and_wait(const std::filesystem::path &exe) {
   const std::string path = exe.string();
   const pid_t pid = ::fork();
   if (pid < 0) {
-    std::println("error: cannot fork to run '{}'", path);
+    std::printf("error: cannot fork to run '%s'\n", path.c_str());
     return 2;
   }
   if (pid == 0) {
@@ -180,7 +180,7 @@ int exec_and_wait(const std::filesystem::path &exe) {
 // `run --target wasm32` needs no installed scripts — just node.
 int run_wasm_with_node(const std::filesystem::path &wasm) {
   if (std::system("node --version >/dev/null 2>&1") != 0) {
-    std::println("error: node is required to run wasm targets");
+    std::puts("error: node is required to run wasm targets");
     return 2;
   }
 
@@ -222,7 +222,7 @@ process.exitCode = rc & 0xff;
     std::error_code ec;
     std::ofstream out(shim_path, std::ios::binary | std::ios::trunc);
     if (!out) {
-      std::println("error: cannot write wasm runner");
+      std::puts("error: cannot write wasm runner");
       return 2;
     }
     out << shim;
@@ -234,7 +234,7 @@ process.exitCode = rc & 0xff;
   const std::string shim_str = shim_path.string();
   const pid_t pid = ::fork();
   if (pid < 0) {
-    std::println("error: cannot fork to run node");
+    std::puts("error: cannot fork to run node");
     return 2;
   }
   if (pid == 0) {
@@ -257,17 +257,17 @@ process.exitCode = rc & 0xff;
 int cmd_check(const petal::command_context &ctx) {
   project proj(project_dir(ctx));
   if (auto res = proj.scan(); !res) {
-    std::println("error: cannot load project");
+    std::puts("error: cannot load project");
     return 2;
   }
 
-  std::println("project: {}", proj.manifest().project);
-  std::println("version: {}", proj.manifest().version);
-  std::println("entry: {}", proj.manifest().entry);
-  std::println("source_dir: {}", proj.manifest().source_dir);
-  std::println("modules: {}", proj.modules().size());
+  std::printf("project: %s\n", proj.manifest().project.c_str());
+  std::printf("version: %s\n", proj.manifest().version.c_str());
+  std::printf("entry: %s\n", proj.manifest().entry.c_str());
+  std::printf("source_dir: %s\n", proj.manifest().source_dir.c_str());
+  std::printf("modules: %zu\n", proj.modules().size());
   for (const auto &mod : proj.modules())
-    std::println("  {} ({} files)", mod.name, mod.files.size());
+    std::printf("  %s (%zu files)\n", mod.name.c_str(), mod.files.size());
   return 0;
 }
 
@@ -277,22 +277,22 @@ int cmd_build(const petal::command_context &ctx) {
   req.force = force_rebuild(ctx);
   const auto tgt = parse_target(ctx);
   if (!tgt.has_value()) {
-    std::println("error: unknown target '{}' (expected native or wasm32)",
-                 ctx.value("target").value_or(""));
+    std::printf("error: unknown target '%s' (expected native or wasm32)\n",
+                 std::string(ctx.value("target").value_or("")).c_str());
     return 2;
   }
   req.target = *tgt;
   const auto emit = parse_emit(ctx);
   if (!emit.has_value()) {
-    std::println("error: unknown emit kind '{}' (expected exe, obj, or ir)",
-                 ctx.value("emit").value_or(""));
+    std::printf("error: unknown emit kind '%s' (expected exe, obj, or ir)\n",
+                 std::string(ctx.value("emit").value_or("")).c_str());
     return 2;
   }
   req.emit = *emit;
   const auto opt = parse_opt(ctx);
   if (!opt.has_value()) {
-    std::println("error: unknown opt level '{}' (expected 0-3)",
-                 ctx.value("opt").value_or(""));
+    std::printf("error: unknown opt level '%s' (expected 0-3)\n",
+                 std::string(ctx.value("opt").value_or("")).c_str());
     return 2;
   }
   req.opt = *opt;
@@ -306,8 +306,8 @@ int cmd_build(const petal::command_context &ctx) {
 int cmd_run(const petal::command_context &ctx) {
   const auto tgt = parse_target(ctx);
   if (!tgt.has_value()) {
-    std::println("error: unknown target '{}' (expected native or wasm32)",
-                 ctx.value("target").value_or(""));
+    std::printf("error: unknown target '%s' (expected native or wasm32)\n",
+                 std::string(ctx.value("target").value_or("")).c_str());
     return 2;
   }
   build_request req;

@@ -2,6 +2,10 @@
 
 #include <petal/petal.hpp>
 
+#ifndef CHERRY_VERSION
+#define CHERRY_VERSION "unknown"
+#endif
+
 namespace orchard::cli {
 
 // Handlers are defined in cli.cpp; the config below is shared by the
@@ -105,7 +109,7 @@ inline constexpr std::array<petal::option, 2> run_options{{
 
 struct orchard_config {
   static constexpr std::string_view name = "orchard";
-  static constexpr std::string_view version = "0.1.0";
+  static constexpr std::string_view version = CHERRY_VERSION;
   static constexpr petal::help_style help{.layout =
                                               petal::help_layout::auto_};
   static constexpr std::array<petal::command, 3> commands{{

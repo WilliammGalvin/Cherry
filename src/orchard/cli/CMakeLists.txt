@@ -8,6 +8,10 @@ target_sources(orchard_cli_lib PUBLIC
     cli.hpp
 )
 
+# Single-sourced from the top-level project version.
+target_compile_definitions(orchard_cli_lib PUBLIC
+  "CHERRY_VERSION=\"${PROJECT_VERSION}\"")
+
 target_link_libraries(orchard_cli_lib
   PUBLIC petal::petal orchard::project pit::driver common::io
   PRIVATE cherry::options

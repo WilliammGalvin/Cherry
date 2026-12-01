@@ -21,9 +21,21 @@ here.
   driver, codegen, project.
 - Warnings are strict: `-Wall -Wextra -Wpedantic -Wconversion` via
   `cherry::options`. New code must be warning-clean, including implicit
-  conversions.
+  conversions. `-DCHERRY_WARNINGS_AS_ERRORS=ON` promotes to errors (CI uses
+  it); sanitizer builds use clang (`-fsanitize=address,undefined`) because
+  GCC's ASan runtime breaks petal's `constexpr` handler validation.
+- Do not use `<print>` / `std::println`: Ubuntu 24.04 ships GCC 13, which
+  lacks it. `printf` (see `cli.cpp`, `dump.cpp`) or petal's output helpers.
+- On Fedora, local sanitizer builds mix ASan runtimes (system clang +
+  static LLVM archives pull in GCC's `libasan`); run sanitizers in the
+  Ubuntu container or CI instead — see `.github/workflows/ci.yml`, which is
+  the supported matrix (Linux GCC/Clang Release, Clang sanitizers, install
+  smoke test).
 - `cmake_minimum_required(VERSION 3.28)` — FILE_SET HEADERS is used everywhere,
   so don't downgrade.
+- `orchard --version` is single-sourced from the CMake project version
+  (`CHERRY_VERSION` compile definition on `orchard::cli`); never hardcode
+  it again.
 - `build/`, `.cache/`, `Testing/` are gitignored build artifacts; never commit
   them.
 
