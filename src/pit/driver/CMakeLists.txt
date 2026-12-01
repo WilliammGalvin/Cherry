@@ -1,4 +1,4 @@
-add_library(pit_driver driver.cpp emit.cpp)
+add_library(pit_driver driver.cpp sema.cpp emit.cpp)
 add_library(pit::driver ALIAS pit_driver)
 
 target_sources(pit_driver PUBLIC
@@ -11,6 +11,6 @@ target_sources(pit_driver PUBLIC
 )
 
 target_link_libraries(pit_driver
-  PUBLIC common::io pit::lex pit::parse pit::codegen
+  PUBLIC common::io pit::lex pit::parse pit::sema pit::codegen
   PRIVATE cherry::options
 )

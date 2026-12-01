@@ -4,6 +4,8 @@
 #include <pit/lex/lexer.hpp>
 #include <pit/parse/parser.hpp>
 
+#include <cstdio>
+
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Linker/Linker.h>
@@ -121,6 +123,27 @@ compile_result compile(const compile_options &options,
        *options.stop_after == stage::parse))
     return compile_result{};
 
+  // Sema: declare + resolve every unit before any codegen.
+  for (auto &u : units) {
+    const auto sema_info = sm.get_source(u.id);
+    auto sema_res = analyze(
+        u.tree, std::span<const common::lexing::token>(u.tokens),
+        sema_info.text, sema_info.path);
+    if (!sema_res) {
+      std::uint32_t errors = 0;
+      for (const auto &msg : sema_res.error()) {
+        std::fprintf(stderr, "%s\n", msg.c_str());
+        if (msg.find(": error: ") != std::string::npos)
+          ++errors;
+      }
+      return user_errors(errors == 0 ? 1 : errors);
+    }
+  }
+
+  if (options.stop_after.has_value() &&
+      *options.stop_after == stage::sema)
+    return compile_result{};
+
   // Codegen: merge all translation units into one LLVM module so a
   // multi-file project links a single executable.
   llvm::LLVMContext ctx;
@@ -165,6 +188,10 @@ compile_result compile(const compile_options &options,
   }
 
   if (options.emit == emit_kind::ir)
+    return compile_result{};
+
+  if (options.stop_after.has_value() &&
+      *options.stop_after == stage::codegen)
     return compile_result{};
 
   // Object / executable: write temp IR, shell out to clang.

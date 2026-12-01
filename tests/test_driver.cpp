@@ -1,7 +1,12 @@
 #include "support/test.hpp"
 
 #include <common/io/source_manager.hpp>
+#include <pit/ast/tree.hpp>
 #include <pit/driver/driver.hpp>
+#include <pit/lex/lexer.hpp>
+#include <pit/parse/parser.hpp>
+
+#include <span>
 
 #include <filesystem>
 #include <fstream>
@@ -202,6 +207,81 @@ int test_control_flow_runs() {
   return cherry_test::report("driver-flow");
 }
 
+int test_sema_failures() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Unknown types and duplicate definitions fail with located diagnostics.
+  {
+    common::io::source_info info{std::string_view{},
+                                 "fn f(): nosuch { return; }"};
+    pit::lex::lexer lx(0, info);
+    CHERRY_CHECK(static_cast<bool>(lx.lex()));
+    pit::parse::parser p(std::span<const common::lexing::token>(
+        lx.tokens().data(), lx.tokens().size()));
+    auto parsed = p.parse();
+    CHERRY_CHECK(parsed.has_value());
+    if (parsed) {
+      auto res = pit::driver::analyze(
+          *parsed,
+          std::span<const common::lexing::token>(lx.tokens().data(),
+                                                 lx.tokens().size()),
+          info.text, "bad.pit");
+      CHERRY_CHECK(!res.has_value());
+      if (!res) {
+        CHERRY_CHECK(!res.error().empty());
+        CHERRY_CHECK(res.error()[0].find("bad.pit:1:") != std::string::npos);
+        CHERRY_CHECK(res.error()[0].find("unknown type") != std::string::npos);
+      }
+    }
+  }
+  {
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.input_paths.push_back(write_temp(
+        "dup.pit", "fn f(): void {}\nfn f(): void {}\n"));
+    CHERRY_CHECK(!pit::driver::compile(opts, sm).ok());
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("driver-sema");
+}
+
+int test_stop_after_stages() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+  const auto src = write_temp("stages.pit", "fn main(): i32 { return 1; }");
+
+  // stop_after sema: ok, nothing written.
+  {
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.input_paths.push_back(src);
+    opts.output_path = dir / "stages-sema";
+    opts.stop_after = pit::driver::stage::sema;
+    CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+    CHERRY_CHECK(!std::filesystem::exists(dir / "stages-sema"));
+  }
+
+  // stop_after codegen with ir emit: writes IR, no linking.
+  {
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.input_paths.push_back(src);
+    opts.output_path = dir / "stages.ll";
+    opts.emit = pit::driver::emit_kind::ir;
+    opts.stop_after = pit::driver::stage::codegen;
+    CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+    CHERRY_CHECK(std::filesystem::exists(dir / "stages.ll"));
+  }
+
+  cherry_test::active = nullptr;
+  return cherry_test::report("driver-stages");
+}
+
 int test_extern_print_stdout() {  cherry_test::counter c;
   cherry_test::active = &c;
 
@@ -253,6 +333,8 @@ int main() {
   failures += test_build_and_run_exe();
   failures += test_wasm_magic_bytes();
   failures += test_control_flow_runs();
+  failures += test_sema_failures();
+  failures += test_stop_after_stages();
   failures += test_extern_print_stdout();
   return failures == 0 ? 0 : 1;
 }
