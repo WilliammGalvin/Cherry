@@ -8,7 +8,6 @@
 
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
-#include <llvm/Linker/Linker.h>
 #include <llvm/Passes/PassBuilder.h>
 
 namespace pit::driver {
@@ -154,31 +153,32 @@ compile_result compile(const compile_options &options,
       *options.stop_after == stage::sema)
     return compile_result{};
 
-  // Codegen: merge all translation units into one LLVM module so a
+  // Codegen: emit every translation unit into one LLVM module so a
   // multi-file project links a single executable.
   llvm::LLVMContext ctx;
   const auto out_path = default_output(options, options.emit);
   const std::string module_name =
       out_path.filename().string().empty() ? "cherry"
-                                           : out_path.filename().string();
+                                            : out_path.filename().string();
 
-  auto combined = std::make_unique<llvm::Module>(module_name, ctx);
+  std::vector<codegen::unit_input> cg_units;
+  cg_units.reserve(units.size());
+  for (auto &u : units) {
+    cg_units.push_back(codegen::unit_input{
+        &u.tree, std::span<const common::lexing::token>(u.tokens), u.text});
+  }
   const auto cg_target = options.target == build_target::wasm32
                              ? codegen::codegen_target::wasm32
                              : codegen::codegen_target::native;
-  for (auto &u : units) {
-    codegen::codegen_input in{&u.tree,
-                              std::span<const common::lexing::token>(u.tokens),
-                              u.text, module_name, cg_target};
-    auto single = codegen::generate(ctx, in);
-    if (!single)
-      return user_errors(1);
-    if (llvm::Linker::linkModules(*combined, std::move(*single)))
-      return user_errors(1);
+  codegen::codegen_input in{cg_units, module_name, cg_target};
+  auto combined = codegen::generate(ctx, in);
+  if (!combined) {
+    std::fprintf(stderr, "codegen error: %s\n", combined.error().c_str());
+    return user_errors(1);
   }
 
   if (options.emit == emit_kind::exe &&
-      combined->getFunction("main") == nullptr)
+      (*combined)->getFunction("main") == nullptr)
     return user_errors(1);
 
   if (options.opt_level != optimization_level::o0) {
@@ -204,7 +204,7 @@ compile_result compile(const compile_options &options,
       break;
     }
     llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(ol);
-    mpm.run(*combined, mam);
+    mpm.run(**combined, mam);
   }
 
   const bool want_ir =
@@ -217,7 +217,7 @@ compile_result compile(const compile_options &options,
         ll_path += ".ll";
     }
     std::string error;
-    if (!write_ir_to_file(*combined, ll_path, error))
+    if (!write_ir_to_file(**combined, ll_path, error))
       return io_failure();
     if (options.emit == emit_kind::ir)
       return compile_result{};
@@ -235,7 +235,7 @@ compile_result compile(const compile_options &options,
                       (module_name + "-cherry.ll");
   {
     std::string error;
-    if (!write_ir_to_file(*combined, tmp_ll, error))
+    if (!write_ir_to_file(**combined, tmp_ll, error))
       return io_failure();
   }
   std::string error;

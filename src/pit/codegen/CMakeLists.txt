@@ -8,7 +8,6 @@ llvm_map_components_to_libnames(pit_llvm_libs
     mc
     native
     nativecodegen
-    linker
     passes)
 
 add_library(pit_codegen codegen.cpp)

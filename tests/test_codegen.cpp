@@ -56,10 +56,13 @@ int test_main_i32() {
   CHERRY_CHECK(f.parsed);
 
   llvm::LLVMContext ctx;
-  pit::codegen::codegen_input in{&f.tree,
-                                 std::span<const common::lexing::token>(
-                                     f.tokens.data(), f.tokens.size()),
-                                 f.info.text, "test"};
+  const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(),
+                                             f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test"};
   auto mod = pit::codegen::generate(ctx, in);
   CHERRY_CHECK(mod.has_value());
   if (mod) {
@@ -80,10 +83,13 @@ int test_main_void() {
   CHERRY_CHECK(f.parsed);
 
   llvm::LLVMContext ctx;
-  pit::codegen::codegen_input in{&f.tree,
-                                 std::span<const common::lexing::token>(
-                                     f.tokens.data(), f.tokens.size()),
-                                 f.info.text, "test"};
+  const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(),
+                                             f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test"};
   auto mod = pit::codegen::generate(ctx, in);
   CHERRY_CHECK(mod.has_value());
   if (mod) {
@@ -104,10 +110,13 @@ int test_neg_and_multi_fn() {
   CHERRY_CHECK(f.parsed);
 
   llvm::LLVMContext ctx;
-  pit::codegen::codegen_input in{&f.tree,
-                                 std::span<const common::lexing::token>(
-                                     f.tokens.data(), f.tokens.size()),
-                                 f.info.text, "test"};
+  const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(),
+                                             f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test"};
   auto mod = pit::codegen::generate(ctx, in);
   CHERRY_CHECK(mod.has_value());
   if (mod) {
@@ -128,10 +137,13 @@ int test_extern_puts() {  cherry_test::counter c;
   CHERRY_CHECK(f.parsed);
 
   llvm::LLVMContext ctx;
-  pit::codegen::codegen_input in{&f.tree,
-                                 std::span<const common::lexing::token>(
-                                     f.tokens.data(), f.tokens.size()),
-                                 f.info.text, "test"};
+  const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(),
+                                             f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test"};
   auto mod = pit::codegen::generate(ctx, in);
   CHERRY_CHECK(mod.has_value());
   if (mod) {
@@ -158,10 +170,13 @@ int test_params_and_locals() {
   CHERRY_CHECK(f.parsed);
 
   llvm::LLVMContext ctx;
-  pit::codegen::codegen_input in{&f.tree,
-                                 std::span<const common::lexing::token>(
-                                     f.tokens.data(), f.tokens.size()),
-                                 f.info.text, "test"};
+  const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(),
+                                             f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test"};
   auto mod = pit::codegen::generate(ctx, in);
   CHERRY_CHECK(mod.has_value());
   if (mod) {
@@ -201,10 +216,13 @@ int test_branches_and_loops() {
   CHERRY_CHECK(f.parsed);
 
   llvm::LLVMContext ctx;
-  pit::codegen::codegen_input in{&f.tree,
-                                 std::span<const common::lexing::token>(
-                                     f.tokens.data(), f.tokens.size()),
-                                 f.info.text, "test"};
+  const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(),
+                                             f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test"};
   auto mod = pit::codegen::generate(ctx, in);
   CHERRY_CHECK(mod.has_value());
   if (mod) {
@@ -234,10 +252,13 @@ int test_bool_logic() {
   CHERRY_CHECK(f.parsed);
 
   llvm::LLVMContext ctx;
-  pit::codegen::codegen_input in{&f.tree,
-                                 std::span<const common::lexing::token>(
-                                     f.tokens.data(), f.tokens.size()),
-                                 f.info.text, "test"};
+  const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(),
+                                             f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test"};
   auto mod = pit::codegen::generate(ctx, in);
   CHERRY_CHECK(mod.has_value());
   if (mod) {
@@ -258,10 +279,13 @@ int test_wasm_triple() {  cherry_test::counter c;
   CHERRY_CHECK(f.parsed);
 
   llvm::LLVMContext ctx;
-  pit::codegen::codegen_input in{&f.tree,
-                                 std::span<const common::lexing::token>(
-                                     f.tokens.data(), f.tokens.size()),
-                                 f.info.text, "test",
+  const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(),
+                                             f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test",
                                  pit::codegen::codegen_target::wasm32};
   auto mod = pit::codegen::generate(ctx, in);
   CHERRY_CHECK(mod.has_value());
@@ -285,10 +309,13 @@ int test_codegen_errors() {
     auto f = lex_parse(text);
     if (!f.parsed)
       return false; // parse failure is not a codegen failure
-    pit::codegen::codegen_input in{&f.tree,
-                                   std::span<const common::lexing::token>(
-                                       f.tokens.data(), f.tokens.size()),
-                                   f.info.text, "test"};
+    const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(),
+                                             f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test"};
     return !pit::codegen::generate(ctx, in).has_value();
   };
 
@@ -308,10 +335,13 @@ int test_codegen_errors() {
   {
     auto f = lex_parse("");
     CHERRY_CHECK(f.parsed);
-    pit::codegen::codegen_input in{&f.tree,
-                                   std::span<const common::lexing::token>(
-                                       f.tokens.data(), f.tokens.size()),
-                                   f.info.text, "test"};
+    const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(),
+                                             f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test"};
     CHERRY_CHECK(!pit::codegen::generate(ctx, in).has_value());
   }
 

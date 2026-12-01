@@ -41,32 +41,49 @@ struct loop_info {
 
 class generator {
 public:
-  generator(llvm::LLVMContext &ctx, llvm::Module *mod,
-            const ast::tree *tree,
-            std::span<const common::lexing::token> tokens,
-            std::string_view text)
-      : _ctx(ctx), _mod(mod), _tree(tree), _tokens(tokens), _text(text) {}
+  generator(llvm::LLVMContext &ctx, llvm::Module *mod) : _ctx(ctx), _mod(mod) {}
 
-  bool run(std::string &error) {
-    // Pass 1: declare every function so calls resolve regardless of order.
-    for (node_id root : _tree->items()) {
-      const auto tag = _tree->tag(root);
-      if (tag != node_tag::fn_decl && tag != node_tag::extern_fn) {
-        error = "only top-level functions are supported yet";
-        return false;
+  struct unit_view {
+    const ast::tree *tree{nullptr};
+    std::span<const common::lexing::token> tokens;
+    std::string_view text;
+  };
+
+  void set_unit(const unit_input &unit) {
+    _cur.tree = unit.tree;
+    _cur.tokens = unit.tokens;
+    _cur.text = unit.source_text;
+  }
+
+  bool run(std::span<const unit_input> units, std::string &error) {
+    // Pass 1: declare every function in every unit so calls resolve
+    // regardless of file or order.
+    std::size_t roots = 0;
+    for (const auto &unit : units) {
+      set_unit(unit);
+      for (node_id root : _cur.tree->items()) {
+        const auto tag = _cur.tree->tag(root);
+        if (tag != node_tag::fn_decl && tag != node_tag::extern_fn) {
+          error = "only top-level functions are supported yet";
+          return false;
+        }
+        if (!declare_function(root, error))
+          return false;
+        ++roots;
       }
-      if (!declare_function(root, error))
-        return false;
     }
-    if (_tree->items().empty()) {
+    if (roots == 0) {
       error = "empty translation unit";
       return false;
     }
     // Pass 2: emit bodies.
-    for (node_id root : _tree->items()) {
-      if (_tree->tag(root) == node_tag::fn_decl) {
-        if (!emit_body(root, error))
-          return false;
+    for (const auto &unit : units) {
+      set_unit(unit);
+      for (node_id root : _cur.tree->items()) {
+        if (_cur.tree->tag(root) == node_tag::fn_decl) {
+          if (!emit_body(root, error))
+            return false;
+        }
       }
     }
     return true;
@@ -75,9 +92,7 @@ public:
 private:
   llvm::LLVMContext &_ctx;
   llvm::Module *_mod;
-  const ast::tree *_tree;
-  std::span<const common::lexing::token> _tokens;
-  std::string_view _text;
+  unit_view _cur;
   std::unordered_map<std::string, llvm::Function *> _functions;
   std::unordered_map<std::string, scope_entry> _scope;
   std::vector<loop_info> _loops;
@@ -85,20 +100,20 @@ private:
 
   std::string_view spelling(token_id tok) const {
     const auto i = static_cast<std::uint32_t>(tok);
-    if (i >= _tokens.size())
+    if (i >= _cur.tokens.size())
       return {};
-    const auto &t = _tokens[i];
-    if (t.offset > _text.size() || t.length > _text.size() - t.offset)
+    const auto &t = _cur.tokens[i];
+    if (t.offset > _cur.text.size() || t.length > _cur.text.size() - t.offset)
       return {};
-    return _text.substr(t.offset, t.length);
+    return _cur.text.substr(t.offset, t.length);
   }
 
   std::string_view spelling_of(node_id n) const {
-    return spelling(_tree->main_token(n));
+    return spelling(_cur.tree->main_token(n));
   }
 
   llvm::Type *resolve_type(node_id n, std::string &error) {
-    switch (_tree->tag(n)) {
+    switch (_cur.tree->tag(n)) {
     case node_tag::type_name: {
       const auto name = spelling_of(n);
       if (name == "void")
@@ -131,9 +146,9 @@ private:
   static bool is_bool_type(llvm::Type *ty) { return ty->isIntegerTy(1); }
 
   bool is_true_literal(node_id n) const {
-    const auto i = static_cast<std::uint32_t>(_tree->main_token(n));
-    return i < _tokens.size() &&
-           static_cast<pit::lex::token_type>(_tokens[i].type) ==
+    const auto i = static_cast<std::uint32_t>(_cur.tree->main_token(n));
+    return i < _cur.tokens.size() &&
+           static_cast<pit::lex::token_type>(_cur.tokens[i].type) ==
                pit::lex::token_type::boolean_literal_true;
   }
 
@@ -181,7 +196,7 @@ private:
       return false;
     }
 
-    const auto extra = _tree->extra<ast::fn_extra>(_tree->lhs_extra(fn));
+    const auto extra = _cur.tree->extra<ast::fn_extra>(_cur.tree->lhs_extra(fn));
     if (!range_empty(extra.generic_params)) {
       error = "generic functions are not supported yet: '" + name + "'";
       return false;
@@ -198,8 +213,8 @@ private:
     }
 
     std::vector<llvm::Type *> param_tys;
-    for (node_id p : _tree->range<node_id>(extra.params)) {
-      llvm::Type *pt = resolve_type(_tree->lhs(p), error);
+    for (node_id p : _cur.tree->range<node_id>(extra.params)) {
+      llvm::Type *pt = resolve_type(_cur.tree->lhs(p), error);
       if (pt == nullptr || pt->isVoidTy()) {
         error = "unsupported parameter type in '" + name + "'";
         return false;
@@ -227,7 +242,7 @@ private:
       return false;
     }
 
-    const auto extra = _tree->extra<ast::fn_extra>(_tree->lhs_extra(fn));
+    const auto extra = _cur.tree->extra<ast::fn_extra>(_cur.tree->lhs_extra(fn));
     llvm::BasicBlock *entry =
         llvm::BasicBlock::Create(_ctx, "entry", llvm_fn);
     llvm::IRBuilder<> builder(entry);
@@ -236,7 +251,7 @@ private:
 
     // Parameters become allocas so identifiers uniformly load from slots.
     std::uint32_t i = 0;
-    for (node_id p : _tree->range<node_id>(extra.params)) {
+    for (node_id p : _cur.tree->range<node_id>(extra.params)) {
       const std::string pname(spelling_of(p));
       llvm::Type *pt = llvm_fn->getFunctionType()->getParamType(i);
       llvm::AllocaInst *slot = builder.CreateAlloca(pt, nullptr, pname);
@@ -245,7 +260,7 @@ private:
       ++i;
     }
 
-    const auto body = _tree->rhs(fn);
+    const auto body = _cur.tree->rhs(fn);
     llvm::Type *ret_ty = llvm_fn->getReturnType();
     if (!emit_block(body, builder, ret_ty, name, error))
       return false;
@@ -267,11 +282,11 @@ private:
 
   bool emit_block(node_id block, llvm::IRBuilder<> &builder, llvm::Type *ret_ty,
                   const std::string &fn_name, std::string &error) {
-    if (_tree->tag(block) != node_tag::block) {
+    if (_cur.tree->tag(block) != node_tag::block) {
       error = "function '" + fn_name + "' body is not a block";
       return false;
     }
-    for (node_id stmt : _tree->range<node_id>(_tree->data_range(block))) {
+    for (node_id stmt : _cur.tree->range<node_id>(_cur.tree->data_range(block))) {
       if (!emit_stmt(stmt, builder, ret_ty, fn_name, error))
         return false;
       if (builder.GetInsertBlock()->getTerminator() != nullptr)
@@ -282,9 +297,9 @@ private:
 
   bool emit_stmt(node_id stmt, llvm::IRBuilder<> &builder, llvm::Type *ret_ty,
                  const std::string &fn_name, std::string &error) {
-    switch (_tree->tag(stmt)) {
+    switch (_cur.tree->tag(stmt)) {
     case node_tag::return_stmt: {
-      const auto value = _tree->lhs(stmt);
+      const auto value = _cur.tree->lhs(stmt);
       if (ret_ty->isVoidTy()) {
         if (value != node_id::none) {
           error = "void function '" + fn_name +
@@ -310,7 +325,7 @@ private:
       return true;
     }
     case node_tag::expr_stmt: {
-      const auto value = _tree->lhs(stmt);
+      const auto value = _cur.tree->lhs(stmt);
       return emit_value(value, builder, error) != nullptr;
     }
     case node_tag::const_decl:
@@ -320,12 +335,12 @@ private:
         error = "invalid or duplicate local '" + name + "'";
         return false;
       }
-      llvm::Type *ty = resolve_type(_tree->lhs(stmt), error);
+      llvm::Type *ty = resolve_type(_cur.tree->lhs(stmt), error);
       if (ty == nullptr || ty->isVoidTy()) {
         error = "unsupported local type for '" + name + "'";
         return false;
       }
-      const auto init = _tree->rhs(stmt);
+      const auto init = _cur.tree->rhs(stmt);
       if (init == node_id::none) {
         error = "local '" + name + "' is missing an initializer";
         return false;
@@ -344,9 +359,9 @@ private:
       return true;
     }
     case node_tag::assign: {
-      const auto target = _tree->lhs(stmt);
-      const auto value = _tree->rhs(stmt);
-      const std::string name(spelling(_tree->main_token(target)));
+      const auto target = _cur.tree->lhs(stmt);
+      const auto value = _cur.tree->rhs(stmt);
+      const std::string name(spelling(_cur.tree->main_token(target)));
       const auto it = _scope.find(name);
       if (it == _scope.end()) {
         error = "assignment to unknown variable '" + name + "'";
@@ -365,7 +380,7 @@ private:
     }
     case node_tag::if_simple: {
       llvm::Value *cond =
-          emit_cond(_tree->lhs(stmt), builder, error);
+          emit_cond(_cur.tree->lhs(stmt), builder, error);
       if (cond == nullptr) {
         error += " in 'if' in '" + fn_name + "'";
         return false;
@@ -377,7 +392,7 @@ private:
           llvm::BasicBlock::Create(_ctx, "if.end", fn);
       builder.CreateCondBr(cond, then_bb, merge_bb);
       builder.SetInsertPoint(then_bb);
-      if (!emit_block(_tree->rhs(stmt), builder, ret_ty, fn_name, error))
+      if (!emit_block(_cur.tree->rhs(stmt), builder, ret_ty, fn_name, error))
         return false;
       if (builder.GetInsertBlock()->getTerminator() == nullptr)
         builder.CreateBr(merge_bb);
@@ -386,8 +401,8 @@ private:
     }
     case node_tag::if_full: {
       const auto extra =
-          _tree->extra<ast::if_extra>(_tree->rhs_extra(stmt));
-      llvm::Value *cond = emit_cond(_tree->lhs(stmt), builder, error);
+          _cur.tree->extra<ast::if_extra>(_cur.tree->rhs_extra(stmt));
+      llvm::Value *cond = emit_cond(_cur.tree->lhs(stmt), builder, error);
       if (cond == nullptr) {
         error += " in 'if' in '" + fn_name + "'";
         return false;
@@ -414,8 +429,8 @@ private:
       return true;
     }
     case node_tag::while_stmt: {
-      const auto cond_node = _tree->lhs(stmt);
-      const auto body_node = _tree->rhs(stmt);
+      const auto cond_node = _cur.tree->lhs(stmt);
+      const auto body_node = _cur.tree->rhs(stmt);
       llvm::Function *fn = builder.GetInsertBlock()->getParent();
       llvm::BasicBlock *cond_bb =
           llvm::BasicBlock::Create(_ctx, "while.cond", fn);
@@ -466,7 +481,7 @@ private:
 
   llvm::Value *emit_value(node_id n, llvm::IRBuilder<> &builder,
                           std::string &error) {
-    switch (_tree->tag(n)) {
+    switch (_cur.tree->tag(n)) {
     case node_tag::int_literal: {
       const auto word = spelling_of(n);
       std::int64_t v = 0;
@@ -483,7 +498,7 @@ private:
     }
     case node_tag::neg: {
       llvm::Value *inner =
-          emit_value(_tree->lhs(n), builder, error);
+          emit_value(_cur.tree->lhs(n), builder, error);
       if (inner == nullptr)
         return nullptr;
       if (!is_int_type(inner->getType())) {
@@ -508,7 +523,7 @@ private:
                                     /*isSigned=*/false);
     case node_tag::logical_not: {
       llvm::Value *inner =
-          emit_value(_tree->lhs(n), builder, error);
+          emit_value(_cur.tree->lhs(n), builder, error);
       if (inner == nullptr)
         return nullptr;
       if (!is_bool_type(inner->getType())) {
@@ -525,10 +540,10 @@ private:
     case node_tag::ge: {
       // NOTE: signed predicates; u32/u64/u8 values above the signed range
       // compare incorrectly. Threading signedness through is future work.
-      llvm::Value *lhs = emit_value(_tree->lhs(n), builder, error);
+      llvm::Value *lhs = emit_value(_cur.tree->lhs(n), builder, error);
       if (lhs == nullptr)
         return nullptr;
-      llvm::Value *rhs = emit_value(_tree->rhs(n), builder, error);
+      llvm::Value *rhs = emit_value(_cur.tree->rhs(n), builder, error);
       if (rhs == nullptr)
         return nullptr;
       if (!is_int_type(lhs->getType()) || !is_int_type(rhs->getType())) {
@@ -539,7 +554,7 @@ private:
       if (rhs == nullptr)
         return nullptr;
       using llvm::CmpInst;
-      switch (_tree->tag(n)) {
+      switch (_cur.tree->tag(n)) {
       case node_tag::eq:
         return builder.CreateICmp(CmpInst::ICMP_EQ, lhs, rhs);
       case node_tag::ne:
@@ -556,13 +571,13 @@ private:
     }
     case node_tag::logical_and:
     case node_tag::logical_or: {
-      const bool is_and = _tree->tag(n) == node_tag::logical_and;
+      const bool is_and = _cur.tree->tag(n) == node_tag::logical_and;
       llvm::Function *fn = builder.GetInsertBlock()->getParent();
       llvm::BasicBlock *rhs_bb = llvm::BasicBlock::Create(
           _ctx, is_and ? "and.rhs" : "or.rhs", fn);
       llvm::BasicBlock *merge_bb = llvm::BasicBlock::Create(
           _ctx, is_and ? "and.end" : "or.end", fn);
-      llvm::Value *lhs = emit_value(_tree->lhs(n), builder, error);
+      llvm::Value *lhs = emit_value(_cur.tree->lhs(n), builder, error);
       if (lhs == nullptr)
         return nullptr;
       if (!is_bool_type(lhs->getType())) {
@@ -576,7 +591,7 @@ private:
       else
         builder.CreateCondBr(lhs, merge_bb, rhs_bb);
       builder.SetInsertPoint(rhs_bb);
-      llvm::Value *rhs = emit_value(_tree->rhs(n), builder, error);
+      llvm::Value *rhs = emit_value(_cur.tree->rhs(n), builder, error);
       if (rhs == nullptr)
         return nullptr;
       if (!is_bool_type(rhs->getType())) {
@@ -604,10 +619,10 @@ private:
     case node_tag::mul:
     case node_tag::div:
     case node_tag::rem: {
-      llvm::Value *lhs = emit_value(_tree->lhs(n), builder, error);
+      llvm::Value *lhs = emit_value(_cur.tree->lhs(n), builder, error);
       if (lhs == nullptr)
         return nullptr;
-      llvm::Value *rhs = emit_value(_tree->rhs(n), builder, error);
+      llvm::Value *rhs = emit_value(_cur.tree->rhs(n), builder, error);
       if (rhs == nullptr)
         return nullptr;
       if (!is_int_type(lhs->getType()) || !is_int_type(rhs->getType())) {
@@ -617,7 +632,7 @@ private:
       rhs = cast_int(rhs, lhs->getType(), error);
       if (rhs == nullptr)
         return nullptr;
-      switch (_tree->tag(n)) {
+      switch (_cur.tree->tag(n)) {
       case node_tag::add:
         return builder.CreateAdd(lhs, rhs);
       case node_tag::sub:
@@ -695,7 +710,7 @@ private:
 
   llvm::Value *emit_call(node_id n, llvm::IRBuilder<> &builder,
                          std::string &error) {
-    const auto callee_node = _tree->lhs(n);
+    const auto callee_node = _cur.tree->lhs(n);
     const std::string name(spelling_of(callee_node));
     llvm::Function *callee = _mod->getFunction(name);
     if (callee == nullptr) {
@@ -703,8 +718,8 @@ private:
       return nullptr;
     }
     const auto args_range =
-        _tree->extra<ast::call_extra>(_tree->rhs_extra(n)).args;
-    const auto arg_ids = _tree->range<node_id>(args_range);
+        _cur.tree->extra<ast::call_extra>(_cur.tree->rhs_extra(n)).args;
+    const auto arg_ids = _cur.tree->range<node_id>(args_range);
     if (arg_ids.size() != callee->arg_size()) {
       error = "wrong number of arguments in call to '" + name + "'";
       return nullptr;
@@ -741,8 +756,8 @@ private:
 
 std::expected<std::unique_ptr<llvm::Module>, std::string>
 generate(llvm::LLVMContext &ctx, const codegen_input &in) {
-  if (in.tree == nullptr)
-    return std::unexpected<std::string>{"no AST provided"};
+  if (in.units.empty())
+    return std::unexpected<std::string>{"no translation units provided"};
 
   auto mod = std::make_unique<llvm::Module>(in.module_name, ctx);
   if (in.target == codegen_target::wasm32) {
@@ -753,10 +768,10 @@ generate(llvm::LLVMContext &ctx, const codegen_input &in) {
     mod->setTargetTriple(
         llvm::Triple(llvm::sys::getDefaultTargetTriple()));
   }
-  generator gen(ctx, mod.get(), in.tree, in.tokens, in.source_text);
+  generator gen(ctx, mod.get());
 
   std::string error;
-  if (!gen.run(error))
+  if (!gen.run(in.units, error))
     return std::unexpected(error);
 
   std::string verify_msg;

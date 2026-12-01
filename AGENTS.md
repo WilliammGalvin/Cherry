@@ -113,9 +113,11 @@ here.
   `fn` + `extern fn` decls, params, `const`/`var` locals, `=`/`op=`
   assignment, integer arithmetic, calls with int/pointer args, string
   literals (NUL-terminated globals), and `return`/expr statements. Types:
-  `void`, `i32`/`i64`/`u32`/`u64`/`u8`, `bool`, `*T`. Multi-file projects
-  merge per-file modules with `llvm::Linker::linkModules` (hence the
-  `linker` LLVM component). Two codegen targets: native (host triple) and
+  `void`, `i32`/`i64`/`u32`/`u64`/`u8`, `bool`, `*T`. One LLVM module per
+  whole program: `generate` takes all translation units, declares every
+  function first (so cross-file calls resolve), then emits bodies — string
+  globals get program-unique names. Two codegen targets: native (host
+  triple) and
   wasm32 (`wasm32-unknown-unknown` + canonical datalayout, via `build
   --target wasm32`). The wasm link is `clang -nostdlib --no-entry
   --export-all --allow-undefined`, so `extern fn` decls become `env` imports

@@ -19,10 +19,16 @@ namespace pit::codegen {
 
 enum class codegen_target : std::uint8_t { native, wasm32 };
 
-struct codegen_input {
+// One translation unit: a parsed tree plus the tokens and source text its
+// token spellings resolve against.
+struct unit_input {
   const ast::tree *tree{nullptr};
   std::span<const common::lexing::token> tokens;
   std::string_view source_text;
+};
+
+struct codegen_input {
+  std::span<const unit_input> units;
   std::string module_name{"cherry"};
   codegen_target target{codegen_target::native};
 };
