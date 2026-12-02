@@ -22,6 +22,7 @@ struct struct_extra {
 struct impl_extra {
   sub_range generic_params;
   node_id target_type;
+  sub_range methods;
 };
 
 struct import_extra {

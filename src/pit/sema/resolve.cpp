@@ -45,6 +45,10 @@ public:
         _resolve_alias(id);
         break;
 
+      case def_kind::impl_:
+        _resolve_impl(id);
+        break;
+
       default:
         break;
       }
@@ -423,6 +427,155 @@ private:
         return;
       }
     }
+  }
+
+  void _resolve_impl(def_id d) {
+    if (_cx.defs.get(d).state != def_state::unresolved)
+      return;
+
+    _cx.defs.get(d).state = def_state::resolving;
+
+    generics_guard guard(*this);
+
+    const node_id decl = _cx.defs.get(d).decl;
+    const ast::impl_extra ie = layout::impl_ext(_tree, decl);
+
+    _make_generics(d, ie.generic_params);
+    _enter_generics(d);
+
+    type_id target = type_id::error;
+    const node_id tnode = ie.target_type;
+    if (_tree.tag(tnode) == node_tag::type_name) {
+      const token_id tok = _tree.main_token(tnode);
+      const name_id name = _name_of(tok);
+      const auto found = _lookup(name);
+      if (!found || _cx.defs.get(*found).kind != def_kind::struct_) {
+        _cx.diags.error(_file, tok, "impl target must be a struct");
+        return;
+      }
+      _struct_header(*found);
+      if (_cx.defs.get(*found).generic_count != 0) {
+        _cx.diags.error(_file, tok,
+                        "generic struct '{}' needs generic arguments in impl",
+                        _text_of(name));
+        return;
+      }
+      target = _cx.types.struct_type(*found, {});
+    } else if (_tree.tag(tnode) == node_tag::type_generic) {
+      target = _resolve_type(tnode);
+      if (is_error(target))
+        return;
+    } else {
+      _cx.diags.error(_file, _tree.main_token(tnode),
+                      "impl target must be a struct");
+      return;
+    }
+
+    _cx.defs.get(d).type = target;
+
+    def_id first;
+    std::uint32_t count;
+    _make_children(
+        d, def_kind::fn, _tree.range<node_id>(ie.methods),
+        [&](node_id n) { return _tree.tag(n) == node_tag::fn_decl; }, first,
+        count);
+    {
+      def &id = _cx.defs.get(d);
+      id.first_child = first;
+      id.child_count = count;
+    }
+    _report_duplicates(first, count, "method");
+
+    for (std::uint32_t i = 0; i < count; ++i)
+      _resolve_method(d, _nth(first, i));
+
+    _cx.defs.get(d).state = def_state::resolved;
+  }
+
+  void _resolve_method(def_id impl, def_id d) {
+    if (_cx.defs.get(d).state != def_state::unresolved)
+      return;
+
+    _cx.defs.get(d).state = def_state::resolving;
+
+    generics_guard guard(*this);
+    _enter_generics(impl);
+
+    const node_id decl = _cx.defs.get(d).decl;
+    const ast::fn_extra fe = layout::fn_ext(_tree, decl);
+
+    _make_generics(d, fe.generic_params);
+    if (_cx.defs.get(d).generic_count != 0) {
+      _cx.diags.error(_file, _cx.defs.get(d).name_token,
+                      "generic methods are not supported yet");
+      return;
+    }
+    _enter_generics(d);
+
+    def_id first;
+    std::uint32_t count;
+    _make_children(
+        d, def_kind::param, _tree.range<node_id>(fe.params),
+        [&](node_id n) {
+          return _tree.tag(n) == node_tag::param ||
+                 _tree.tag(n) == node_tag::self_param;
+        },
+        first, count);
+    {
+      def &fd = _cx.defs.get(d);
+      fd.first_child = first;
+      fd.child_count = count;
+    }
+    _report_duplicates(first, count, "parameter");
+
+    const name_id self_name = _cx.names.intern("self");
+    bool has_self = false;
+    std::vector<type_id> param_types;
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const def_id pid = _nth(first, i);
+      const node_id pnode = _cx.defs.get(pid).decl;
+      const token_id at = _cx.defs.get(pid).name_token;
+
+      if (_tree.tag(pnode) == node_tag::self_param) {
+        if (i != 0)
+          _cx.diags.error(_file, at, "'self' must be the first parameter");
+        if (_cx.defs.get(pid).name != self_name)
+          _cx.diags.error(_file, at,
+                          "bare parameters must be named 'self'");
+        has_self = true;
+        const type_id self_ty = _cx.defs.get(impl).type;
+        _cx.defs.get(pid).type = self_ty;
+        _cx.defs.get(pid).state = def_state::resolved;
+        _require_complete(self_ty, at);
+        param_types.push_back(self_ty);
+        continue;
+      }
+
+      if (i == 0 && _cx.defs.get(pid).name == self_name)
+        has_self = true;
+
+      const type_id t = _resolve_type(layout::member_type(_tree, pnode));
+      _cx.defs.get(pid).type = t;
+      _cx.defs.get(pid).state = def_state::resolved;
+      _require_complete(t, at);
+      param_types.push_back(t);
+    }
+
+    if (!has_self) {
+      _cx.diags.error(_file, _cx.defs.get(d).name_token,
+                      "method is missing 'self'");
+      return;
+    }
+
+    type_id ret = type_id::void_;
+    if (fe.return_type != node_id::none) {
+      ret = _resolve_type(fe.return_type);
+      _require_complete(ret, _tree.main_token(fe.return_type));
+    }
+
+    def &fd = _cx.defs.get(d);
+    fd.type = _cx.types.fn_type(param_types, ret);
+    fd.state = def_state::resolved;
   }
 
   void _resolve_fn(def_id d) {

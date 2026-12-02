@@ -158,6 +158,8 @@ ast::node_id parser::parse_decl() {
     return parse_extern_decl();
   if (check(token_type::kw_struct))
     return parse_struct_decl();
+  if (check(token_type::kw_impl))
+    return parse_impl_decl();
 
   fail("expected a top-level declaration");
 }
@@ -260,6 +262,81 @@ ast::node_id parser::parse_field() {
   const auto type = parse_type();
   expect(token_type::semi_colon, "';' after field");
   return tree_.add(ast::node_tag::field_decl, name, type);
+}
+
+ast::node_id parser::parse_impl_decl() {
+  const auto impl_tok = expect(token_type::kw_impl, "'impl'");
+  const auto generics = parse_generic_params();
+  const auto target = parse_type();
+  expect(token_type::left_brace, "'{' after impl target");
+
+  const auto mark = scratch_.size();
+  while (!check(token_type::right_brace) && !at_end()) {
+    // Std methods group under `public { ... }`; visibility is accepted
+    // and ignored for now.
+    if (check(token_type::kw_public) &&
+        peek_type(1) == token_type::left_brace) {
+      advance(); // 'public'
+      advance(); // '{'
+      while (!check(token_type::right_brace) && !at_end())
+        scratch_.push_back(parse_method_decl());
+      expect(token_type::right_brace, "'}' to close public block");
+      continue;
+    }
+    scratch_.push_back(parse_method_decl());
+  }
+  expect(token_type::right_brace, "'}' to close impl");
+
+  const auto methods = tree_.add_range(std::span{scratch_}.subspan(mark));
+  scratch_.resize(mark);
+
+  const auto extra =
+      tree_.add_extra(ast::impl_extra{generics, target, methods});
+  return tree_.add(ast::node_tag::impl_decl, impl_tok,
+                   static_cast<ast::node_id>(extra), ast::node_id::none);
+}
+
+ast::node_id parser::parse_method_decl() {
+  expect(token_type::kw_func, "'fn'");
+  const auto name = expect(token_type::identifier, "method name");
+  const auto generics = parse_generic_params();
+
+  expect(token_type::left_paren, "'(' after method name");
+  const auto mark = scratch_.size();
+  while (!check(token_type::right_paren) && !at_end()) {
+    scratch_.push_back(parse_method_param());
+    if (!check(token_type::right_paren))
+      expect(token_type::comma, "',' or ')' after parameter");
+  }
+  expect(token_type::right_paren, "')' after parameters");
+  const auto params = tree_.add_range(std::span{scratch_}.subspan(mark));
+  scratch_.resize(mark);
+
+  expect(token_type::colon, "':' before return type");
+  const auto return_type = parse_type();
+  const auto body = parse_block();
+
+  const auto extra = tree_.add_extra(ast::fn_extra{
+      generics, params, return_type, {params.end, params.end}});
+  return tree_.add(ast::node_tag::fn_decl, name,
+                   static_cast<ast::node_id>(extra), body);
+}
+
+ast::node_id parser::parse_method_param() {
+  // Std style is `name: Type`; a bare identifier declares the receiver
+  // (`self`) and is validated during sema.
+  if (check(token_type::identifier) &&
+      peek_type(1) == token_type::colon) {
+    const auto name = advance();
+    advance(); // ':'
+    const auto type = parse_type();
+    return tree_.add(ast::node_tag::param, name, type);
+  }
+  if (check(token_type::identifier)) {
+    const auto name = advance();
+    return tree_.add(ast::node_tag::self_param, name);
+  }
+  fail("expected a parameter");
 }
 
 ast::node_id parser::parse_param() {

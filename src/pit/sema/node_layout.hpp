@@ -42,4 +42,13 @@ inline ast::struct_extra struct_ext(const ast::tree &t, ast::node_id n) {
   return t.extra<ast::struct_extra>(t.lhs_extra(n));
 }
 
+inline ast::impl_extra impl_ext(const ast::tree &t, ast::node_id n) {
+  return t.extra<ast::impl_extra>(t.lhs_extra(n));
+}
+
+inline ast::id_view<ast::node_id>
+impl_methods(const ast::tree &t, ast::node_id n) {
+  return t.range<ast::node_id>(impl_ext(t, n).methods);
+}
+
 } // namespace pit::sema::layout

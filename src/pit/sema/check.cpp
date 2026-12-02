@@ -29,9 +29,11 @@ public:
          ++i) {
       const def_id id = static_cast<def_id>(i);
       const def &d = _cx.defs.get(id);
-      if (d.parent != module || d.file != _file)
+      if (d.file != _file)
         continue;
       if (d.kind != def_kind::fn)
+        continue;
+      if (d.parent != module && _cx.defs.get(d.parent).kind != def_kind::impl_)
         continue;
       check_fn(id);
     }
@@ -51,6 +53,7 @@ private:
   }
 
   std::vector<std::unordered_map<name_id, type_id>> _locals;
+  std::vector<name_id> _generic_param_names;
   int _loop_depth{0};
 
   void error(token_id at, std::string message) {
@@ -79,6 +82,15 @@ private:
     _locals.clear();
     _locals.emplace_back();
     _loop_depth = 0;
+    _generic_param_names.clear();
+
+    const def &self_def = _cx.defs.get(fn);
+    if (_cx.defs.get(self_def.parent).kind == def_kind::impl_) {
+      const node_id idecl = _cx.defs.get(self_def.parent).decl;
+      const auto ie = layout::impl_ext(_tree, idecl);
+      for (node_id g : _tree.range<node_id>(ie.generic_params))
+        _generic_param_names.push_back(intern_token(_tree.main_token(g)));
+    }
 
     for (const def &p :
          _cx.defs.slice(d.first_child, d.child_count)) {
@@ -324,6 +336,10 @@ private:
       const type_id builtin = _cx.builtin_type(name);
       if (builtin != type_id::invalid)
         return builtin;
+      for (std::size_t i = 0; i < _generic_param_names.size(); ++i) {
+        if (_generic_param_names[i] == name)
+          return _cx.types.generic_param(static_cast<std::uint32_t>(i));
+      }
       const auto found = _scope.lookup(name);
       if (found && _cx.defs.get(*found).kind == def_kind::struct_) {
         const def &sd = _cx.defs.get(*found);
@@ -490,11 +506,15 @@ private:
       const type_id base = infer(_tree.lhs(n));
       if (is_error(base))
         return type_id::error;
-      if (!_cx.types.is_struct(base)) {
+      // Auto-deref: `p.f` works when `p` is a pointer to a struct.
+      type_id navigable = base;
+      while (_cx.types.is_pointer(navigable))
+        navigable = _cx.types.elem_of(navigable);
+      if (!_cx.types.is_struct(navigable)) {
         error(_tree.main_token(n), "field access on non-struct value");
         return type_id::error;
       }
-      return field_type_of(base, _tree.main_token(n));
+      return field_type_of(navigable, _tree.main_token(n));
     }
     case node_tag::struct_literal:
       return infer_struct_literal(n);
@@ -502,6 +522,112 @@ private:
       error(_tree.main_token(n), "expression is not supported yet");
       return type_id::error;
     }
+  }
+
+  type_id infer_method_call(node_id n) {
+    const auto callee = _tree.lhs(n);
+    const token_id method_tok = _tree.main_token(callee);
+    const name_id method_name = intern_token(method_tok);
+
+    const type_id base = infer(_tree.lhs(callee));
+    if (is_error(base))
+      return type_id::error;
+    if (!_cx.types.is_struct(base)) {
+      error(method_tok, "cannot call method on non-struct value");
+      return type_id::error;
+    }
+
+    const type_info &bti = _cx.types.info(base);
+    const def &sd = _cx.defs.get(bti.def);
+    const std::span<const type_id> struct_args =
+        bti.args_count == 0 ? std::span<const type_id>{}
+                            : _cx.types.args(base);
+
+    const def *method = nullptr;
+    for (std::uint32_t i = 1;
+         i < static_cast<std::uint32_t>(_cx.defs.end_id()); ++i) {
+      const def_id id = static_cast<def_id>(i);
+      const def &d = _cx.defs.get(id);
+      if (d.kind != def_kind::impl_ || d.file != _file)
+        continue;
+      const type_info &iti = _cx.types.info(d.type);
+      if (iti.def != bti.def)
+        continue;
+      for (const def &m :
+           _cx.defs.slice(d.first_child, d.child_count)) {
+        if (m.kind == def_kind::fn && m.name == method_name) {
+          method = &m;
+          break;
+        }
+      }
+      if (method != nullptr)
+        break;
+    }
+
+    if (method == nullptr) {
+      error(method_tok, "unknown method '" + std::string(_text(method_tok)) +
+                            "' for struct '" +
+                            std::string(_cx.names.text(sd.name)) + "'");
+      return type_id::error;
+    }
+    note_use(method_tok,
+             "method " + std::string(_text(method_tok)) + " of " +
+                 std::string(_cx.names.text(sd.name)));
+
+    if (method->generic_count != 0) {
+      error(method_tok, "generic methods are not supported yet");
+      return type_id::error;
+    }
+
+    const auto arg_range =
+        _tree.extra<ast::call_extra>(_tree.rhs_extra(n)).args;
+    const auto args = _tree.range<node_id>(arg_range);
+
+    std::vector<type_id> expected;
+    for (const def &pm :
+         _cx.defs.slice(method->first_child, method->child_count)) {
+      if (pm.kind != def_kind::param)
+        continue;
+      type_id pt = pm.type;
+      if (bti.args_count != 0)
+        pt = subst_type(pt, struct_args);
+      expected.push_back(pt);
+    }
+
+    if (expected.empty() || args.size() + 1 != expected.size()) {
+      error(_tree.main_token(n), "wrong number of arguments in method call");
+      return type_id::error;
+    }
+
+    bool receiver_ok = assignable(base, expected[0]);
+    if (!receiver_ok) {
+      // Auto-address (`v.m()` with `self: *T`) and auto-deref
+      // (`p.m()` with `self: T`) receivers.
+      if (_cx.types.is_pointer(expected[0]) &&
+          _cx.types.elem_of(expected[0]) == base)
+        receiver_ok = true;
+      else if (_cx.types.is_pointer(base) &&
+               _cx.types.elem_of(base) == expected[0])
+        receiver_ok = true;
+    }
+    if (!receiver_ok) {
+      error(_tree.main_token(n), "cannot call method with this receiver");
+      return type_id::error;
+    }
+
+    std::size_t i = 0;
+    for (node_id a : args) {
+      const type_id got = infer(a);
+      if (!assignable(got, expected[i + 1])) {
+        error(_tree.main_token(a), "argument type mismatch in method call");
+      }
+      ++i;
+    }
+
+    type_id ret = _cx.types.info(method->type).elem;
+    if (bti.args_count != 0)
+      ret = subst_type(ret, struct_args);
+    return ret;
   }
 
   name_id intern_u8() { return _cx.names.intern("u8"); }
@@ -568,6 +694,8 @@ private:
 
   type_id infer_call(node_id n) {
     const auto callee_node = _tree.lhs(n);
+    if (_tree.tag(callee_node) == node_tag::field_access)
+      return infer_method_call(n);
     const name_id name = intern_token(_tree.main_token(callee_node));
     const auto found = _scope.lookup(name);
     if (!found) {

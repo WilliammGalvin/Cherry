@@ -300,6 +300,82 @@ int test_struct_expr() {
   return cherry_test::report("parse-struct-expr");
 }
 
+int test_impl() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::vector<common::lexing::token> held;
+  common::io::source_info info;
+
+  auto ok = parse_text("struct C { n: i32; }\n"
+                       "impl C {\n"
+                       "  fn get(self): i32 { return self.n; }\n"
+                       "  fn bump(self: C*): void { self.n = self.n + 1; }\n"
+                       "}",
+                       held, info);
+  CHERRY_CHECK(ok.has_value());
+  if (ok) {
+    CHERRY_CHECK(ok->items().size() == 2);
+    const auto impl = ok->items()[1];
+    CHERRY_CHECK(ok->tag(impl) == pit::ast::node_tag::impl_decl);
+    const auto methods = ok->range<pit::ast::node_id>(
+        ok->extra<pit::ast::impl_extra>(ok->lhs_extra(impl)).methods);
+    CHERRY_CHECK(methods.size() == 2);
+    if (methods.size() == 2) {
+      const auto get = methods[0];
+      const auto fe = ok->extra<pit::ast::fn_extra>(ok->lhs_extra(get));
+      const auto params = ok->range<pit::ast::node_id>(fe.params);
+      CHERRY_CHECK(params.size() == 1);
+      if (params.size() == 1)
+        CHERRY_CHECK(ok->tag(params[0]) == pit::ast::node_tag::self_param);
+      const auto bump = methods[1];
+      const auto be = ok->extra<pit::ast::fn_extra>(ok->lhs_extra(bump));
+      const auto bparams = ok->range<pit::ast::node_id>(be.params);
+      CHERRY_CHECK(bparams.size() == 1);
+      if (bparams.size() == 1) {
+        CHERRY_CHECK(ok->tag(bparams[0]) == pit::ast::node_tag::param);
+        CHERRY_CHECK(ok->tag(ok->lhs(bparams[0])) ==
+                     pit::ast::node_tag::type_pointer);
+      }
+    }
+  }
+
+  CHERRY_CHECK(parse_text("struct B<T> { v: T; }\n"
+                          "impl<T> B<T> {\n"
+                          "  fn get(self): T { return self.v; }\n"
+                          "}",
+                          held, info)
+                   .has_value());
+
+  CHERRY_CHECK(parse_text("struct C { n: i32; }\n"
+                          "impl C {\n"
+                          "  public {\n"
+                          "    fn get(self): i32 { return self.n; }\n"
+                          "  }\n"
+                          "}",
+                          held, info)
+                   .has_value());
+
+  auto call = parse_text("fn f(C c): i32 { return c.get(); }", held, info);
+  CHERRY_CHECK(call.has_value());
+  if (call) {
+    bool saw_method_call = false;
+    for (std::uint32_t i = 0; i < call->node_count(); ++i) {
+      const auto id = static_cast<pit::ast::node_id>(i);
+      if (call->tag(id) == pit::ast::node_tag::call &&
+          call->tag(call->lhs(id)) == pit::ast::node_tag::field_access)
+        saw_method_call = true;
+    }
+    CHERRY_CHECK(saw_method_call);
+  }
+
+  // Impl blocks need a target type.
+  CHERRY_CHECK(!parse_text("impl { fn f(self): void { } }", held, info)
+                   .has_value());
+
+  return cherry_test::report("parse-impl");
+}
+
 } // namespace
 
 int main() {
@@ -312,5 +388,6 @@ int main() {
   failures += test_struct_decl();
   failures += test_extended_types();
   failures += test_struct_expr();
+  failures += test_impl();
   return failures == 0 ? 0 : 1;
 }

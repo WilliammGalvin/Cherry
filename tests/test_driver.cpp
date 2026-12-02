@@ -409,6 +409,107 @@ int test_struct_sema() {
   return cherry_test::report("driver-struct-sema");
 }
 
+int test_method_sema() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto expect_sema_ok = [&](const char *name, std::string_view text) {
+    common::io::source_info info{std::string_view{}, text};
+    pit::lex::lexer lx(0, info);
+    if (!static_cast<bool>(lx.lex())) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    pit::parse::parser p(std::span<const common::lexing::token>(
+        lx.tokens().data(), lx.tokens().size()));
+    auto parsed = p.parse();
+    if (!parsed) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    auto res = pit::driver::analyze(
+        *parsed,
+        std::span<const common::lexing::token>(lx.tokens().data(),
+                                               lx.tokens().size()),
+        text, name);
+    CHERRY_CHECK_MSG(res.has_value(), name);
+  };
+
+  auto expect_sema_fail = [&](const char *name, std::string_view text,
+                              std::string_view needle) {
+    common::io::source_info info{std::string_view{}, text};
+    pit::lex::lexer lx(0, info);
+    if (!static_cast<bool>(lx.lex()))
+      return;
+    pit::parse::parser p(std::span<const common::lexing::token>(
+        lx.tokens().data(), lx.tokens().size()));
+    auto parsed = p.parse();
+    if (!parsed)
+      return;
+    auto res = pit::driver::analyze(
+        *parsed,
+        std::span<const common::lexing::token>(lx.tokens().data(),
+                                               lx.tokens().size()),
+        text, name);
+    if (res.has_value()) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    bool found = false;
+    for (const auto &msg : res.error()) {
+      if (msg.find(needle) != std::string::npos)
+        found = true;
+    }
+    CHERRY_CHECK_MSG(found, needle);
+  };
+
+  expect_sema_ok("m_ok.pit",
+                 "struct C { n: i32; }\n"
+                 "impl C {\n"
+                 "  fn get(self): i32 { return self.n; }\n"
+                 "  fn bump(self: C*): void { self.n = self.n + 1; }\n"
+                 "}\n");
+  expect_sema_ok("m_gen.pit",
+                 "struct B<T> { v: T; }\n"
+                 "impl<T> B<T> {\n"
+                 "  fn get(self): T { return self.v; }\n"
+                 "}\n"
+                 "fn f(B<i32> b): i32 { return b.get(); }\n");
+
+  expect_sema_fail("m_noself.pit",
+                   "struct C { n: i32; }\n"
+                   "impl C { fn f(): void { } }\n",
+                   "missing 'self'");
+  expect_sema_fail("m_selfpos.pit",
+                   "struct C { n: i32; }\n"
+                   "impl C { fn f(i: i32, self): void { } }\n",
+                   "'self' must be the first parameter");
+  expect_sema_fail("m_barename.pit",
+                   "struct C { n: i32; }\n"
+                   "impl C { fn f(foo): void { } }\n",
+                   "must be named 'self'");
+  expect_sema_fail("m_unknown.pit",
+                   "struct C { n: i32; }\n"
+                   "fn f(C c): void { c.nope(); }\n",
+                   "unknown method");
+  expect_sema_fail("m_nonstruct.pit",
+                   "fn f(i: i32): void { i.foo(); }\n",
+                   "non-struct value");
+  expect_sema_fail("m_arity.pit",
+                   "struct C { n: i32; }\n"
+                   "impl C { fn get(self): i32 { return self.n; } }\n"
+                   "fn f(C c): i32 { return c.get(1); }\n",
+                   "wrong number of arguments in method call");
+  expect_sema_fail("m_genmethod.pit",
+                   "struct C { n: i32; }\n"
+                   "impl C { fn f<T>(self): void { } }\n",
+                   "generic methods are not supported yet");
+  expect_sema_fail("m_badtarget.pit", "impl i32 { }\n",
+                   "impl target must be a struct");
+
+  return cherry_test::report("driver-method-sema");
+}
+
 int test_struct_runs() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -435,6 +536,72 @@ int test_struct_runs() {
   CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
 
   return cherry_test::report("driver-struct-run");
+}
+
+int test_method_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "method_me.pit", "struct Counter { n: i32; }\n"
+                       "impl Counter {\n"
+                       "  fn get(self): i32 { return self.n; }\n"
+                       "  fn bump(self: Counter*): void {\n"
+                       "    self.n = self.n + 1;\n"
+                       "  }\n"
+                       "}\n"
+                       "fn main(): i32 {\n"
+                       "  Counter c = Counter { n: 41 };\n"
+                       "  c.bump();\n"
+                       "  return c.get();\n"
+                       "}"));
+  opts.output_path = dir / "method_me";
+  CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+
+  const std::string cmd = "'" + (dir / "method_me").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+
+  return cherry_test::report("driver-method-run");
+}
+
+int test_method_generic_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "method_gen.pit", "struct Box<T> { v: T; }\n"
+                        "impl<T> Box<T> {\n"
+                        "  fn get(self): T { return self.v; }\n"
+                        "  fn set(self: Box<T>*, v: T): void {\n"
+                        "    self.v = v;\n"
+                        "  }\n"
+                        "}\n"
+                        "fn main(): i32 {\n"
+                        "  Box<i32> b = Box<i32> { v: 1 };\n"
+                        "  b.set(41);\n"
+                        "  return b.get();\n"
+                        "}"));
+  opts.output_path = dir / "method_gen";
+  CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+
+  const std::string cmd = "'" + (dir / "method_gen").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 41);
+
+  return cherry_test::report("driver-method-generic-run");
 }
 
 int test_struct_generic_runs() {
@@ -553,8 +720,11 @@ int main() {
   failures += test_for_float_char_runs();
   failures += test_sema_failures();
   failures += test_struct_sema();
+  failures += test_method_sema();
   failures += test_struct_runs();
   failures += test_struct_generic_runs();
+  failures += test_method_runs();
+  failures += test_method_generic_runs();
   failures += test_stop_after_stages();
   failures += test_extern_print_stdout();
   return failures == 0 ? 0 : 1;

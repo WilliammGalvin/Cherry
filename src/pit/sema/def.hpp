@@ -17,6 +17,7 @@ enum class def_kind : std::uint8_t {
   fn,
   extern_fn,
   struct_,
+  impl_,
   field,
   const_,
   static_,

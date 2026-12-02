@@ -17,6 +17,8 @@ inline std::optional<def_kind> top_level_def_kind(ast::node_tag tag) {
     return def_kind::extern_fn;
   case ast::node_tag::struct_decl:
     return def_kind::struct_;
+  case ast::node_tag::impl_decl:
+    return def_kind::impl_;
   case ast::node_tag::static_decl:
     return def_kind::static_;
   case ast::node_tag::const_decl:
@@ -48,10 +50,17 @@ std::vector<decl_item> gather_decl_items(const ast::tree &tree,
     decl_item item;
     item.kind = *kind;
     item.is_public = (tree.flags(n) & ast::flag::is_public) != 0;
-    item.name_token = decl_name_token(tree, n);
-    item.name = item.name_token == ast::token_id::none
-                    ? name_id::none
-                    : cx.names.intern(token_text(item.name_token));
+    // Impl blocks are anonymous: they register a def for method ownership
+    // but no scope entry, so they can never collide by name.
+    if (tree.tag(n) == ast::node_tag::impl_decl) {
+      item.name_token = ast::token_id::none;
+      item.name = name_id::none;
+    } else {
+      item.name_token = decl_name_token(tree, n);
+      item.name = item.name_token == ast::token_id::none
+                      ? name_id::none
+                      : cx.names.intern(token_text(item.name_token));
+    }
     item.decl = n;
     out.push_back(item);
   }
