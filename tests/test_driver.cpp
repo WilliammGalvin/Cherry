@@ -599,6 +599,96 @@ int test_optional_sema() {
   return cherry_test::report("driver-optional-sema");
 }
 
+int test_error_sema() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto expect_sema_ok = [&](const char *name, std::string_view text) {
+    common::io::source_info info{std::string_view{}, text};
+    pit::lex::lexer lx(0, info);
+    if (!static_cast<bool>(lx.lex())) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    pit::parse::parser p(std::span<const common::lexing::token>(
+        lx.tokens().data(), lx.tokens().size()));
+    auto parsed = p.parse();
+    if (!parsed) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    auto res = pit::driver::analyze(
+        *parsed,
+        std::span<const common::lexing::token>(lx.tokens().data(),
+                                               lx.tokens().size()),
+        text, name);
+    CHERRY_CHECK_MSG(res.has_value(), name);
+  };
+
+  auto expect_sema_fail = [&](const char *name, std::string_view text,
+                              std::string_view needle) {
+    common::io::source_info info{std::string_view{}, text};
+    pit::lex::lexer lx(0, info);
+    if (!static_cast<bool>(lx.lex()))
+      return;
+    pit::parse::parser p(std::span<const common::lexing::token>(
+        lx.tokens().data(), lx.tokens().size()));
+    auto parsed = p.parse();
+    if (!parsed)
+      return;
+    auto res = pit::driver::analyze(
+        *parsed,
+        std::span<const common::lexing::token>(lx.tokens().data(),
+                                               lx.tokens().size()),
+        text, name);
+    if (res.has_value()) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    bool found = false;
+    for (const auto &msg : res.error()) {
+      if (msg.find(needle) != std::string::npos)
+        found = true;
+    }
+    CHERRY_CHECK_MSG(found, needle);
+  };
+
+  expect_sema_ok("e_ok.pit",
+                 "error { out_of_memory, closed, }\n"
+                 "fn f(): !i32 { return error.out_of_memory; }\n"
+                 "fn g(): !i32 { return try f(); }\n"
+                 "fn h(): void { errdefer g(); defer g(); }\n");
+  expect_sema_ok("e_dup_use.pit",
+                 "error { e1, e2, }\n"
+                 "fn f(): !void { return error.e1; }\n");
+
+  expect_sema_fail("e_dup.pit", "error { a, a, }\n",
+                   "duplicate definition");
+  expect_sema_fail("e_unknown.pit",
+                   "error { a, }\n"
+                   "fn f(): !i32 { return error.bogus; }\n",
+                   "unknown error");
+  expect_sema_fail("e_retplain.pit",
+                   "error { a, }\n"
+                   "fn f(): i32 { return error.a; }\n",
+                   "cannot return an error");
+  expect_sema_fail("e_trynon.pit",
+                   "fn f(i32 x): i32 { return try x; }\n",
+                   "try needs an error union");
+  expect_sema_fail("e_trynoret.pit",
+                   "error { a, }\n"
+                   "fn f(): !i32 { return 1; }\n"
+                   "fn g(): i32 { return try f(); }\n",
+                   "cannot propagate an error");
+  expect_sema_fail("e_arg.pit",
+                   "error { a, }\n"
+                   "fn f(i32 x): void {}\n"
+                   "fn g(): void { f(error.a); }\n",
+                   "not a valid argument");
+
+  return cherry_test::report("driver-error-sema");
+}
+
 int test_struct_runs() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -658,6 +748,118 @@ int test_method_runs() {
   CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
 
   return cherry_test::report("driver-method-run");
+}
+
+int test_error_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "err_me.pit", "error { out_of_memory, closed, }\n"
+                    "extern fn putchar(i32 c): i32;\n"
+                    "fn fail(i32 which): !i32 {\n"
+                    "  if (which == 0) { return error.closed; }\n"
+                    "  return 41;\n"
+                    "}\n"
+                    "fn run(i32 which): !i32 {\n"
+                    "  errdefer putchar(69);\n"
+                    "  i32 v = try fail(which);\n"
+                    "  return v;\n"
+                    "}\n"
+                    "fn main(): i32 {\n"
+                    "  defer putchar(68);\n"
+                    "  !i32 a = run(1);\n"
+                    "  !i32 b = run(0);\n"
+                    "  return 42;\n"
+                    "}"));
+  opts.output_path = dir / "err_me";
+  const auto res = pit::driver::compile(opts, sm);
+  CHERRY_CHECK(res.ok());
+  if (!res.ok())
+    return cherry_test::report("driver-error-run");
+
+  std::string captured;
+  {
+    const std::string cmd =
+        "'" + (dir / "err_me").string() + "' 2>&1";
+    FILE *pipe = ::popen(cmd.c_str(), "r");
+    CHERRY_CHECK(pipe != nullptr);
+    if (pipe != nullptr) {
+      char buf[256];
+      std::size_t n = 0;
+      while ((n = std::fread(buf, 1, sizeof(buf), pipe)) > 0)
+        captured.append(buf, n);
+      const int status = ::pclose(pipe);
+      CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+    }
+  }
+  // 'E' from run(0)'s errdefer, 'D' from main's defer.
+  CHERRY_CHECK(captured.find("E") != std::string::npos);
+  CHERRY_CHECK(captured.find("D") != std::string::npos);
+
+  return cherry_test::report("driver-error-run");
+}
+
+int test_error_propagates() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  // try propagates the error out of wrap(); wrap's errdefer prints 'E'
+  // on the error path only, and main's defer prints 'D' at its return.
+  // The success path (wrap(1)) must not fire the errdefer.
+  opts.input_paths.push_back(write_temp(
+      "err_prop.pit", "error { out_of_memory, closed, }\n"
+                      "extern fn putchar(i32 c): i32;\n"
+                      "fn fail(): !i32 { return error.closed; }\n"
+                      "fn wrap(i32 which): !i32 {\n"
+                      "  errdefer putchar(69);\n"
+                      "  defer putchar(83);\n"
+                      "  if (which == 0) { return try fail(); }\n"
+                      "  return 1;\n"
+                      "}\n"
+                      "fn main(): i32 {\n"
+                      "  !i32 a = wrap(1);\n"
+                      "  !i32 b = wrap(0);\n"
+                      "  return 42;\n"
+                      "}"));
+  opts.output_path = dir / "err_prop";
+  const auto res = pit::driver::compile(opts, sm);
+  CHERRY_CHECK(res.ok());
+  if (!res.ok())
+    return cherry_test::report("driver-error-propagate");
+
+  std::string captured;
+  {
+    const std::string cmd =
+        "'" + (dir / "err_prop").string() + "' 2>&1";
+    FILE *pipe = ::popen(cmd.c_str(), "r");
+    CHERRY_CHECK(pipe != nullptr);
+    if (pipe != nullptr) {
+      char buf[256];
+      std::size_t n = 0;
+      while ((n = std::fread(buf, 1, sizeof(buf), pipe)) > 0)
+        captured.append(buf, n);
+      const int status = ::pclose(pipe);
+      CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+    }
+  }
+  // wrap(1): defer fires 'S'. wrap(0): LIFO runs the later defer
+  // first ('S'), then the errdefer ('E'). No 'D' here (main has no defer).
+  CHERRY_CHECK(captured == "SSE");
+
+  return cherry_test::report("driver-error-propagate");
 }
 
 int test_optional_runs() {
@@ -844,6 +1046,9 @@ int main() {
   failures += test_struct_runs();
   failures += test_struct_generic_runs();
   failures += test_optional_sema();
+  failures += test_error_sema();
+  failures += test_error_runs();
+  failures += test_error_propagates();
   failures += test_method_runs();
   failures += test_method_generic_runs();
   failures += test_optional_runs();

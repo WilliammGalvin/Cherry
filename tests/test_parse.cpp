@@ -459,6 +459,45 @@ int test_optional_expr() {
   return cherry_test::report("parse-optional");
 }
 
+int test_error_union() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::vector<common::lexing::token> held;
+  common::io::source_info info;
+
+  auto decl = parse_text("error { out_of_memory, closed, }", held, info);
+  CHERRY_CHECK(decl.has_value());
+  if (decl) {
+    CHERRY_CHECK(decl->items().size() == 1);
+    CHERRY_CHECK(decl->tag(decl->items()[0]) ==
+                 pit::ast::node_tag::error_decl);
+  }
+
+  auto ret = parse_text("fn f(): !i32 { return error.out_of_memory; }", held,
+                        info);
+  CHERRY_CHECK(ret.has_value());
+
+  auto attempt = parse_text("fn f(): !i32 { return try g(); }", held, info);
+  CHERRY_CHECK(attempt.has_value());
+  if (attempt) {
+    bool saw_try = false;
+    for (std::uint32_t i = 0; i < attempt->node_count(); ++i) {
+      if (attempt->tag(static_cast<pit::ast::node_id>(i)) ==
+          pit::ast::node_tag::try_expr)
+        saw_try = true;
+    }
+    CHERRY_CHECK(saw_try);
+  }
+
+  CHERRY_CHECK(parse_text("fn f(): void { defer g(); }", held, info)
+                   .has_value());
+  CHERRY_CHECK(parse_text("fn f(): void { errdefer g(); }", held, info)
+                   .has_value());
+
+  return cherry_test::report("parse-error-union");
+}
+
 } // namespace
 
 int main() {
@@ -473,5 +512,6 @@ int main() {
   failures += test_struct_expr();
   failures += test_impl();
   failures += test_optional_expr();
+  failures += test_error_union();
   return failures == 0 ? 0 : 1;
 }

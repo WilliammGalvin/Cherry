@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pit/ast/tree.hpp"
+#include <pit/ast/extra.hpp>
 #include <pit/sema/context.hpp>
 #include <pit/sema/declare.hpp>
 
@@ -46,6 +47,21 @@ std::vector<decl_item> gather_decl_items(const ast::tree &tree,
     const auto kind = top_level_def_kind(tree.tag(n));
     if (!kind)
       continue;
+
+    if (tree.tag(n) == ast::node_tag::error_decl) {
+      const auto members = tree.range<ast::node_id>(
+          tree.extra<ast::call_extra>(tree.lhs_extra(n)).args);
+      for (ast::node_id m : members) {
+        decl_item variant;
+        variant.kind = def_kind::error_name;
+        variant.is_public = (tree.flags(n) & ast::flag::is_public) != 0;
+        variant.name_token = tree.main_token(m);
+        variant.name = cx.names.intern(token_text(variant.name_token));
+        variant.decl = m;
+        out.push_back(variant);
+      }
+      continue;
+    }
 
     decl_item item;
     item.kind = *kind;

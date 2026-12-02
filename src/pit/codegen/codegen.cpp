@@ -116,6 +116,21 @@ public:
       for (node_id root : _cur.tree->items()) {
         _err_node = root;
         const auto tag = _cur.tree->tag(root);
+        if (tag == node_tag::error_decl) {
+          const auto members = _cur.tree->range<node_id>(
+              _cur.tree->extra<ast::call_extra>(
+                  _cur.tree->lhs_extra(root)).args);
+          for (node_id m : members) {
+            const std::string name(spelling(_cur.tree->main_token(m)));
+            if (_error_codes.contains(name)) {
+              error = "duplicate error '" + name + "'";
+              return false;
+            }
+            _error_codes[name] =
+                static_cast<std::uint32_t>(_error_codes.size());
+          }
+          continue;
+        }
         if (tag == node_tag::impl_decl) {
           if (!register_impl(root, _err_unit, error))
             return false;
@@ -144,7 +159,8 @@ public:
       for (node_id root : _cur.tree->items()) {
         _err_node = root;
         const auto tag = _cur.tree->tag(root);
-        if (tag == node_tag::struct_decl || tag == node_tag::impl_decl)
+        if (tag == node_tag::struct_decl || tag == node_tag::impl_decl ||
+            tag == node_tag::error_decl)
           continue;
         if (tag != node_tag::fn_decl && tag != node_tag::extern_fn) {
           error =
@@ -203,6 +219,9 @@ private:
   std::unordered_map<llvm::StructType *, struct_layout> _struct_layouts;
   std::unordered_map<llvm::StructType *, llvm::Type *> _optional_elem;
   std::unordered_map<llvm::Type *, llvm::StructType *> _optional_types;
+  std::unordered_map<std::string, std::uint32_t> _error_codes;
+  std::unordered_map<llvm::StructType *, llvm::Type *> _error_union_elem;
+  std::unordered_map<llvm::Type *, llvm::StructType *> _error_union_types;
   std::vector<std::string> _env_names;
   std::vector<llvm::Type *> _env_types;
   std::unordered_map<std::string, std::vector<impl_entry>> _impls;
@@ -277,6 +296,11 @@ private:
     }
     return nullptr;
   }
+  struct deferred_action {
+    node_id expr{node_id::none};
+    bool on_error{false};
+  };
+  std::vector<deferred_action> _defer_stack;
   std::vector<loop_info> _loops;
   std::uint32_t _string_counter{0};
   std::uint32_t _err_unit{0};
@@ -703,12 +727,24 @@ private:
 
     const auto body = tree->rhs(job.method);
     llvm::Type *ret_ty = job.fn->getReturnType();
+    _defer_stack.clear();
     if (!emit_block(body, builder, ret_ty, name, error))
       return false;
 
     if (builder.GetInsertBlock()->getTerminator() == nullptr) {
-      if (ret_ty->isVoidTy()) {
-        builder.CreateRetVoid();
+      llvm::Type *payload = nullptr;
+      if (ret_ty->isVoidTy() ||
+          (error_union_payload(ret_ty, payload) && payload->isVoidTy())) {
+        if (!emit_deferred(builder, false, error))
+          return false;
+        if (ret_ty->isVoidTy()) {
+          builder.CreateRetVoid();
+        } else {
+          llvm::Value *ok = emit_null_union(ret_ty, builder, error);
+          if (ok == nullptr)
+            return false;
+          builder.CreateRet(ok);
+        }
       } else if (llvm::pred_empty(builder.GetInsertBlock())) {
         builder.CreateUnreachable();
       } else {
@@ -751,6 +787,29 @@ private:
     }
     case node_tag::type_pointer:
       return llvm::PointerType::getUnqual(_ctx);
+    case node_tag::type_error_union: {
+      llvm::Type *elem =
+          lower_type_node(_cur.tree->lhs(n), param_names, param_args, error);
+      if (elem == nullptr)
+        return nullptr;
+      const auto hit = _error_union_types.find(elem);
+      if (hit != _error_union_types.end())
+        return hit->second;
+      llvm::StructType *type;
+      if (elem->isVoidTy()) {
+        type = llvm::StructType::create(
+            _ctx, {llvm::Type::getInt1Ty(_ctx), llvm::Type::getInt32Ty(_ctx)},
+            "pit.result.void");
+      } else {
+        type = llvm::StructType::create(
+            _ctx,
+            {llvm::Type::getInt1Ty(_ctx), elem, llvm::Type::getInt32Ty(_ctx)},
+            "pit.result");
+      }
+      _error_union_types[elem] = type;
+      _error_union_elem[type] = elem;
+      return type;
+    }
     case node_tag::type_optional: {
       llvm::Type *elem =
           lower_type_node(_cur.tree->lhs(n), param_names, param_args, error);
@@ -885,6 +944,29 @@ private:
     if (v->getType() == ty)
       return v;
     if (auto *struct_type = llvm::dyn_cast<llvm::StructType>(ty)) {
+      const auto efound = _error_union_elem.find(struct_type);
+      if (efound != _error_union_elem.end()) {
+        llvm::Value *payload = v;
+        if (!efound->second->isVoidTy()) {
+          payload = cast_value(v, efound->second, error);
+          if (payload == nullptr)
+            return nullptr;
+        }
+        llvm::Value *slot =
+            _builder().CreateAlloca(struct_type, nullptr, "ok.lit");
+        _builder().CreateStore(llvm::ConstantInt::getFalse(_ctx),
+                               _builder().CreateStructGEP(struct_type, slot, 0));
+        if (!efound->second->isVoidTy()) {
+          _builder().CreateStore(
+              payload, _builder().CreateStructGEP(struct_type, slot, 1));
+        }
+        _builder().CreateStore(
+            llvm::ConstantInt::get(_ctx, llvm::APInt(32, 0)),
+            _builder().CreateStructGEP(
+                struct_type, slot,
+                efound->second->isVoidTy() ? 1u : 2u));
+        return _builder().CreateLoad(struct_type, slot, "ok.val");
+      }
       const auto found = _optional_elem.find(struct_type);
       if (found != _optional_elem.end()) {
         llvm::Value *payload = cast_value(v, found->second, error);
@@ -1010,12 +1092,24 @@ private:
 
     const auto body = _cur.tree->rhs(fn);
     llvm::Type *ret_ty = llvm_fn->getReturnType();
+    _defer_stack.clear();
     if (!emit_block(body, builder, ret_ty, name, error))
       return false;
 
     if (builder.GetInsertBlock()->getTerminator() == nullptr) {
-      if (ret_ty->isVoidTy()) {
-        builder.CreateRetVoid();
+      llvm::Type *payload = nullptr;
+      if (ret_ty->isVoidTy() ||
+          (error_union_payload(ret_ty, payload) && payload->isVoidTy())) {
+        if (!emit_deferred(builder, false, error))
+          return false;
+        if (ret_ty->isVoidTy()) {
+          builder.CreateRetVoid();
+        } else {
+          llvm::Value *ok = emit_null_union(ret_ty, builder, error);
+          if (ok == nullptr)
+            return false;
+          builder.CreateRet(ok);
+        }
       } else if (llvm::pred_empty(builder.GetInsertBlock())) {
         // All paths returned; the merge block is unreachable.
         builder.CreateUnreachable();
@@ -1050,24 +1144,66 @@ private:
     switch (_cur.tree->tag(stmt)) {
     case node_tag::return_stmt: {
       const auto value = _cur.tree->lhs(stmt);
+      llvm::Type *ret_payload = nullptr;
+      const bool ret_is_eu = error_union_payload(ret_ty, ret_payload);
       if (ret_ty->isVoidTy()) {
         if (value != node_id::none) {
           error = "void function '" + fn_name +
                   "' cannot return a value";
           return false;
         }
+        if (!_defer_stack.empty() &&
+            !emit_deferred(builder, false, error))
+          return false;
         builder.CreateRetVoid();
         return true;
       }
       if (value == node_id::none) {
-        error = "function '" + fn_name + "' must return a value";
-        return false;
+        if (!ret_is_eu || !ret_payload->isVoidTy()) {
+          error = "function '" + fn_name + "' must return a value";
+          return false;
+        }
+        // Bare `return;` is success for `!void`.
+        if (!_defer_stack.empty() &&
+            !emit_deferred(builder, false, error))
+          return false;
+        llvm::Value *ok = emit_null_union(ret_ty, builder, error);
+        if (ok == nullptr)
+          return false;
+        builder.CreateRet(ok);
+        return true;
       }
       if (_cur.tree->tag(value) == node_tag::none_literal) {
         llvm::Value *nv = emit_none(value, ret_ty, builder, error);
         if (nv == nullptr)
           return false;
+        if (!_defer_stack.empty() &&
+            !emit_deferred(builder, false, error))
+          return false;
         builder.CreateRet(nv);
+        return true;
+      }
+      if (_cur.tree->tag(value) == node_tag::error_value) {
+        llvm::Value *ev = emit_error_value(value, ret_ty, builder, error);
+        if (ev == nullptr)
+          return false;
+        if (!emit_deferred(builder, true, error))
+          return false;
+        builder.CreateRet(ev);
+        return true;
+      }
+      if (_cur.tree->tag(value) == node_tag::try_expr && ret_is_eu &&
+          ret_payload->isVoidTy()) {
+        // `return try f();` in a `!void` function: propagate or succeed.
+        if (emit_value(value, builder, error) == nullptr)
+          return false;
+        if (!_defer_stack.empty() &&
+            !emit_deferred(builder, false, error))
+          return false;
+        llvm::Value *ok = emit_null_union(ret_ty, builder, error);
+        if (ok == nullptr)
+          return false;
+        builder.CreateRet(ok);
         return true;
       }
       llvm::Value *v = emit_value(value, builder, error);
@@ -1078,6 +1214,26 @@ private:
         error += " in return of '" + fn_name + "'";
         return false;
       }
+      if (ret_is_eu && !_defer_stack.empty()) {
+        llvm::Value *has = builder.CreateExtractValue(v, 0);
+        llvm::Function *fn = builder.GetInsertBlock()->getParent();
+        llvm::BasicBlock *err_bb =
+            llvm::BasicBlock::Create(_ctx, "ret.err", fn);
+        llvm::BasicBlock *ok_bb =
+            llvm::BasicBlock::Create(_ctx, "ret.ok", fn);
+        builder.CreateCondBr(has, err_bb, ok_bb);
+        builder.SetInsertPoint(err_bb);
+        if (!emit_deferred(builder, true, error))
+          return false;
+        builder.CreateRet(v);
+        builder.SetInsertPoint(ok_bb);
+        if (!emit_deferred(builder, false, error))
+          return false;
+        builder.CreateRet(v);
+        return true;
+      }
+      if (!_defer_stack.empty() && !emit_deferred(builder, false, error))
+        return false;
       builder.CreateRet(v);
       return true;
     }
@@ -1314,6 +1470,14 @@ private:
       builder.SetInsertPoint(exit_bb);
       return true;
     }
+    case node_tag::defer_stmt: {
+      _defer_stack.push_back(deferred_action{_cur.tree->lhs(stmt), false});
+      return true;
+    }
+    case node_tag::errdefer_stmt: {
+      _defer_stack.push_back(deferred_action{_cur.tree->lhs(stmt), true});
+      return true;
+    }
     case node_tag::break_stmt: {
       if (_loops.empty()) {
         error = "break outside of a loop";
@@ -1506,6 +1670,163 @@ private:
     return true;
   }
 
+  llvm::Value *emit_error_value(node_id n, llvm::Type *ty,
+                                   llvm::IRBuilder<> &builder,
+                                   std::string &error) {
+    _err_node = n;
+    auto *struct_type = llvm::dyn_cast<llvm::StructType>(ty);
+    const auto found = struct_type == nullptr
+                           ? _error_union_elem.end()
+                           : _error_union_elem.find(struct_type);
+    if (struct_type == nullptr || found == _error_union_elem.end()) {
+      error = "error values need an error-union type";
+      return nullptr;
+    }
+    const std::string name(spelling(_cur.tree->main_token(n)));
+    const auto code = _error_codes.find(name);
+    if (code == _error_codes.end()) {
+      error = "unknown error '" + name + "'";
+      return nullptr;
+    }
+    const bool has_payload = !found->second->isVoidTy();
+    llvm::Value *slot =
+        builder.CreateAlloca(struct_type, nullptr, "err.lit");
+    builder.CreateStore(llvm::ConstantInt::getTrue(_ctx),
+                        builder.CreateStructGEP(struct_type, slot, 0));
+    if (has_payload) {
+      builder.CreateStore(llvm::UndefValue::get(found->second),
+                          builder.CreateStructGEP(struct_type, slot, 1));
+    }
+    builder.CreateStore(
+        llvm::ConstantInt::get(_ctx, llvm::APInt(32, code->second)),
+        builder.CreateStructGEP(struct_type, slot, has_payload ? 2u : 1u));
+    return builder.CreateLoad(struct_type, slot, "err.val");
+  }
+
+  bool error_union_payload(llvm::Type *ty, llvm::Type *&payload) {
+    auto *struct_type = llvm::dyn_cast<llvm::StructType>(ty);
+    if (struct_type == nullptr)
+      return false;
+    const auto found = _error_union_elem.find(struct_type);
+    if (found == _error_union_elem.end())
+      return false;
+    payload = found->second;
+    return true;
+  }
+
+  llvm::Value *emit_null_union(llvm::Type *ty, llvm::IRBuilder<> &builder,
+                               std::string &error) {
+    _err_node = node_id::none;
+    llvm::Type *payload = nullptr;
+    if (!error_union_payload(ty, payload)) {
+      error = "internal error: not an error union";
+      return nullptr;
+    }
+    const bool has_payload = !payload->isVoidTy();
+    llvm::Value *slot =
+        builder.CreateAlloca(llvm::cast<llvm::StructType>(ty), nullptr,
+                             "ok.lit");
+    auto *struct_type = llvm::cast<llvm::StructType>(ty);
+    builder.CreateStore(llvm::ConstantInt::getFalse(_ctx),
+                        builder.CreateStructGEP(struct_type, slot, 0));
+    if (has_payload) {
+      builder.CreateStore(llvm::UndefValue::get(payload),
+                          builder.CreateStructGEP(struct_type, slot, 1));
+    }
+    builder.CreateStore(llvm::ConstantInt::get(_ctx, llvm::APInt(32, 0)),
+                        builder.CreateStructGEP(
+                            struct_type, slot, has_payload ? 2u : 1u));
+    return builder.CreateLoad(struct_type, slot, "ok.val");
+  }
+
+  bool emit_deferred(llvm::IRBuilder<> &builder, bool on_error,
+                     std::string &error) {
+    for (auto it = _defer_stack.rbegin(); it != _defer_stack.rend(); ++it) {
+      if (it->on_error && !on_error)
+        continue;
+      if (emit_value(it->expr, builder, error) == nullptr)
+        return false;
+    }
+    return true;
+  }
+
+  llvm::Value *emit_try(node_id n, llvm::IRBuilder<> &builder,
+                       std::string &error) {
+    _err_node = n;
+    llvm::Function *fn = builder.GetInsertBlock()->getParent();
+    llvm::Type *ret_ty = fn->getReturnType();
+    auto *ret_union = llvm::dyn_cast<llvm::StructType>(ret_ty);
+    const auto ret_found = ret_union == nullptr
+                               ? _error_union_elem.end()
+                               : _error_union_elem.find(ret_union);
+    if (ret_union == nullptr || ret_found == _error_union_elem.end()) {
+      error = "cannot propagate an error from a non-error-union function";
+      return nullptr;
+    }
+    llvm::Value *v = nullptr;
+    const node_id operand = _cur.tree->lhs(n);
+    if (_cur.tree->tag(operand) == node_tag::error_value) {
+      v = emit_error_value(operand, ret_ty, builder, error);
+      if (v == nullptr)
+        return nullptr;
+      if (!emit_deferred(builder, true, error))
+        return nullptr;
+      builder.CreateRet(v);
+      if (ret_found->second->isVoidTy())
+        return llvm::UndefValue::get(llvm::Type::getInt1Ty(_ctx));
+      return llvm::UndefValue::get(ret_found->second);
+    }
+    v = emit_value(operand, builder, error);
+    if (v == nullptr)
+      return nullptr;
+    auto *op_union = llvm::dyn_cast<llvm::StructType>(v->getType());
+    const auto op_found = op_union == nullptr
+                              ? _error_union_elem.end()
+                              : _error_union_elem.find(op_union);
+    if (op_union == nullptr || op_found == _error_union_elem.end()) {
+      error = "try needs an error union";
+      return nullptr;
+    }
+    // NOTE: the payload is extracted from the *operand* union. Converting
+    // to the enclosing return type first would drop it (e.g. `!i32` into
+    // `!void`); conversion happens on the error path only.
+    const bool op_void = _error_union_elem[op_union]->isVoidTy();
+    llvm::Value *has = builder.CreateExtractValue(v, 0);
+    llvm::Function *cur = builder.GetInsertBlock()->getParent();
+    llvm::BasicBlock *err_bb =
+        llvm::BasicBlock::Create(_ctx, "try.err", cur);
+    llvm::BasicBlock *ok_bb = llvm::BasicBlock::Create(_ctx, "try.ok", cur);
+    builder.CreateCondBr(has, err_bb, ok_bb);
+    builder.SetInsertPoint(err_bb);
+    llvm::Value *code = builder.CreateExtractValue(
+        v, static_cast<std::uint32_t>(op_void ? 1 : 2));
+    llvm::Value *err_slot = builder.CreateAlloca(ret_ty, nullptr, "err.throw");
+    auto *ret_struct = llvm::cast<llvm::StructType>(ret_ty);
+    builder.CreateStore(llvm::ConstantInt::getTrue(_ctx),
+                        builder.CreateStructGEP(ret_struct, err_slot, 0));
+    {
+      llvm::Type *elem = nullptr;
+      if (!error_union_payload(ret_ty, elem))
+        return nullptr;
+      if (!elem->isVoidTy()) {
+        builder.CreateStore(llvm::UndefValue::get(elem),
+                            builder.CreateStructGEP(ret_struct, err_slot, 1));
+      }
+      builder.CreateStore(
+          code, builder.CreateStructGEP(
+                    ret_struct, err_slot,
+                    static_cast<std::uint32_t>(elem->isVoidTy() ? 1 : 2)));
+    }
+    llvm::Value *ev = builder.CreateLoad(ret_struct, err_slot, "err.val");
+    if (!emit_deferred(builder, true, error))
+      return nullptr;
+    builder.CreateRet(ev);
+    builder.SetInsertPoint(ok_bb);
+    if (op_void)
+      return llvm::UndefValue::get(llvm::Type::getInt1Ty(_ctx));
+    return builder.CreateExtractValue(v, 1);
+  }
+
   llvm::Value *emit_struct_literal(node_id n, llvm::IRBuilder<> &builder,
                                    std::string &error) {
     _err_node = n;
@@ -1522,6 +1843,19 @@ private:
         _cur.tree->extra<ast::call_extra>(_cur.tree->rhs_extra(n)).args);
     for (node_id init : inits) {
       const std::string name(spelling(_cur.tree->main_token(init)));
+      if (_cur.tree->tag(_cur.tree->lhs(init)) == node_tag::error_value) {
+        std::uint32_t index = 0;
+        if (!field_index(struct_type, name, index, error))
+          return nullptr;
+        llvm::Value *ev = emit_error_value(
+            _cur.tree->lhs(init), struct_type->getElementType(index), builder,
+            error);
+        if (ev == nullptr)
+          return nullptr;
+        builder.CreateStore(
+            ev, builder.CreateStructGEP(struct_type, slot, index));
+        continue;
+      }
       std::uint32_t index = 0;
       if (!field_index(struct_type, name, index, error))
         return nullptr;
@@ -1765,6 +2099,11 @@ private:
     }
     case node_tag::struct_literal:
       return emit_struct_literal(n, builder, error);
+    case node_tag::try_expr:
+      return emit_try(n, builder, error);
+    case node_tag::error_value:
+      error = "error values need an error-union context";
+      return nullptr;
     case node_tag::none_literal:
       error = "cannot infer the type of 'none' here";
       return nullptr;

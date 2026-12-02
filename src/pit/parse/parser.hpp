@@ -62,6 +62,7 @@ private:
   ast::node_id parse_fn_decl();
   ast::node_id parse_extern_decl();
   ast::node_id parse_struct_decl();
+  ast::node_id parse_error_decl();
   ast::sub_range parse_generic_params();
   ast::node_id parse_field();
   ast::node_id parse_impl_decl();
@@ -92,6 +93,7 @@ private:
   ast::node_id parse_postfix();
   ast::node_id parse_primary();
   ast::node_id parse_call(ast::node_id callee);
+  ast::node_id parse_error_value();
 
   bool starts_declaration() const noexcept;
 };

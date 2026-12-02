@@ -162,8 +162,41 @@ ast::node_id parser::parse_decl() {
     return parse_struct_decl();
   if (check(token_type::kw_impl))
     return parse_impl_decl();
+  if (check(token_type::kw_error))
+    return parse_error_decl();
 
   fail("expected a top-level declaration");
+}
+
+ast::node_id parser::parse_error_decl() {
+  const auto tok = expect(token_type::kw_error, "'error'");
+  expect(token_type::left_brace, "'{' after 'error'");
+
+  const auto mark = scratch_.size();
+  while (!check(token_type::right_brace) && !at_end()) {
+    const auto name = expect(token_type::identifier, "error name");
+    scratch_.push_back(tree_.add(ast::node_tag::error_value, name));
+    if (match(token_type::comma)) {
+      if (check(token_type::right_brace))
+        break;
+      continue;
+    }
+    break;
+  }
+  expect(token_type::right_brace, "'}' to close error declaration");
+
+  const auto members = tree_.add_range(std::span{scratch_}.subspan(mark));
+  scratch_.resize(mark);
+  const auto extra = tree_.add_extra(ast::call_extra{members});
+  return tree_.add(ast::node_tag::error_decl, tok,
+                   static_cast<ast::node_id>(extra));
+}
+
+ast::node_id parser::parse_error_value() {
+  expect(token_type::kw_error, "'error'");
+  expect(token_type::dot, "'.' after 'error'");
+  const auto name = expect(token_type::identifier, "error name after '.'");
+  return tree_.add(ast::node_tag::error_value, name);
 }
 
 ast::sub_range parser::parse_param_list() {
@@ -427,12 +460,20 @@ bool parser::starts_declaration() const noexcept {
   if (check(token_type::kw_const) || check(token_type::kw_let))
     return true;
 
-  if (!check(token_type::identifier))
+  std::uint32_t i = 0;
+  // Leading `!`, `?` and `*` are type prefixes here (`!x;` still parses
+  // as an expression: after the prefixes we require type + name).
+  while (peek_type(i) == token_type::bang ||
+         peek_type(i) == token_type::question ||
+         peek_type(i) == token_type::star)
+    ++i;
+
+  if (peek_type(i) != token_type::identifier)
     return false;
+  ++i;
 
   // A generic-applied type (`V<i32> v`) reads as comparisons without
   // skipping the balanced `<...>` first.
-  std::uint32_t i = 1;
   if (peek_type(i) == token_type::less) {
     int depth = 0;
     while (true) {
@@ -450,6 +491,23 @@ bool parser::starts_declaration() const noexcept {
       }
       ++i;
     }
+  }
+
+  // A trailing `[N]` can only be an array type here: index expressions
+  // do not exist, so `buf[0]` can never start an expression statement.
+  // (`*` is deliberately not skipped: `a * b;` is multiplication.)
+  while (true) {
+    if (peek_type(i) == token_type::left_bracket) {
+      ++i;
+      if (peek_type(i) != token_type::integer_literal)
+        return false;
+      ++i;
+      if (peek_type(i) != token_type::right_bracket)
+        return false;
+      ++i;
+      continue;
+    }
+    break;
   }
   return peek_type(i) == token_type::identifier;
 }
@@ -484,6 +542,18 @@ ast::node_id parser::parse_stmt() {
     const auto tok = advance();
     expect(token_type::semi_colon, "';' after continue");
     return tree_.add(ast::node_tag::continue_stmt, tok);
+  }
+  case token_type::kw_defer: {
+    const auto tok = advance();
+    const auto expr = parse_expr();
+    expect(token_type::semi_colon, "';' after defer");
+    return tree_.add(ast::node_tag::defer_stmt, tok, expr);
+  }
+  case token_type::kw_errdefer: {
+    const auto tok = advance();
+    const auto expr = parse_expr();
+    expect(token_type::semi_colon, "';' after errdefer");
+    return tree_.add(ast::node_tag::errdefer_stmt, tok, expr);
   }
   default:
     break;
@@ -723,6 +793,11 @@ ast::node_id parser::parse_binary(int min_precedence) {
 }
 
 ast::node_id parser::parse_unary() {
+  if (check(token_type::kw_try)) {
+    const auto tok = advance();
+    return tree_.add(ast::node_tag::try_expr, tok, parse_unary());
+  }
+
   if (check(token_type::bang)) {
     const auto tok = advance();
     return tree_.add(ast::node_tag::logical_not, tok, parse_unary());
@@ -794,6 +869,8 @@ ast::node_id parser::parse_primary() {
     if (starts_struct_literal())
       return parse_struct_literal();
     return tree_.add(ast::node_tag::identifier, advance());
+  case token_type::kw_error:
+    return parse_error_value();
   case token_type::left_paren: {
     advance();
     const auto inner = parse_expr();

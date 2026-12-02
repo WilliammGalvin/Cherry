@@ -54,6 +54,7 @@ private:
 
   std::vector<std::unordered_map<name_id, type_id>> _locals;
   std::vector<name_id> _generic_param_names;
+  type_id _fn_ret{type_id::void_};
   int _loop_depth{0};
 
   void error(token_id at, std::string message) {
@@ -83,6 +84,7 @@ private:
     _locals.emplace_back();
     _loop_depth = 0;
     _generic_param_names.clear();
+    _fn_ret = ret;
 
     const def &self_def = _cx.defs.get(fn);
     if (_cx.defs.get(self_def.parent).kind == def_kind::impl_) {
@@ -163,6 +165,12 @@ private:
         return;
       }
       if (value == node_id::none) {
+        // Bare `return;` is success for `!void`.
+        if (!is_error(ret) && _cx.types.is_error_union(ret)) {
+          const type_id elem = _cx.types.info(ret).elem;
+          if (elem == type_id::void_)
+            return;
+        }
         error(_tree.main_token(stmt), "function must return a value");
         return;
       }
@@ -170,6 +178,15 @@ private:
         if (!is_error(ret) && !_cx.types.is_optional(ret))
           error(_tree.main_token(stmt), "cannot return none from " +
                                              _cx.type_name(ret) + " function");
+        return;
+      }
+      if (_tree.tag(value) == node_tag::error_value) {
+        if (!check_error_value(value))
+          return;
+        if (!is_error(ret) && !_cx.types.is_error_union(ret))
+          error(_tree.main_token(stmt),
+                "cannot return an error from " + _cx.type_name(ret) +
+                    " function");
         return;
       }
       const type_id got = infer(value);
@@ -195,6 +212,25 @@ private:
       const auto init = _tree.rhs(stmt);
       if (init == node_id::none) {
         error(name_tok, "local is missing an initializer");
+        return;
+      }
+      if (_tree.tag(init) == node_tag::error_value) {
+        if (!check_error_value(init))
+          return;
+        if (type_node == node_id::none) {
+          error(name_tok,
+                "cannot infer the type of an error; annotate the binding");
+          return;
+        }
+        const type_id declared_err = resolve_body_type(type_node);
+        if (is_error(declared_err))
+          return;
+        if (!_cx.types.is_error_union(declared_err)) {
+          error(name_tok, "cannot initialize " +
+                              _cx.type_name(declared_err) + " with an error");
+          return;
+        }
+        _locals.back()[name] = declared_err;
         return;
       }
       if (_tree.tag(init) == node_tag::none_literal) {
@@ -244,6 +280,16 @@ private:
           }
           return;
         }
+        if (_tree.tag(value) == node_tag::error_value) {
+          if (!check_error_value(value))
+            return;
+          if (!is_error(want) && !_cx.types.is_error_union(want)) {
+            error(_tree.main_token(stmt),
+                  "cannot assign an error to field of type " +
+                      _cx.type_name(want));
+          }
+          return;
+        }
         const type_id got = infer(value);
         if (!assignable(got, want)) {
           error(_tree.main_token(stmt),
@@ -264,7 +310,16 @@ private:
       if (_tree.tag(value) == node_tag::none_literal) {
         if (!is_error(*slot) && !_cx.types.is_optional(*slot)) {
           error(_tree.main_token(stmt), "cannot assign none to " +
-                                             _cx.type_name(*slot));
+                                            _cx.type_name(*slot));
+        }
+        return;
+      }
+      if (_tree.tag(value) == node_tag::error_value) {
+        if (!check_error_value(value))
+          return;
+        if (!is_error(*slot) && !_cx.types.is_error_union(*slot)) {
+          error(_tree.main_token(stmt), "cannot assign an error to " +
+                                            _cx.type_name(*slot));
         }
         return;
       }
@@ -348,6 +403,10 @@ private:
     case node_tag::continue_stmt:
       if (_loop_depth == 0)
         error(_tree.main_token(stmt), "break or continue outside of a loop");
+      return;
+    case node_tag::defer_stmt:
+    case node_tag::errdefer_stmt:
+      (void)infer(_tree.lhs(stmt));
       return;
     case node_tag::block:
       check_block(stmt, ret);
@@ -474,9 +533,12 @@ private:
       }
       return _cx.types.optional_of(inner);
     }
-    case node_tag::type_error_union:
-      error(_tree.main_token(n), "error unions are not supported yet");
-      return type_id::error;
+    case node_tag::type_error_union: {
+      const type_id inner = resolve_body_type(layout::inner_type(_tree, n));
+      if (is_error(inner))
+        return type_id::error;
+      return _cx.types.error_union_of(inner);
+    }
     case node_tag::type_array:
       error(_tree.main_token(n), "array types are not supported yet");
       return type_id::error;
@@ -484,6 +546,16 @@ private:
       error(_tree.main_token(n), "expected a type");
       return type_id::error;
     }
+  }
+
+  bool check_error_value(node_id n) {
+    const token_id tok = _tree.main_token(n);
+    const name_id name = intern_token(tok);
+    const auto found = _scope.lookup(name);
+    if (found && _cx.defs.get(*found).kind == def_kind::error_name)
+      return true;
+    error(tok, "unknown error '" + std::string(_text(tok)) + "'");
+    return false;
   }
 
   const def *lookup_field(type_id struct_type, token_id field_tok) {
@@ -589,6 +661,37 @@ private:
     case node_tag::none_literal:
       error(_tree.main_token(n), "cannot infer the type of 'none' here");
       return type_id::error;
+    case node_tag::error_value:
+      error(_tree.main_token(n), "error values need an error-union context");
+      return type_id::error;
+    case node_tag::try_expr: {
+      const node_id operand = _tree.lhs(n);
+      if (_tree.tag(operand) == node_tag::error_value) {
+        if (!check_error_value(operand))
+          return type_id::error;
+        if (!is_error(_fn_ret) && !_cx.types.is_error_union(_fn_ret)) {
+          error(_tree.main_token(n),
+                "cannot propagate an error from a non-error-union function");
+          return type_id::error;
+        }
+        if (is_error(_fn_ret))
+          return type_id::error;
+        return _cx.types.info(_fn_ret).elem;
+      }
+      const type_id inner = infer(operand);
+      if (is_error(inner))
+        return type_id::error;
+      if (!_cx.types.is_error_union(inner)) {
+        error(_tree.main_token(n), "try needs an error union");
+        return type_id::error;
+      }
+      if (!is_error(_fn_ret) && !_cx.types.is_error_union(_fn_ret)) {
+        error(_tree.main_token(n),
+              "cannot propagate an error from a non-error-union function");
+        return type_id::error;
+      }
+      return _cx.types.info(inner).elem;
+    }
     case node_tag::coalesce: {
       const type_id lhs = infer(_tree.lhs(n));
       const type_id rhs = infer(_tree.rhs(n));
@@ -732,6 +835,17 @@ private:
         ++i;
         continue;
       }
+      if (_tree.tag(a) == node_tag::error_value) {
+        if (!check_error_value(a)) {
+          ++i;
+          continue;
+        }
+        if (!is_error(expected[i + 1]) &&
+            !_cx.types.is_error_union(expected[i + 1]))
+          error(_tree.main_token(a), "an error is not a valid argument");
+        ++i;
+        continue;
+      }
       const type_id got = infer(a);
       if (!assignable(got, expected[i + 1])) {
         error(_tree.main_token(a), "argument type mismatch in method call");
@@ -795,6 +909,19 @@ private:
                            _cx.type_name(want));
         continue;
       }
+      if (_tree.tag(_tree.lhs(init)) == node_tag::error_value) {
+        if (!check_error_value(_tree.lhs(init))) {
+          note_use(ftok, "field " + std::string(_text(ftok)) + ": " +
+                             _cx.type_name(want));
+          continue;
+        }
+        if (!is_error(want) && !_cx.types.is_error_union(want))
+          error(ftok, "cannot initialize field '" + std::string(_text(ftok)) +
+                          "' with an error");
+        note_use(ftok, "field " + std::string(_text(ftok)) + ": " +
+                           _cx.type_name(want));
+        continue;
+      }
       const type_id got = infer(_tree.lhs(init));
       if (!assignable(got, want)) {
         error(ftok, "cannot initialize field '" + std::string(_text(ftok)) +
@@ -851,6 +978,16 @@ private:
       if (_tree.tag(a) == node_tag::none_literal) {
         if (!is_error(expected[i]) && !_cx.types.is_optional(expected[i]))
           error(_tree.main_token(a), "none is not a valid argument");
+        ++i;
+        continue;
+      }
+      if (_tree.tag(a) == node_tag::error_value) {
+        if (!check_error_value(a)) {
+          ++i;
+          continue;
+        }
+        if (!is_error(expected[i]) && !_cx.types.is_error_union(expected[i]))
+          error(_tree.main_token(a), "an error is not a valid argument");
         ++i;
         continue;
       }
