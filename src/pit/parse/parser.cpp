@@ -142,6 +142,8 @@ void parser::fail(std::string message) const {
 // --- entry point ------------------------------------------------------------
 
 parse_result parser::parse() {
+  saw_public_block_ = false;
+  saw_private_block_ = false;
   try {
     while (!at_end()) {
       const auto node = parse_top_level();
@@ -162,6 +164,14 @@ ast::node_id parser::parse_top_level() {
   if ((check(token_type::kw_public) || check(token_type::kw_private)) &&
       peek_type(1) == token_type::left_brace) {
     const bool is_public = check(token_type::kw_public);
+    if (is_public && saw_public_block_)
+      fail("multiple 'public' scopes in one file (only one allowed)");
+    if (!is_public && saw_private_block_)
+      fail("multiple 'private' scopes in one file (only one allowed)");
+    if (is_public)
+      saw_public_block_ = true;
+    else
+      saw_private_block_ = true;
     advance();
     advance(); // '{'
     while (!check(token_type::right_brace) && !at_end()) {

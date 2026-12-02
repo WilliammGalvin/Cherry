@@ -45,6 +45,11 @@ private:
 
   std::vector<ast::node_id> scratch_;
 
+  // File-scope visibility blocks. Each file gets at most one `public {}`
+  // and one `private {}`; duplicates are a parse error.
+  bool saw_public_block_{false};
+  bool saw_private_block_{false};
+
   // --- token access -------------------------------------------------------
   const common::lexing::token &peek(std::uint32_t ahead = 0) const noexcept;
   token_type peek_type(std::uint32_t ahead = 0) const noexcept;

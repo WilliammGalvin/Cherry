@@ -556,6 +556,17 @@ int test_cast_and_ptr_expr() {
   if (priv.has_value())
     CHERRY_CHECK(has_tag(priv, pit::ast::node_tag::fn_decl));
 
+  // Each file gets at most one public {} and one private {} scope.
+  auto two_pub = parse_text(
+      "public { fn f(): void {} } public { fn g(): void {} }", held, info);
+  CHERRY_CHECK(!two_pub.has_value());
+  auto two_priv = parse_text(
+      "private { fn f(): void {} } private { fn g(): void {} }", held, info);
+  CHERRY_CHECK(!two_priv.has_value());
+  auto one_each = parse_text(
+      "public { fn f(): void {} } private { fn g(): void {} }", held, info);
+  CHERRY_CHECK(one_each.has_value());
+
   // New-style `name: Type` parameters alongside legacy `Type name`.
   auto np = parse_text("fn f(a: i32, b: T): void { }", held, info);
   CHERRY_CHECK(np.has_value());
