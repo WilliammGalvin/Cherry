@@ -1,0 +1,55 @@
+@import collections.vector.{ vector };
+@import text.string.{ string, string_view };
+@import io.file.{ file };
+@import core.slice.{ slice };
+
+extern fn puts(*u8 s): i32;
+
+fn demo(): !void {
+  let v: vector<u8> = vector<u8>.new();
+  errdefer v.free();
+  try v.push(65);
+  try v.push(66);
+  if (v.size() != 2) {
+    return error.invalid_arg;
+  }
+  let a: u8 = v.get(0) ?? 0;
+  if (a != 65) {
+    return error.invalid_arg;
+  }
+
+  let s: string = string.new();
+  errdefer s.free();
+  try s.push(a);
+  try s.append("BC");
+  if (s.size() != 3) {
+    return error.invalid_arg;
+  }
+
+  let f: file = try file.create("/tmp/cherry_std_demo.txt");
+  try f.write_all(s.as_view());
+  f.close();
+
+  let g: file = try file.open_read("/tmp/cherry_std_demo.txt");
+  let n: usize = try g.read(slice<u8>{ data: v.data, length: 2 });
+  g.close();
+  if (n != 2) {
+    return error.invalid_arg;
+  }
+  if (*(v.data + 0) != 65) {
+    return error.invalid_arg;
+  }
+  if (*(v.data + 1) != 66) {
+    return error.invalid_arg;
+  }
+
+  v.free();
+  s.free();
+  return;
+}
+
+fn main(): i32 {
+  let r: !void = demo();
+  puts("std demo done");
+  return 42;
+}

@@ -524,12 +524,23 @@ int test_cast_and_ptr_expr() {
   // `*p as T` parses the dereference first, then the cast.
   auto cast = parse_text("fn f(): i32 { return *p as i32; }", held, info);
   CHERRY_CHECK(cast.has_value());
+  if (cast.has_value())
+    CHERRY_CHECK(has_tag(cast, pit::ast::node_tag::cast));
 
   // Static calls: plain and generic bases.
   auto stat = parse_text("fn f(): void { C.new(1); }", held, info);
   CHERRY_CHECK(stat.has_value());
+  if (stat.has_value())
+    CHERRY_CHECK(has_tag(stat, pit::ast::node_tag::call));
   auto gstat = parse_text("fn f(): void { V<i32>.new(); }", held, info);
   CHERRY_CHECK(gstat.has_value());
+
+  // Generic calls with explicit type arguments.
+  auto gcall =
+      parse_text("fn f(): void { g<u8>(1, 2); }", held, info);
+  CHERRY_CHECK(gcall.has_value());
+  if (gcall.has_value())
+    CHERRY_CHECK(has_tag(gcall, pit::ast::node_tag::generic_call));
 
   // New-style `name: Type` parameters alongside legacy `Type name`.
   auto np = parse_text("fn f(a: i32, b: T): void { }", held, info);

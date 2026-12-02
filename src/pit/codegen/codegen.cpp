@@ -285,6 +285,11 @@ private:
   std::unordered_map<std::string, method_entry> _methods;
   std::unordered_map<std::string, std::int64_t> _const_ints;
   std::unordered_map<std::string, llvm::GlobalVariable *> _globals;
+  struct global_type_info {
+    std::uint32_t unit{0};
+    node_id type_node{node_id::none};
+  };
+  std::unordered_map<std::string, global_type_info> _global_types;
   struct type_alias_entry {
     std::uint32_t unit{0};
     node_id node{node_id::none};
@@ -485,6 +490,8 @@ private:
       return false;
     }
     _globals[name] = global;
+    if (_cur.tree->lhs(root) != node_id::none)
+      _global_types[name] = global_type_info{_err_unit, _cur.tree->lhs(root)};
     return true;
   }
 
@@ -2162,8 +2169,20 @@ private:
     if (tag == node_tag::identifier) {
       const std::string name(spelling_of(n));
       const scope_entry *slot = lookup(name);
-      if (slot == nullptr)
-        return nullptr;
+      if (slot == nullptr) {
+        // Globals (e.g. `saved_argv: u8**`): lower the stored type node.
+        const auto git = _global_types.find(name);
+        if (git == _global_types.end())
+          return nullptr;
+        if (git->second.type_node == node_id::none)
+          return nullptr;
+        unit_guard guard(*this, git->second.unit);
+        if (_cur.tree->tag(git->second.type_node) != node_tag::type_pointer)
+          return nullptr;
+        std::string error;
+        return lower_type_node(_cur.tree->lhs(git->second.type_node),
+                               _env_names, _env_types, error);
+      }
       if (_cur.tree->tag(slot->type_node) != node_tag::type_pointer)
         return nullptr;
       std::string error;
@@ -2353,7 +2372,13 @@ private:
         }
       }
       address base;
-      if (!emit_address(_cur.tree->lhs(n), builder, error, base))
+      node_id base_node = _cur.tree->lhs(n);
+      // `(*p).v` ≡ `p.v` for `p: *S` (auto-deref handles it). Unwrap an
+      // explicit deref so we use the tested identifier path instead of the
+      // deref-address path.
+      if (_cur.tree->tag(base_node) == node_tag::deref)
+        base_node = _cur.tree->lhs(base_node);
+      if (!emit_address(base_node, builder, error, base))
         return false;
       auto *struct_type = base.as_struct;
       if (struct_type == nullptr) {
@@ -2762,6 +2787,15 @@ private:
       if (r.ec != std::errc{} || r.ptr != begin + word.size()) {
         error = "invalid integer literal";
         return nullptr;
+      }
+      // Large literals (e.g. 9223372036854775807 for i64max) don't fit in
+      // i32; emit i64 so `as usize`/`as u64` preserves the value instead of
+      // truncating to 32 bits. Sema still types all int literals as i32;
+      // narrowing conversions truncate (documented 1.0 behavior).
+      if (v < INT32_MIN || v > INT32_MAX) {
+        return llvm::ConstantInt::get(
+            llvm::Type::getInt64Ty(_ctx),
+            static_cast<std::uint64_t>(v), /*isSigned=*/true);
       }
       return llvm::ConstantInt::get(
           llvm::Type::getInt32Ty(_ctx),
@@ -3558,16 +3592,6 @@ private:
                                  std::string &error) {
     _err_node = n;
     const auto callee_node = _cur.tree->lhs(n);
-    std::string name;
-    if (_cur.tree->tag(callee_node) == node_tag::field_access) {
-      name = std::string(spelling(_cur.tree->main_token(callee_node)));
-    } else {
-      name = std::string(spelling_of(callee_node));
-    }
-    if (name.empty()) {
-      error = "generic call is missing a function name";
-      return nullptr;
-    }
     const auto extra = _cur.tree->extra<ast::generic_call_extra>(
         _cur.tree->rhs_extra(n));
     std::vector<llvm::Type *> type_args;
@@ -3577,6 +3601,187 @@ private:
       if (ty == nullptr)
         return nullptr;
       type_args.push_back(ty);
+    }
+
+    // Generic method call (`recv.method<T>(...)`) when the base is a known
+    // value/struct/type; otherwise (`mod.f<T>(...)`) it's a free function.
+    if (_cur.tree->tag(callee_node) == node_tag::field_access) {
+      const node_id base_node = _cur.tree->lhs(callee_node);
+      bool base_is_module = false;
+      if (_cur.tree->tag(base_node) == node_tag::identifier) {
+        const std::string base_name(
+            spelling(_cur.tree->main_token(base_node)));
+        if (lookup(base_name) == nullptr &&
+            _structs.find(base_name) == _structs.end() &&
+            _functions.find(base_name) == _functions.end() &&
+            _globals.find(base_name) == _globals.end() &&
+            _const_ints.find(base_name) == _const_ints.end() &&
+            _generic_fns.find(base_name) == _generic_fns.end())
+          base_is_module = true;
+      }
+      if (!base_is_module) {
+        const std::string method(
+            spelling(_cur.tree->main_token(callee_node)));
+        // Materialize receiver (supports rvalues like `make().m<T>()`).
+        address receiver;
+        std::string rerr;
+        llvm::Value *rv = nullptr;
+        if (!emit_address(base_node, builder, rerr, receiver)) {
+          rv = emit_value(base_node, builder, error);
+          if (rv == nullptr)
+            return nullptr;
+          llvm::Type *rt = rv->getType();
+          llvm::AllocaInst *tmp =
+              builder.CreateAlloca(rt, nullptr, "recv.tmp");
+          builder.CreateStore(rv, tmp);
+          receiver = address{
+              tmp, rt,
+              llvm::dyn_cast<llvm::StructType>(rt)};
+          (void)rerr;
+        }
+        auto *struct_type =
+            llvm::dyn_cast<llvm::StructType>(receiver.pointee);
+        if (struct_type == nullptr) {
+          error = "cannot call method on non-struct value";
+          return nullptr;
+        }
+        // Find the struct's source name via layout.
+        std::string struct_name;
+        {
+          const auto lit = _struct_layouts.find(struct_type);
+          if (lit != _struct_layouts.end() &&
+              lit->second.entry.unit < _units.size()) {
+            unit_guard guard(*this, lit->second.entry.unit);
+            struct_name =
+                std::string(spelling_of(lit->second.entry.decl));
+          }
+        }
+        if (struct_name.empty()) {
+          // Fall back to LLVM name (`pit.<name>` or `pit.<name><...>`).
+          std::string full = struct_type->getName().str();
+          const std::string prefix = "pit.";
+          if (full.rfind(prefix, 0) == 0)
+            full = full.substr(prefix.size());
+          const auto lt = full.find('<');
+          struct_name = lt == std::string::npos ? full : full.substr(0, lt);
+        }
+        const auto impls = _impls.find(struct_name);
+        if (impls == _impls.end()) {
+          error = "unknown method '" + method + "' for struct '" +
+                  struct_name + "'";
+          return nullptr;
+        }
+        for (const impl_entry &impl : impls->second) {
+          if (!impl.generic_names.empty())
+            continue; // 1.0: generic impl + generic method unsupported.
+          unit_guard guard(*this, impl.unit);
+          const ast::tree *tree = _cur.tree;
+          const auto iextra =
+              tree->extra<ast::impl_extra>(tree->lhs_extra(impl.decl));
+          node_id mdecl = node_id::none;
+          for (node_id m : tree->range<node_id>(iextra.methods)) {
+            if (tree->tag(m) == node_tag::fn_decl &&
+                spelling(tree->main_token(m)) == method) {
+              mdecl = m;
+              break;
+            }
+          }
+          if (mdecl == node_id::none)
+            continue;
+          const auto fe = tree->extra<ast::fn_extra>(tree->lhs_extra(mdecl));
+          std::vector<std::string> mgnames;
+          for (node_id g : tree->range<node_id>(fe.generic_params))
+            mgnames.push_back(std::string(spelling_of(g)));
+          if (mgnames.size() != type_args.size())
+            continue;
+          // Lower signature with method generics bound.
+          std::vector<llvm::Type *> param_tys;
+          llvm::Type *ret_ty = nullptr;
+          {
+            unit_guard guard2(*this, impl.unit);
+            for (node_id pm : tree->range<node_id>(fe.params)) {
+              llvm::Type *pt = lower_type_node(tree->lhs(pm), mgnames,
+                                               type_args, error);
+              if (pt == nullptr || pt->isVoidTy()) {
+                error += " in generic method '" + method + "'";
+                return nullptr;
+              }
+              param_tys.push_back(pt);
+            }
+            if (fe.return_type == node_id::none) {
+              ret_ty = llvm::Type::getVoidTy(_ctx);
+            } else {
+              ret_ty = lower_type_node(fe.return_type, mgnames, type_args,
+                                       error);
+              if (ret_ty == nullptr) {
+                error += " in generic method '" + method + "'";
+                return nullptr;
+              }
+            }
+          }
+          std::string mangled = struct_name + "." + method;
+          for (auto *ta : type_args) {
+            mangled += "$";
+            mangled += type_label(ta);
+          }
+          const auto hit = _generic_instances.find(mangled);
+          llvm::Function *fn = nullptr;
+          if (hit != _generic_instances.end()) {
+            fn = hit->second;
+          } else {
+            llvm::FunctionType *fn_ty = llvm::FunctionType::get(
+                ret_ty, param_tys, /*isVarArg=*/false);
+            fn = llvm::Function::Create(fn_ty,
+                                        llvm::Function::ExternalLinkage,
+                                        mangled, _mod);
+            _generic_instances[mangled] = fn;
+            _generic_queue.push_back(generic_job{fn, impl.unit, mdecl,
+                                                 mgnames, type_args});
+          }
+          // Emit call with receiver + args.
+          const auto arg_ids =
+              _cur.tree->range<node_id>(extra.args);
+          std::vector<node_id> arg_nodes;
+          for (node_id a : arg_ids)
+            arg_nodes.push_back(a);
+          if (arg_nodes.size() + 1 != fn->arg_size()) {
+            error = "wrong number of arguments in call to '" + method + "'";
+            return nullptr;
+          }
+          std::vector<llvm::Value *> call_args;
+          llvm::Type *first_ty =
+              fn->getFunctionType()->getParamType(0);
+          if (first_ty->isPointerTy()) {
+            call_args.push_back(receiver.ptr);
+          } else {
+            call_args.push_back(
+                builder.CreateLoad(receiver.pointee, receiver.ptr));
+          }
+          for (std::size_t i = 0; i < arg_nodes.size(); ++i) {
+            llvm::Value *v = emit_arg_value(arg_nodes[i], fn,
+                                            static_cast<std::uint32_t>(i + 1),
+                                            method, builder, error);
+            if (v == nullptr)
+              return nullptr;
+            call_args.push_back(v);
+          }
+          return builder.CreateCall(fn, call_args);
+        }
+        error = "unknown generic method '" + method + "' for struct '" +
+                struct_name + "'";
+        return nullptr;
+      }
+    }
+
+    std::string name;
+    if (_cur.tree->tag(callee_node) == node_tag::field_access) {
+      name = std::string(spelling(_cur.tree->main_token(callee_node)));
+    } else {
+      name = std::string(spelling_of(callee_node));
+    }
+    if (name.empty()) {
+      error = "generic call is missing a function name";
+      return nullptr;
     }
     llvm::Function *callee =
         get_or_instantiate_generic(name, type_args, error);

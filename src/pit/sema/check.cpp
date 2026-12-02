@@ -1016,7 +1016,8 @@ private:
         return type_id::error;
       }
       const type_id elem = _cx.types.info(lhs).elem;
-      if (!assignable(rhs, elem)) {
+      if (!assignable(rhs, elem) &&
+          !literal_compatible(_tree.rhs(n), elem)) {
         error(_tree.main_token(n), "incompatible fallback for ??");
         return type_id::error;
       }
@@ -1477,6 +1478,106 @@ private:
       if (is_error(t))
         return type_id::error;
       type_args.push_back(t);
+    }
+
+    // Method generic call (`recv.method<T>(...)`) vs free function
+    // (`f<T>(...)` / `mod.f<T>(...)`). If the base is a known value,
+    // struct, or type, it's a method; otherwise (unknown module prefix)
+    // fall back to a global function.
+    if (_tree.tag(callee_node) == node_tag::field_access) {
+      const node_id base_node = _tree.lhs(callee_node);
+      bool base_is_module = false;
+      if (_tree.tag(base_node) == node_tag::identifier) {
+        const name_id base_name = intern_token(_tree.main_token(base_node));
+        if (lookup_local(base_name) == nullptr) {
+          const auto bfound = _scope.lookup(base_name);
+          if (!bfound)
+            base_is_module = true;
+          else {
+            const def_kind bk = _cx.defs.get(*bfound).kind;
+            if (bk != def_kind::struct_ && bk != def_kind::fn &&
+                bk != def_kind::extern_fn)
+              base_is_module = true;
+          }
+        }
+      }
+      if (!base_is_module) {
+        // Receiver method with explicit type args. Only non-generic impls
+        // with generic methods are supported for 1.0 (arena.alloc<T>);
+        // generic-impl + generic-method combinations are rejected.
+        const token_id method_tok = _tree.main_token(callee_node);
+        const name_id method_name = intern_token(method_tok);
+        // Static `Type.method<T>()` is not supported yet.
+        if (_tree.tag(base_node) == node_tag::type_generic ||
+            (_tree.tag(base_node) == node_tag::identifier &&
+             [&] {
+               const auto bf = _scope.lookup(
+                   intern_token(_tree.main_token(base_node)));
+               return bf &&
+                      _cx.defs.get(*bf).kind == def_kind::struct_;
+             }())) {
+          error(_tree.main_token(n),
+                "generic static calls are not supported yet");
+          return type_id::error;
+        }
+        const type_id base_ty = infer(base_node);
+        if (is_error(base_ty))
+          return type_id::error;
+        type_id navigable = base_ty;
+        while (_cx.types.is_pointer(navigable))
+          navigable = _cx.types.elem_of(navigable);
+        if (!_cx.types.is_struct(navigable)) {
+          error(method_tok, "cannot call method on non-struct value");
+          return type_id::error;
+        }
+        const type_info &bti = _cx.types.info(navigable);
+        if (bti.args_count != 0) {
+          error(_tree.main_token(n),
+                "generic methods on generic structs are not supported yet");
+          return type_id::error;
+        }
+        const def *method = lookup_method(bti.def, method_name);
+        if (method == nullptr) {
+          error(method_tok, "unknown method");
+          return type_id::error;
+        }
+        if (method->generic_count != type_args.size()) {
+          error(_tree.main_token(n),
+                "wrong number of generic arguments in call");
+          return type_id::error;
+        }
+        if (!method_takes_receiver(method)) {
+          error(_tree.main_token(n), "method needs a receiver value");
+          return type_id::error;
+        }
+        note_use(method_tok, "method");
+        // Substitute method type args (impl has none, so direct).
+        std::vector<type_id> expected;
+        for (const def &pm :
+             _cx.defs.slice(method->first_child, method->child_count)) {
+          if (pm.kind != def_kind::param)
+            continue;
+          expected.push_back(subst_type(pm.type, type_args));
+        }
+        type_id ret = subst_type(_cx.types.info(method->type).elem, type_args);
+        const auto args = _tree.range<node_id>(extra.args);
+        if (expected.empty() || args.size() + 1 != expected.size()) {
+          error(_tree.main_token(n), "wrong number of arguments in call");
+          return ret;
+        }
+        // Skip receiver (first param), check the rest.
+        std::vector<node_id> arg_vec;
+        for (node_id av : args)
+          arg_vec.push_back(av);
+        for (std::size_t i = 0; i < arg_vec.size(); ++i) {
+          const type_id want = expected[i + 1];
+          node_id a = arg_vec[i];
+          const type_id got = infer(a);
+          if (!assignable(got, want) && !literal_compatible(a, want))
+            error(_tree.main_token(a), "argument type mismatch in call");
+        }
+        return ret;
+      }
     }
 
     // Callee may be `f` or `mod.f` (module prefix stripped to global `f`).

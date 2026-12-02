@@ -24,8 +24,7 @@ public {
     if (i >= saved_argc)
       return none;
 
-    let argv: u8** = saved_argv;
-    let p: u8* = *(argv + i);
+    let p: u8* = *(saved_argv + i);
     return slice<u8>{ data: p, length: libc.strlen(p) };
   }
 
