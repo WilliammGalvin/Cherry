@@ -308,6 +308,9 @@ lexer::lex_result lexer::_lex_symbol() {
   case ']':
     single(token_type::right_bracket);
     return {};
+  case '?':
+    single(token_type::question);
+    return {};
 
   default:
     return std::unexpected{_error_here(lex_error_kind::unexpected_character)};

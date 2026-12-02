@@ -156,6 +156,8 @@ ast::node_id parser::parse_decl() {
     return parse_fn_decl();
   if (check(token_type::kw_extern))
     return parse_extern_decl();
+  if (check(token_type::kw_struct))
+    return parse_struct_decl();
 
   fail("expected a top-level declaration");
 }
@@ -181,6 +183,7 @@ ast::sub_range parser::parse_param_list() {
 ast::node_id parser::parse_fn_decl() {
   expect(token_type::kw_func, "'fn'");
   const auto name = expect(token_type::identifier, "function name");
+  const auto generics = parse_generic_params();
   const auto params = parse_param_list();
 
   expect(token_type::colon, "':' before return type");
@@ -188,8 +191,7 @@ ast::node_id parser::parse_fn_decl() {
   const auto body = parse_block();
 
   const auto extra = tree_.add_extra(ast::fn_extra{
-      {params.start, params.start}, params, return_type,
-      {params.end, params.end}});
+      generics, params, return_type, {params.end, params.end}});
   return tree_.add(ast::node_tag::fn_decl, name,
                    static_cast<ast::node_id>(extra), body);
 }
@@ -211,6 +213,55 @@ ast::node_id parser::parse_extern_decl() {
                    static_cast<ast::node_id>(extra), ast::node_id::none);
 }
 
+ast::node_id parser::parse_struct_decl() {
+  expect(token_type::kw_struct, "'struct'");
+  const auto name = expect(token_type::identifier, "struct name");
+  const auto generics = parse_generic_params();
+  expect(token_type::left_brace, "'{' after struct name");
+
+  const auto mark = scratch_.size();
+  while (!check(token_type::right_brace) && !at_end())
+    scratch_.push_back(parse_field());
+  expect(token_type::right_brace, "'}' to close struct");
+
+  const auto fields = tree_.add_range(std::span{scratch_}.subspan(mark));
+  scratch_.resize(mark);
+
+  const auto empty =
+      tree_.add_range(std::span{scratch_}.subspan(scratch_.size()));
+  const auto extra = tree_.add_extra(ast::struct_extra{generics, fields, empty});
+  return tree_.add(ast::node_tag::struct_decl, name,
+                   static_cast<ast::node_id>(extra));
+}
+
+ast::sub_range parser::parse_generic_params() {
+  const auto mark = scratch_.size();
+  if (!check(token_type::less))
+    return tree_.add_range(std::span{scratch_}.subspan(mark));
+
+  advance(); // '<'
+  while (true) {
+    const auto name = expect(token_type::identifier, "generic parameter name");
+    scratch_.push_back(tree_.add(ast::node_tag::generic_param, name));
+    if (match(token_type::comma))
+      continue;
+    break;
+  }
+  expect(token_type::greater, "'>' after generic parameters");
+
+  const auto range = tree_.add_range(std::span{scratch_}.subspan(mark));
+  scratch_.resize(mark);
+  return range;
+}
+
+ast::node_id parser::parse_field() {
+  const auto name = expect(token_type::identifier, "field name");
+  expect(token_type::colon, "':' after field name");
+  const auto type = parse_type();
+  expect(token_type::semi_colon, "';' after field");
+  return tree_.add(ast::node_tag::field_decl, name, type);
+}
+
 ast::node_id parser::parse_param() {
   const auto type = parse_type();
   const auto name = expect(token_type::identifier, "parameter name");
@@ -218,6 +269,18 @@ ast::node_id parser::parse_param() {
 }
 
 ast::node_id parser::parse_type() {
+  if (check(token_type::question)) {
+    const auto tok = advance();
+    const auto inner = parse_type();
+    return tree_.add(ast::node_tag::type_optional, tok, inner);
+  }
+
+  if (check(token_type::bang)) {
+    const auto tok = advance();
+    const auto inner = parse_type();
+    return tree_.add(ast::node_tag::type_error_union, tok, inner);
+  }
+
   if (check(token_type::star)) {
     const auto star = advance();
     const auto inner = parse_type();
@@ -225,7 +288,44 @@ ast::node_id parser::parse_type() {
   }
 
   const auto name = expect(token_type::identifier, "a type name");
-  return tree_.add(ast::node_tag::type_name, name);
+  ast::node_id base = tree_.add(ast::node_tag::type_name, name);
+
+  if (check(token_type::less)) {
+    const auto angle = advance();
+    const auto mark = scratch_.size();
+    while (true) {
+      scratch_.push_back(parse_type());
+      if (match(token_type::comma))
+        continue;
+      break;
+    }
+    expect(token_type::greater, "'>' after generic arguments");
+
+    const auto args = tree_.add_range(std::span{scratch_}.subspan(mark));
+    scratch_.resize(mark);
+    const auto holder =
+        tree_.add(ast::node_tag::type_args, angle, args.start, args.end);
+    base = tree_.add(ast::node_tag::type_generic, angle, base, holder);
+  }
+
+  // Postfix declarators. `T*` is canonical (matches the std library);
+  // a prefix `*T` is also accepted for older code.
+  while (true) {
+    if (check(token_type::star)) {
+      const auto star = advance();
+      base = tree_.add(ast::node_tag::type_pointer, star, base);
+    } else if (check(token_type::left_bracket)) {
+      const auto bracket = advance();
+      const auto len = expect(token_type::integer_literal, "array length");
+      const auto len_node = tree_.add(ast::node_tag::int_literal, len);
+      expect(token_type::right_bracket, "']' after array length");
+      base = tree_.add(ast::node_tag::type_array, bracket, base, len_node);
+    } else {
+      break;
+    }
+  }
+
+  return base;
 }
 
 // --- statements -------------------------------------------------------------

@@ -52,6 +52,24 @@ int test_keywords_identifiers() {
     if (ext.size() == 3)
       CHERRY_CHECK(ext[0] == token_type::kw_extern);
   }
+  {
+    const auto kw =
+        lex_types("struct impl let static try errdefer defer error none ?");
+    CHERRY_CHECK(kw.size() == 11);
+    if (kw.size() == 11) {
+      CHERRY_CHECK(kw[0] == token_type::kw_struct);
+      CHERRY_CHECK(kw[1] == token_type::kw_impl);
+      CHERRY_CHECK(kw[2] == token_type::kw_let);
+      CHERRY_CHECK(kw[3] == token_type::kw_static);
+      CHERRY_CHECK(kw[4] == token_type::kw_try);
+      CHERRY_CHECK(kw[5] == token_type::kw_errdefer);
+      CHERRY_CHECK(kw[6] == token_type::kw_defer);
+      CHERRY_CHECK(kw[7] == token_type::kw_error);
+      CHERRY_CHECK(kw[8] == token_type::none_literal);
+      CHERRY_CHECK(kw[9] == token_type::question);
+      CHERRY_CHECK(kw[10] == token_type::eof);
+    }
+  }
   CHERRY_CHECK(pit::lex::keyword_from_text("fn").value_or(
                    token_type::identifier) == token_type::kw_func);
   CHERRY_CHECK(!pit::lex::keyword_from_text("nope").has_value());

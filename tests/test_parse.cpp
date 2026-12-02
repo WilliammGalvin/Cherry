@@ -2,6 +2,7 @@
 
 #include <common/io/source_manager.hpp>
 #include <common/lexing/token.hpp>
+#include <pit/ast/extra.hpp>
 #include <pit/ast/node_tag.hpp>
 #include <pit/lex/lexer.hpp>
 #include <pit/parse/parser.hpp>
@@ -153,6 +154,97 @@ int test_for_and_literals() {
   return cherry_test::report("parse-for");
 }
 
+int test_struct_decl() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::vector<common::lexing::token> held;
+  common::io::source_info info;
+
+  auto res = parse_text("struct Point { x: i32; y: i32; }", held, info);
+  CHERRY_CHECK(res.has_value());
+  if (res) {
+    CHERRY_CHECK(res->items().size() == 1);
+    const auto root = res->items()[0];
+    CHERRY_CHECK(res->tag(root) == pit::ast::node_tag::struct_decl);
+    const auto se =
+        res->extra<pit::ast::struct_extra>(res->lhs_extra(root));
+    CHERRY_CHECK(se.generic_params.start == se.generic_params.end);
+    const auto fields = res->range<pit::ast::node_id>(se.fields);
+    CHERRY_CHECK(fields.size() == 2);
+    for (const auto f : fields)
+      CHERRY_CHECK(res->tag(f) == pit::ast::node_tag::field_decl);
+  }
+
+  auto gen =
+      parse_text("struct vector<T> { data: T*; length: usize; }", held, info);
+  CHERRY_CHECK(gen.has_value());
+  if (gen) {
+    const auto root = gen->items()[0];
+    CHERRY_CHECK(gen->tag(root) == pit::ast::node_tag::struct_decl);
+    const auto se =
+        gen->extra<pit::ast::struct_extra>(gen->lhs_extra(root));
+    const auto params = gen->range<pit::ast::node_id>(se.generic_params);
+    CHERRY_CHECK(params.size() == 1);
+    if (params.size() == 1)
+      CHERRY_CHECK(gen->tag(params[0]) == pit::ast::node_tag::generic_param);
+    const auto fields = gen->range<pit::ast::node_id>(se.fields);
+    CHERRY_CHECK(fields.size() == 2);
+    if (fields.size() == 2) {
+      // `data: T*` is a pointer type; `length: usize` is a plain name.
+      CHERRY_CHECK(gen->tag(gen->lhs(fields[0])) ==
+                   pit::ast::node_tag::type_pointer);
+      CHERRY_CHECK(gen->tag(gen->lhs(fields[1])) ==
+                   pit::ast::node_tag::type_name);
+    }
+  }
+
+  // Empty structs are allowed.
+  CHERRY_CHECK(parse_text("struct Unit { }", held, info).has_value());
+
+  // Fields require ':' and a trailing ';'.
+  CHERRY_CHECK(!parse_text("struct S { x: i32 }", held, info).has_value());
+  CHERRY_CHECK(!parse_text("struct S { x i32; }", held, info).has_value());
+  CHERRY_CHECK(!parse_text("struct S { x: i32; ", held, info).has_value());
+
+  return cherry_test::report("parse-struct");
+}
+
+int test_extended_types() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::vector<common::lexing::token> held;
+  common::io::source_info info;
+
+  // Optional, error-union, array, and generic-applied types.
+  CHERRY_CHECK(
+      parse_text("extern fn f(?u8 x): !void;", held, info).has_value());
+  CHERRY_CHECK(
+      parse_text("extern fn g(u8[20] x): void;", held, info).has_value());
+  CHERRY_CHECK(parse_text(
+                   "struct V<T> { p: T*; } fn f(V<i32> v): void { }", held,
+                   info)
+                   .has_value());
+
+  // Generic functions parse (codegen still rejects them cleanly).
+  auto fn =
+      parse_text("fn min<T>(T a, T b): T { return a; }", held, info);
+  CHERRY_CHECK(fn.has_value());
+  if (fn) {
+    const auto root = fn->items()[0];
+    CHERRY_CHECK(fn->tag(root) == pit::ast::node_tag::fn_decl);
+    const auto fe = fn->extra<pit::ast::fn_extra>(fn->lhs_extra(root));
+    CHERRY_CHECK(fn->range<pit::ast::node_id>(fe.generic_params).size() == 1);
+  }
+
+  // Unterminated generics are errors.
+  CHERRY_CHECK(!parse_text("struct S<T { x: T; }", held, info).has_value());
+  CHERRY_CHECK(!parse_text("fn f(V<i32 v): void { }", held, info).has_value());
+
+  return cherry_test::report("parse-types");
+}
+
 } // namespace
 
 int main() {
@@ -162,5 +254,7 @@ int main() {
   failures += test_errors();
   failures += test_extern_decl();
   failures += test_for_and_literals();
+  failures += test_struct_decl();
+  failures += test_extended_types();
   return failures == 0 ? 0 : 1;
 }

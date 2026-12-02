@@ -314,6 +314,81 @@ int test_sema_failures() {
   return cherry_test::report("driver-sema");
 }
 
+int test_struct_sema() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto expect_sema_ok = [&](const char *name, std::string_view text) {
+    common::io::source_info info{std::string_view{}, text};
+    pit::lex::lexer lx(0, info);
+    if (!static_cast<bool>(lx.lex())) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    pit::parse::parser p(std::span<const common::lexing::token>(
+        lx.tokens().data(), lx.tokens().size()));
+    auto parsed = p.parse();
+    if (!parsed) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    auto res = pit::driver::analyze(
+        *parsed,
+        std::span<const common::lexing::token>(lx.tokens().data(),
+                                               lx.tokens().size()),
+        text, name);
+    CHERRY_CHECK_MSG(res.has_value(), name);
+  };
+
+  auto expect_sema_fail = [&](const char *name, std::string_view text,
+                              std::string_view needle) {
+    common::io::source_info info{std::string_view{}, text};
+    pit::lex::lexer lx(0, info);
+    if (!static_cast<bool>(lx.lex()))
+      return;
+    pit::parse::parser p(std::span<const common::lexing::token>(
+        lx.tokens().data(), lx.tokens().size()));
+    auto parsed = p.parse();
+    if (!parsed)
+      return;
+    auto res = pit::driver::analyze(
+        *parsed,
+        std::span<const common::lexing::token>(lx.tokens().data(),
+                                               lx.tokens().size()),
+        text, name);
+    if (res.has_value()) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    bool found = false;
+    for (const auto &msg : res.error()) {
+      if (msg.find(needle) != std::string::npos)
+        found = true;
+    }
+    CHERRY_CHECK_MSG(found, needle);
+  };
+
+  expect_sema_ok("s_ok.pit", "struct S { x: i32; }\nfn f(S s): void {\n}\n");
+  expect_sema_ok("s_ptr.pit", "struct N { next: N*; }\n");
+  expect_sema_ok("s_gen.pit",
+                 "struct V<T> { p: T*; n: usize; }\n"
+                 "fn f(V<i32> v): void {\n}\n");
+
+  expect_sema_fail("s_dup.pit", "struct S { x: i32;\nx: i32; }\n",
+                   "duplicate field");
+  expect_sema_fail("s_dupdef.pit", "struct S { x: i32; }\nstruct S { y: i32; }\n",
+                   "duplicate definition");
+  expect_sema_fail("s_badtype.pit", "struct S { x: nosuch; }\n",
+                   "unknown type");
+  expect_sema_fail("s_self.pit", "struct S { s: S; }\n",
+                   "contains itself by value");
+  expect_sema_fail("s_arity.pit",
+                   "struct V<T> { p: T*; }\nfn f(V v): void {\n}\n",
+                   "expects 1 generic argument");
+
+  return cherry_test::report("driver-struct-sema");
+}
+
 int test_stop_after_stages() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -400,6 +475,7 @@ int main() {
   failures += test_control_flow_runs();
   failures += test_for_float_char_runs();
   failures += test_sema_failures();
+  failures += test_struct_sema();
   failures += test_stop_after_stages();
   failures += test_extern_print_stdout();
   return failures == 0 ? 0 : 1;

@@ -61,6 +61,9 @@ private:
   ast::node_id parse_decl();
   ast::node_id parse_fn_decl();
   ast::node_id parse_extern_decl();
+  ast::node_id parse_struct_decl();
+  ast::sub_range parse_generic_params();
+  ast::node_id parse_field();
   ast::sub_range parse_param_list();
   ast::node_id parse_param();
   ast::node_id parse_type();

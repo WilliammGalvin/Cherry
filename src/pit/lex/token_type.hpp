@@ -19,6 +19,7 @@ enum class token_type : common::lexing::base_token_type {
   char_literal,
   boolean_literal_true,
   boolean_literal_false,
+  none_literal,
 
   // keywords
   kw_public,
@@ -33,6 +34,14 @@ enum class token_type : common::lexing::base_token_type {
   kw_return,
   kw_continue,
   kw_break,
+  kw_struct,
+  kw_impl,
+  kw_let,
+  kw_static,
+  kw_try,
+  kw_errdefer,
+  kw_defer,
+  kw_error,
 
   // punctuation
   semi_colon,
@@ -73,6 +82,7 @@ enum class token_type : common::lexing::base_token_type {
   logical_or,
   logical_and,
   bang,
+  question,
 
   // special
   invalid,
@@ -94,6 +104,15 @@ inline constexpr std::array keyword_table = {
     keyword_entry{"return", token_type::kw_return},
     keyword_entry{"continue", token_type::kw_continue},
     keyword_entry{"break", token_type::kw_break},
+    keyword_entry{"struct", token_type::kw_struct},
+    keyword_entry{"impl", token_type::kw_impl},
+    keyword_entry{"let", token_type::kw_let},
+    keyword_entry{"static", token_type::kw_static},
+    keyword_entry{"try", token_type::kw_try},
+    keyword_entry{"errdefer", token_type::kw_errdefer},
+    keyword_entry{"defer", token_type::kw_defer},
+    keyword_entry{"error", token_type::kw_error},
+    keyword_entry{"none", token_type::none_literal},
     keyword_entry{"true", token_type::boolean_literal_true},
     keyword_entry{"false", token_type::boolean_literal_false}};
 
@@ -124,6 +143,8 @@ constexpr std::string_view token_type_to_str(token_type type) noexcept {
     return "boolean_literal_true";
   case token_type::boolean_literal_false:
     return "boolean_literal_false";
+  case token_type::none_literal:
+    return "none_literal";
   case token_type::kw_public:
     return "kw_public";
   case token_type::kw_private:
@@ -148,6 +169,22 @@ constexpr std::string_view token_type_to_str(token_type type) noexcept {
     return "kw_continue";
   case token_type::kw_break:
     return "kw_break";
+  case token_type::kw_struct:
+    return "kw_struct";
+  case token_type::kw_impl:
+    return "kw_impl";
+  case token_type::kw_let:
+    return "kw_let";
+  case token_type::kw_static:
+    return "kw_static";
+  case token_type::kw_try:
+    return "kw_try";
+  case token_type::kw_errdefer:
+    return "kw_errdefer";
+  case token_type::kw_defer:
+    return "kw_defer";
+  case token_type::kw_error:
+    return "kw_error";
   case token_type::semi_colon:
     return "semi_colon";
   case token_type::colon:
@@ -208,6 +245,8 @@ constexpr std::string_view token_type_to_str(token_type type) noexcept {
     return "logical_and";
   case token_type::bang:
     return "bang";
+  case token_type::question:
+    return "question";
   case token_type::invalid:
     return "invalid";
   case token_type::eof:
