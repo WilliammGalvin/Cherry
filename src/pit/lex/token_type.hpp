@@ -83,6 +83,8 @@ enum class token_type : common::lexing::base_token_type {
   logical_and,
   bang,
   question,
+  question_question,
+  pipe,
 
   // special
   invalid,
@@ -247,6 +249,10 @@ constexpr std::string_view token_type_to_str(token_type type) noexcept {
     return "bang";
   case token_type::question:
     return "question";
+  case token_type::question_question:
+    return "question_question";
+  case token_type::pipe:
+    return "pipe";
   case token_type::invalid:
     return "invalid";
   case token_type::eof:

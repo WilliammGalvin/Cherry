@@ -53,6 +53,18 @@ int test_keywords_identifiers() {
       CHERRY_CHECK(ext[0] == token_type::kw_extern);
   }
   {
+    const auto qq = lex_types("a ?? b | c");
+    CHERRY_CHECK(qq.size() == 6);
+    if (qq.size() == 6) {
+      CHERRY_CHECK(qq[0] == token_type::identifier);
+      CHERRY_CHECK(qq[1] == token_type::question_question);
+      CHERRY_CHECK(qq[2] == token_type::identifier);
+      CHERRY_CHECK(qq[3] == token_type::pipe);
+      CHERRY_CHECK(qq[4] == token_type::identifier);
+      CHERRY_CHECK(qq[5] == token_type::eof);
+    }
+  }
+  {
     const auto kw =
         lex_types("struct impl let static try errdefer defer error none ?");
     CHERRY_CHECK(kw.size() == 11);

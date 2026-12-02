@@ -166,6 +166,12 @@ private:
         error(_tree.main_token(stmt), "function must return a value");
         return;
       }
+      if (_tree.tag(value) == node_tag::none_literal) {
+        if (!is_error(ret) && !_cx.types.is_optional(ret))
+          error(_tree.main_token(stmt), "cannot return none from " +
+                                             _cx.type_name(ret) + " function");
+        return;
+      }
       const type_id got = infer(value);
       if (!assignable(got, ret)) {
         error(_tree.main_token(stmt),
@@ -185,13 +191,38 @@ private:
         error(name_tok, "invalid or duplicate local");
         return;
       }
-      const type_id declared = resolve_body_type(_tree.lhs(stmt));
+      const auto type_node = _tree.lhs(stmt);
       const auto init = _tree.rhs(stmt);
       if (init == node_id::none) {
         error(name_tok, "local is missing an initializer");
         return;
       }
-      const type_id got = infer(init);
+      if (_tree.tag(init) == node_tag::none_literal) {
+        if (type_node == node_id::none) {
+          error(name_tok,
+                "cannot infer the type of 'none'; annotate the binding");
+          return;
+        }
+        const type_id declared_none = resolve_body_type(type_node);
+        if (is_error(declared_none))
+          return;
+        if (!_cx.types.is_optional(declared_none)) {
+          error(name_tok, "cannot initialize " +
+                              _cx.type_name(declared_none) + " with none");
+          return;
+        }
+        _locals.back()[name] = declared_none;
+        return;
+      }
+      type_id declared = type_id::error;
+      type_id got = type_id::error;
+      if (type_node == node_id::none) {
+        got = infer(init);
+        declared = got;
+      } else {
+        declared = resolve_body_type(type_node);
+        got = infer(init);
+      }
       if (!assignable(got, declared)) {
         error(name_tok, "cannot initialize " + _cx.type_name(declared) +
                             " with " + _cx.type_name(got));
@@ -205,6 +236,14 @@ private:
       const auto value = _tree.rhs(stmt);
       if (_tree.tag(target) == node_tag::field_access) {
         const type_id want = infer(target);
+        if (_tree.tag(value) == node_tag::none_literal) {
+          if (!is_error(want) && !_cx.types.is_optional(want)) {
+            error(_tree.main_token(stmt),
+                  "cannot assign none to field of type " +
+                      _cx.type_name(want));
+          }
+          return;
+        }
         const type_id got = infer(value);
         if (!assignable(got, want)) {
           error(_tree.main_token(stmt),
@@ -222,6 +261,13 @@ private:
         (void)infer(value);
         return;
       }
+      if (_tree.tag(value) == node_tag::none_literal) {
+        if (!is_error(*slot) && !_cx.types.is_optional(*slot)) {
+          error(_tree.main_token(stmt), "cannot assign none to " +
+                                             _cx.type_name(*slot));
+        }
+        return;
+      }
       const type_id got = infer(value);
       if (!assignable(got, *slot)) {
         error(_tree.main_token(stmt),
@@ -231,19 +277,52 @@ private:
       return;
     }
     case node_tag::if_simple: {
-      check_cond(_tree.lhs(stmt));
+      const type_id simple_cond = infer(_tree.lhs(stmt));
+      if (!is_error(simple_cond) && _cx.types.is_optional(simple_cond)) {
+        error(_tree.main_token(stmt), "if on optional needs a capture");
+      } else {
+        check_cond(_tree.lhs(stmt));
+      }
       check_block(_tree.rhs(stmt), ret);
       return;
     }
     case node_tag::if_full: {
       const auto extra =
           _tree.extra<ast::if_extra>(_tree.rhs_extra(stmt));
-      check_cond(_tree.lhs(stmt));
-      check_block(extra.then_block, ret);
-      if (_tree.tag(extra.else_block) == node_tag::block)
-        check_block(extra.else_block, ret);
-      else
-        check_stmt_chain(extra.else_block, ret);
+      const type_id cond = infer(_tree.lhs(stmt));
+      const bool bad = is_error(cond);
+      const bool is_opt = !bad && _cx.types.is_optional(cond);
+      if (extra.capture != ast::token_id::none && !is_opt && !bad) {
+        error(extra.capture, "capture on non-optional condition");
+      }
+      if (is_opt && extra.capture == ast::token_id::none) {
+        error(_tree.main_token(stmt), "if on optional needs a capture");
+      }
+      if (extra.else_block != node_id::none) {
+        if (_tree.tag(extra.else_block) == node_tag::block)
+          check_block(extra.else_block, ret);
+        else
+          check_stmt_chain(extra.else_block, ret);
+      }
+      if (is_opt) {
+        if (extra.capture == ast::token_id::none) {
+          check_block(extra.then_block, ret);
+        } else {
+          frame_guard captured(*this);
+          const type_id elem = _cx.types.info(cond).elem;
+          const name_id cname = intern_token(extra.capture);
+          _locals.back()[cname] = elem;
+          note_use(extra.capture,
+                   "capture " + std::string(_text(extra.capture)) + ": " +
+                       _cx.type_name(elem));
+          check_block(extra.then_block, ret);
+        }
+      } else {
+        if (!bad && cond != type_id::bool_) {
+          error(_tree.main_token(stmt), "condition must be a boolean");
+        }
+        check_block(extra.then_block, ret);
+      }
       return;
     }
     case node_tag::while_stmt: {
@@ -385,9 +464,16 @@ private:
     case node_tag::type_path:
       error(_tree.main_token(n), "qualified type paths are not supported yet");
       return type_id::error;
-    case node_tag::type_optional:
-      error(_tree.main_token(n), "optional types are not supported yet");
-      return type_id::error;
+    case node_tag::type_optional: {
+      const type_id inner = resolve_body_type(layout::inner_type(_tree, n));
+      if (is_error(inner))
+        return type_id::error;
+      if (inner == type_id::void_) {
+        error(_tree.main_token(n), "optional void is not a type");
+        return type_id::error;
+      }
+      return _cx.types.optional_of(inner);
+    }
     case node_tag::type_error_union:
       error(_tree.main_token(n), "error unions are not supported yet");
       return type_id::error;
@@ -500,6 +586,25 @@ private:
         error(_tree.main_token(n), "logical operators need booleans");
       return type_id::bool_;
     }
+    case node_tag::none_literal:
+      error(_tree.main_token(n), "cannot infer the type of 'none' here");
+      return type_id::error;
+    case node_tag::coalesce: {
+      const type_id lhs = infer(_tree.lhs(n));
+      const type_id rhs = infer(_tree.rhs(n));
+      if (is_error(lhs) || is_error(rhs))
+        return type_id::error;
+      if (!_cx.types.is_optional(lhs)) {
+        error(_tree.main_token(n), "left of ?? must be an optional");
+        return type_id::error;
+      }
+      const type_id elem = _cx.types.info(lhs).elem;
+      if (!assignable(rhs, elem)) {
+        error(_tree.main_token(n), "incompatible fallback for ??");
+        return type_id::error;
+      }
+      return elem;
+    }
     case node_tag::call:
       return infer_call(n);
     case node_tag::field_access: {
@@ -532,16 +637,19 @@ private:
     const type_id base = infer(_tree.lhs(callee));
     if (is_error(base))
       return type_id::error;
-    if (!_cx.types.is_struct(base)) {
+    type_id navigable = base;
+    while (_cx.types.is_pointer(navigable))
+      navigable = _cx.types.elem_of(navigable);
+    if (!_cx.types.is_struct(navigable)) {
       error(method_tok, "cannot call method on non-struct value");
       return type_id::error;
     }
 
-    const type_info &bti = _cx.types.info(base);
+    const type_info &bti = _cx.types.info(navigable);
     const def &sd = _cx.defs.get(bti.def);
     const std::span<const type_id> struct_args =
         bti.args_count == 0 ? std::span<const type_id>{}
-                            : _cx.types.args(base);
+                            : _cx.types.args(navigable);
 
     const def *method = nullptr;
     for (std::uint32_t i = 1;
@@ -617,6 +725,13 @@ private:
 
     std::size_t i = 0;
     for (node_id a : args) {
+      if (_tree.tag(a) == node_tag::none_literal) {
+        if (!is_error(expected[i + 1]) &&
+            !_cx.types.is_optional(expected[i + 1]))
+          error(_tree.main_token(a), "none is not a valid argument");
+        ++i;
+        continue;
+      }
       const type_id got = infer(a);
       if (!assignable(got, expected[i + 1])) {
         error(_tree.main_token(a), "argument type mismatch in method call");
@@ -672,6 +787,14 @@ private:
       type_id want = field->type;
       if (ti.args_count != 0)
         want = subst_type(want, _cx.types.args(st));
+      if (_tree.tag(_tree.lhs(init)) == node_tag::none_literal) {
+        if (!is_error(want) && !_cx.types.is_optional(want))
+          error(ftok, "cannot initialize field '" + std::string(_text(ftok)) +
+                          "' with none");
+        note_use(ftok, "field " + std::string(_text(ftok)) + ": " +
+                           _cx.type_name(want));
+        continue;
+      }
       const type_id got = infer(_tree.lhs(init));
       if (!assignable(got, want)) {
         error(ftok, "cannot initialize field '" + std::string(_text(ftok)) +
@@ -725,6 +848,12 @@ private:
     }
     std::size_t i = 0;
     for (node_id a : args) {
+      if (_tree.tag(a) == node_tag::none_literal) {
+        if (!is_error(expected[i]) && !_cx.types.is_optional(expected[i]))
+          error(_tree.main_token(a), "none is not a valid argument");
+        ++i;
+        continue;
+      }
       const type_id got = infer(a);
       if (!assignable(got, expected[i])) {
         error(_tree.main_token(a),

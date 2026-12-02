@@ -510,6 +510,95 @@ int test_method_sema() {
   return cherry_test::report("driver-method-sema");
 }
 
+int test_optional_sema() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto expect_sema_ok = [&](const char *name, std::string_view text) {
+    common::io::source_info info{std::string_view{}, text};
+    pit::lex::lexer lx(0, info);
+    if (!static_cast<bool>(lx.lex())) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    pit::parse::parser p(std::span<const common::lexing::token>(
+        lx.tokens().data(), lx.tokens().size()));
+    auto parsed = p.parse();
+    if (!parsed) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    auto res = pit::driver::analyze(
+        *parsed,
+        std::span<const common::lexing::token>(lx.tokens().data(),
+                                               lx.tokens().size()),
+        text, name);
+    CHERRY_CHECK_MSG(res.has_value(), name);
+  };
+
+  auto expect_sema_fail = [&](const char *name, std::string_view text,
+                              std::string_view needle) {
+    common::io::source_info info{std::string_view{}, text};
+    pit::lex::lexer lx(0, info);
+    if (!static_cast<bool>(lx.lex()))
+      return;
+    pit::parse::parser p(std::span<const common::lexing::token>(
+        lx.tokens().data(), lx.tokens().size()));
+    auto parsed = p.parse();
+    if (!parsed)
+      return;
+    auto res = pit::driver::analyze(
+        *parsed,
+        std::span<const common::lexing::token>(lx.tokens().data(),
+                                               lx.tokens().size()),
+        text, name);
+    if (res.has_value()) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    bool found = false;
+    for (const auto &msg : res.error()) {
+      if (msg.find(needle) != std::string::npos)
+        found = true;
+    }
+    CHERRY_CHECK_MSG(found, needle);
+  };
+
+  expect_sema_ok("o_let.pit",
+                 "fn f(): void {\n"
+                 "  let x: ?i32 = none;\n"
+                 "  let y = 1;\n"
+                 "  let z: ?i32 = y;\n"
+                 "}\n");
+  expect_sema_ok("o_coal.pit",
+                 "fn f(?i32 a): i32 { return a ?? 0; }\n");
+  expect_sema_ok("o_iflet.pit",
+                 "fn f(?i32 a): i32 {\n"
+                 "  if (a) |v| { return v; }\n"
+                 "  return 0;\n"
+                 "}\n");
+  expect_sema_ok("o_none_arg.pit",
+                 "extern fn g(?i32 x): void;\n"
+                 "fn f(): void { g(none); }\n");
+
+  expect_sema_fail("o_badnone.pit", "fn f(): void { i32 x = none; }\n",
+                   "cannot initialize");
+  expect_sema_fail("o_barelet.pit", "fn f(): void { let x = none; }\n",
+                   "annotate the binding");
+  expect_sema_fail("o_coal_plain.pit", "fn f(i32 a): i32 { return a ?? 0; }\n",
+                   "left of ?? must be an optional");
+  expect_sema_fail("o_coal_bad.pit",
+                   "fn f(?i32 a): i32 { return a ?? \"s\"; }\n",
+                   "incompatible fallback");
+  expect_sema_fail("o_iflet_plain.pit",
+                   "fn f(i32 a): i32 { if (a) |v| { return v; } return 0; }\n",
+                   "capture on non-optional");
+  expect_sema_fail("o_iflet_nocap.pit",
+                   "fn f(?i32 a): i32 { if (a) { return 1; } return 0; }\n",
+                   "needs a capture");
+  return cherry_test::report("driver-optional-sema");
+}
+
 int test_struct_runs() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -569,6 +658,37 @@ int test_method_runs() {
   CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
 
   return cherry_test::report("driver-method-run");
+}
+
+int test_optional_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "opt_me.pit", "fn get(bool flush): ?i32 {\n"
+                    "  if (flush) { return none; }\n"
+                    "  return 41;\n"
+                    "}\n"
+                    "fn main(): i32 {\n"
+                    "  let a = get(false) ?? 0;\n"
+                    "  let b: ?i32 = none;\n"
+                    "  if (b) |v| { return v; }\n"
+                    "  return a + 1;\n"
+                    "}"));
+  opts.output_path = dir / "opt_me";
+  CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+
+  const std::string cmd = "'" + (dir / "opt_me").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+
+  return cherry_test::report("driver-optional-run");
 }
 
 int test_method_generic_runs() {
@@ -723,8 +843,10 @@ int main() {
   failures += test_method_sema();
   failures += test_struct_runs();
   failures += test_struct_generic_runs();
+  failures += test_optional_sema();
   failures += test_method_runs();
   failures += test_method_generic_runs();
+  failures += test_optional_runs();
   failures += test_stop_after_stages();
   failures += test_extern_print_stdout();
   return failures == 0 ? 0 : 1;

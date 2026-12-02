@@ -276,7 +276,18 @@ lexer::lex_result lexer::_lex_symbol() {
       _push_token(token_type::logical_or);
       return {};
     }
-    return std::unexpected{_error_here(lex_error_kind::unexpected_character)};
+    single(token_type::pipe);
+    return {};
+  }
+  case '?': {
+    const auto *second = _cursor.try_peek(1);
+    if (second != nullptr && *second == '?') {
+      _cursor.advance(2);
+      _push_token(token_type::question_question);
+      return {};
+    }
+    single(token_type::question);
+    return {};
   }
   case ';':
     single(token_type::semi_colon);
@@ -307,9 +318,6 @@ lexer::lex_result lexer::_lex_symbol() {
     return {};
   case ']':
     single(token_type::right_bracket);
-    return {};
-  case '?':
-    single(token_type::question);
     return {};
 
   default:

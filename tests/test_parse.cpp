@@ -376,6 +376,89 @@ int test_impl() {
   return cherry_test::report("parse-impl");
 }
 
+int test_optional_expr() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::vector<common::lexing::token> held;
+  common::io::source_info info;
+
+  auto has_tag = [](const pit::parse::parse_result &res,
+                    pit::ast::node_tag tag) {
+    for (std::uint32_t i = 0; i < res->node_count(); ++i) {
+      if (res->tag(static_cast<pit::ast::node_id>(i)) == tag)
+        return true;
+    }
+    return false;
+  };
+
+  // let bindings, typed and inferred.
+  auto let_typed =
+      parse_text("fn f(): void { let x: i32 = 1; }", held, info);
+  CHERRY_CHECK(let_typed.has_value());
+  if (let_typed) {
+    const auto root = let_typed->items()[0];
+    bool saw_let = false;
+    for (std::uint32_t i = 0; i < let_typed->node_count(); ++i) {
+      const auto id = static_cast<pit::ast::node_id>(i);
+      if (let_typed->tag(id) == pit::ast::node_tag::const_decl &&
+          let_typed->lhs(id) != pit::ast::node_id::none)
+        saw_let = true;
+    }
+    CHERRY_CHECK(saw_let);
+    (void)root;
+  }
+
+  auto let_inferred =
+      parse_text("fn f(): void { let x = 1; }", held, info);
+  CHERRY_CHECK(let_inferred.has_value());
+  if (let_inferred) {
+    bool saw_untyped = false;
+    for (std::uint32_t i = 0; i < let_inferred->node_count(); ++i) {
+      const auto id = static_cast<pit::ast::node_id>(i);
+      if (let_inferred->tag(id) == pit::ast::node_tag::const_decl &&
+          let_inferred->lhs(id) == pit::ast::node_id::none)
+        saw_untyped = true;
+    }
+    CHERRY_CHECK(saw_untyped);
+  }
+  // let requires an initializer.
+  CHERRY_CHECK(
+      !parse_text("fn f(): void { let x: i32; }", held, info).has_value());
+
+  // none and ?? (right-associative).
+  CHERRY_CHECK(parse_text("fn f(): void { f2(none); }", held, info)
+                   .has_value());
+  auto coal = parse_text("fn f(): i32 { return a ?? b ?? c; }", held, info);
+  CHERRY_CHECK(coal.has_value());
+  if (coal)
+    CHERRY_CHECK(has_tag(coal, pit::ast::node_tag::coalesce));
+
+  // if-let with and without else.
+  auto iflet = parse_text("fn f(): void { if (x) |v| { g(v); } }", held, info);
+  CHERRY_CHECK(iflet.has_value());
+  if (iflet) {
+    const auto root = iflet->items()[0];
+    bool saw_full = false;
+    for (std::uint32_t i = 0; i < iflet->node_count(); ++i) {
+      const auto id = static_cast<pit::ast::node_id>(i);
+      if (iflet->tag(id) == pit::ast::node_tag::if_full)
+        saw_full = true;
+    }
+    CHERRY_CHECK(saw_full);
+    (void)root;
+  }
+  CHERRY_CHECK(parse_text("fn f(): void { if (x) |v| { g(v); } else { h(); } }",
+                          held, info)
+                   .has_value());
+  // Two captures are rejected.
+  CHERRY_CHECK(
+      !parse_text("fn f(): void { if (x) |a, b| { } }", held, info)
+           .has_value());
+
+  return cherry_test::report("parse-optional");
+}
+
 } // namespace
 
 int main() {
@@ -389,5 +472,6 @@ int main() {
   failures += test_extended_types();
   failures += test_struct_expr();
   failures += test_impl();
+  failures += test_optional_expr();
   return failures == 0 ? 0 : 1;
 }

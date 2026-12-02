@@ -21,6 +21,8 @@ struct binary_op {
 
 constexpr std::optional<binary_op> binary_op_for(token_type type) noexcept {
   switch (type) {
+  case token_type::question_question:
+    return binary_op{ast::node_tag::coalesce, 0};
   case token_type::logical_or:
     return binary_op{ast::node_tag::logical_or, 1};
   case token_type::logical_and:
@@ -422,7 +424,7 @@ ast::node_id parser::parse_block() {
 }
 
 bool parser::starts_declaration() const noexcept {
-  if (check(token_type::kw_const))
+  if (check(token_type::kw_const) || check(token_type::kw_let))
     return true;
 
   if (!check(token_type::identifier))
@@ -570,6 +572,16 @@ ast::node_id parser::parse_struct_literal() {
 }
 
 ast::node_id parser::parse_local_decl() {
+  if (match(token_type::kw_let)) {
+    const auto name = expect(token_type::identifier, "variable name");
+    ast::node_id type = ast::node_id::none;
+    if (match(token_type::colon))
+      type = parse_type();
+    expect(token_type::equal, "'=' after let binding");
+    const auto init = parse_expr();
+    return tree_.add(ast::node_tag::const_decl, name, type, init);
+  }
+
   const bool is_const = match(token_type::kw_const);
   const auto type = parse_type();
   const auto name = expect(token_type::identifier, "variable name");
@@ -617,16 +629,32 @@ ast::node_id parser::parse_assign_or_expr_stmt() {
 ast::node_id parser::parse_if() {
   const auto tok = expect(token_type::kw_if, "'if'");
   const auto condition = parse_expr();
+
+  ast::token_id capture = ast::token_id::none;
+  if (check(token_type::pipe)) {
+    advance(); // '|'
+    capture = expect(token_type::identifier, "capture name after '|'");
+    if (match(token_type::comma))
+      fail("multiple captures are not supported yet");
+    expect(token_type::pipe, "'|' to close capture");
+  }
+
   const auto then_block = parse_block();
 
-  if (!match(token_type::kw_else))
-    return tree_.add(ast::node_tag::if_simple, tok, condition, then_block);
+  if (!match(token_type::kw_else)) {
+    if (capture == ast::token_id::none)
+      return tree_.add(ast::node_tag::if_simple, tok, condition, then_block);
+    const auto extra_no_else = tree_.add_extra(
+        ast::if_extra{capture, then_block, ast::node_id::none});
+    return tree_.add(ast::node_tag::if_full, tok, condition,
+                     static_cast<ast::node_id>(extra_no_else));
+  }
 
   const auto else_branch =
       check(token_type::kw_if) ? parse_if() : parse_block();
 
-  const auto extra = tree_.add_extra(ast::if_extra{ast::token_id::none,
-                                                  then_block, else_branch});
+  const auto extra =
+      tree_.add_extra(ast::if_extra{capture, then_block, else_branch});
   return tree_.add(ast::node_tag::if_full, tok, condition,
                    static_cast<ast::node_id>(extra));
 }
@@ -674,7 +702,7 @@ ast::node_id parser::parse_return() {
 
 // --- expressions ------------------------------------------------------------
 
-ast::node_id parser::parse_expr() { return parse_binary(1); }
+ast::node_id parser::parse_expr() { return parse_binary(0); }
 
 ast::node_id parser::parse_binary(int min_precedence) {
   ast::node_id lhs = parse_unary();
@@ -685,7 +713,11 @@ ast::node_id parser::parse_binary(int min_precedence) {
       return lhs;
 
     const auto op_token = advance();
-    const ast::node_id rhs = parse_binary(op->precedence + 1);
+    // `??` chains right: `a ?? b ?? c` reads as `a ?? (b ?? c)`.
+    const int next_min = op->kind == ast::node_tag::coalesce
+                             ? op->precedence
+                             : op->precedence + 1;
+    const ast::node_id rhs = parse_binary(next_min);
     lhs = tree_.add(op->kind, op_token, lhs, rhs);
   }
 }
@@ -756,6 +788,8 @@ ast::node_id parser::parse_primary() {
   case token_type::boolean_literal_true:
   case token_type::boolean_literal_false:
     return tree_.add(ast::node_tag::bool_literal, advance());
+  case token_type::none_literal:
+    return tree_.add(ast::node_tag::none_literal, advance());
   case token_type::identifier:
     if (starts_struct_literal())
       return parse_struct_literal();

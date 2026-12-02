@@ -33,6 +33,7 @@ using ast::token_id;
 struct scope_entry {
   llvm::AllocaInst *slot;
   node_id type_node{node_id::none};
+  llvm::StructType *known_struct{nullptr};
 };
 
 struct struct_entry {
@@ -200,6 +201,8 @@ private:
     std::vector<node_id> field_type_nodes;
   };
   std::unordered_map<llvm::StructType *, struct_layout> _struct_layouts;
+  std::unordered_map<llvm::StructType *, llvm::Type *> _optional_elem;
+  std::unordered_map<llvm::Type *, llvm::StructType *> _optional_types;
   std::vector<std::string> _env_names;
   std::vector<llvm::Type *> _env_types;
   std::unordered_map<std::string, std::vector<impl_entry>> _impls;
@@ -255,13 +258,14 @@ private:
   };
 
   bool declare(const std::string &name, llvm::AllocaInst *slot,
-               node_id type_node, std::string &error) {
+               node_id type_node, llvm::StructType *known_struct,
+               std::string &error) {
     auto &top = _scopes.back();
     if (name.empty() || top.contains(name)) {
       error = "invalid or duplicate local '" + name + "'";
       return false;
     }
-    top[name] = scope_entry{slot, type_node};
+    top[name] = scope_entry{slot, type_node, known_struct};
     return true;
   }
 
@@ -645,7 +649,18 @@ private:
       call_args.push_back(builder.CreateLoad(receiver.pointee, receiver.ptr));
     }
     for (std::size_t i = 0; i < arg_nodes.size(); ++i) {
-      llvm::Value *v = emit_value(arg_nodes[i], builder, error);
+      llvm::Value *v = nullptr;
+      if (_cur.tree->tag(arg_nodes[i]) == node_tag::none_literal) {
+        v = emit_none(arg_nodes[i],
+                      fn->getFunctionType()->getParamType(
+                          static_cast<std::uint32_t>(i + 1)),
+                      builder, error);
+        if (v == nullptr)
+          return nullptr;
+        call_args.push_back(v);
+        continue;
+      }
+      v = emit_value(arg_nodes[i], builder, error);
       if (v == nullptr)
         return nullptr;
       v = cast_int(v,
@@ -680,7 +695,8 @@ private:
       llvm::Type *pt = job.fn->getFunctionType()->getParamType(i);
       llvm::AllocaInst *slot = builder.CreateAlloca(pt, nullptr, pname);
       builder.CreateStore(job.fn->getArg(i), slot);
-      if (!declare(pname, slot, tree->lhs(pm), error))
+      if (!declare(pname, slot, tree->lhs(pm),
+                   llvm::dyn_cast<llvm::StructType>(pt), error))
         return false;
       ++i;
     }
@@ -735,6 +751,24 @@ private:
     }
     case node_tag::type_pointer:
       return llvm::PointerType::getUnqual(_ctx);
+    case node_tag::type_optional: {
+      llvm::Type *elem =
+          lower_type_node(_cur.tree->lhs(n), param_names, param_args, error);
+      if (elem == nullptr)
+        return nullptr;
+      if (elem->isVoidTy()) {
+        error = "optional void is not a type";
+        return nullptr;
+      }
+      const auto hit = _optional_types.find(elem);
+      if (hit != _optional_types.end())
+        return hit->second;
+      llvm::StructType *type = llvm::StructType::create(
+          _ctx, {llvm::Type::getInt1Ty(_ctx), elem}, "pit.optional");
+      _optional_types[elem] = type;
+      _optional_elem[type] = elem;
+      return type;
+    }
     case node_tag::type_array: {
       llvm::Type *elem =
           lower_type_node(_cur.tree->lhs(n), param_names, param_args, error);
@@ -826,10 +860,45 @@ private:
   // Cast a numeric value to ty, erroring when out of range or mismatched.
   // Mixed int/float converts with SIToFP/FPToSI; float widths use
   // FPExt/FPTrunc. Non-numeric values are rejected.
+  llvm::Value *emit_none(node_id n, llvm::Type *ty, llvm::IRBuilder<> &builder,
+                         std::string &error) {
+    _err_node = n;
+    auto *struct_type = llvm::dyn_cast<llvm::StructType>(ty);
+    const auto found = struct_type == nullptr
+                           ? _optional_elem.end()
+                           : _optional_elem.find(struct_type);
+    if (struct_type == nullptr || found == _optional_elem.end()) {
+      error = "none needs an optional type";
+      return nullptr;
+    }
+    llvm::Value *slot =
+        builder.CreateAlloca(struct_type, nullptr, "none.lit");
+    builder.CreateStore(llvm::ConstantInt::getFalse(_ctx),
+                        builder.CreateStructGEP(struct_type, slot, 0));
+    builder.CreateStore(llvm::UndefValue::get(found->second),
+                        builder.CreateStructGEP(struct_type, slot, 1));
+    return builder.CreateLoad(struct_type, slot, "none.val");
+  }
+
   llvm::Value *cast_value(llvm::Value *v, llvm::Type *ty,
                           std::string &error) {
     if (v->getType() == ty)
       return v;
+    if (auto *struct_type = llvm::dyn_cast<llvm::StructType>(ty)) {
+      const auto found = _optional_elem.find(struct_type);
+      if (found != _optional_elem.end()) {
+        llvm::Value *payload = cast_value(v, found->second, error);
+        if (payload == nullptr)
+          return nullptr;
+        llvm::Value *slot =
+            _builder().CreateAlloca(struct_type, nullptr, "some.lit");
+        _builder().CreateStore(llvm::ConstantInt::getTrue(_ctx),
+                               _builder().CreateStructGEP(struct_type, slot, 0));
+        _builder().CreateStore(payload,
+                               _builder().CreateStructGEP(struct_type, slot, 1));
+        return _builder().CreateLoad(struct_type, slot, "some.val");
+      }
+    }
     if (!is_numeric_type(v->getType()) || !is_numeric_type(ty)) {
       error = "type mismatch in conversion";
       return nullptr;
@@ -933,7 +1002,8 @@ private:
       llvm::Type *pt = llvm_fn->getFunctionType()->getParamType(i);
       llvm::AllocaInst *slot = builder.CreateAlloca(pt, nullptr, pname);
       builder.CreateStore(llvm_fn->getArg(i), slot);
-      if (!declare(pname, slot, _cur.tree->lhs(p), error))
+      if (!declare(pname, slot, _cur.tree->lhs(p),
+                   llvm::dyn_cast<llvm::StructType>(pt), error))
         return false;
       ++i;
     }
@@ -993,6 +1063,13 @@ private:
         error = "function '" + fn_name + "' must return a value";
         return false;
       }
+      if (_cur.tree->tag(value) == node_tag::none_literal) {
+        llvm::Value *nv = emit_none(value, ret_ty, builder, error);
+        if (nv == nullptr)
+          return false;
+        builder.CreateRet(nv);
+        return true;
+      }
       llvm::Value *v = emit_value(value, builder, error);
       if (v == nullptr)
         return false;
@@ -1011,15 +1088,40 @@ private:
     case node_tag::const_decl:
     case node_tag::var_decl: {
       const std::string name(spelling_of(stmt));
-      llvm::Type *ty = resolve_type(_cur.tree->lhs(stmt), error);
-      if (ty == nullptr || ty->isVoidTy()) {
-        error = "unsupported local type for '" + name + "'";
-        return false;
-      }
       const auto init = _cur.tree->rhs(stmt);
       if (init == node_id::none) {
         error = "local '" + name + "' is missing an initializer";
         return false;
+      }
+      // Untyped bindings infer the type from the initializer.
+      llvm::Type *ty = nullptr;
+      if (_cur.tree->lhs(stmt) == node_id::none) {
+        llvm::Value *probe = emit_value(init, builder, error);
+        if (probe == nullptr)
+          return false;
+        ty = probe->getType();
+        llvm::AllocaInst *slot = builder.CreateAlloca(ty, nullptr, name);
+        builder.CreateStore(probe, slot);
+        if (!declare(name, slot, node_id::none,
+                     llvm::dyn_cast<llvm::StructType>(ty), error))
+          return false;
+        return true;
+      }
+      ty = resolve_type(_cur.tree->lhs(stmt), error);
+      if (ty == nullptr || ty->isVoidTy()) {
+        error = "unsupported local type for '" + name + "'";
+        return false;
+      }
+      if (_cur.tree->tag(init) == node_tag::none_literal) {
+        llvm::Value *v = emit_none(init, ty, builder, error);
+        if (v == nullptr)
+          return false;
+        llvm::AllocaInst *slot = builder.CreateAlloca(ty, nullptr, name);
+        builder.CreateStore(v, slot);
+        if (!declare(name, slot, _cur.tree->lhs(stmt),
+                     llvm::dyn_cast<llvm::StructType>(ty), error))
+          return false;
+        return true;
       }
       llvm::Value *v = emit_value(init, builder, error);
       if (v == nullptr)
@@ -1031,7 +1133,8 @@ private:
       }
       llvm::AllocaInst *slot = builder.CreateAlloca(ty, nullptr, name);
       builder.CreateStore(v, slot);
-      if (!declare(name, slot, _cur.tree->lhs(stmt), error))
+      if (!declare(name, slot, _cur.tree->lhs(stmt),
+                   llvm::dyn_cast<llvm::StructType>(ty), error))
         return false;
       return true;
     }
@@ -1042,6 +1145,13 @@ private:
         address addr;
         if (!emit_address(target, builder, error, addr))
           return false;
+        if (_cur.tree->tag(value) == node_tag::none_literal) {
+          llvm::Value *nv = emit_none(value, addr.pointee, builder, error);
+          if (nv == nullptr)
+            return false;
+          builder.CreateStore(nv, addr.ptr);
+          return true;
+        }
         llvm::Value *v = emit_value(value, builder, error);
         if (v == nullptr)
           return false;
@@ -1058,6 +1168,14 @@ private:
       if (slot == nullptr) {
         error = "assignment to unknown variable '" + name + "'";
         return false;
+      }
+      if (_cur.tree->tag(value) == node_tag::none_literal) {
+        llvm::Value *nv =
+            emit_none(value, slot->slot->getAllocatedType(), builder, error);
+        if (nv == nullptr)
+          return false;
+        builder.CreateStore(nv, slot->slot);
+        return true;
       }
       llvm::Value *v = emit_value(value, builder, error);
       if (v == nullptr)
@@ -1094,6 +1212,8 @@ private:
     case node_tag::if_full: {
       const auto extra =
           _cur.tree->extra<ast::if_extra>(_cur.tree->rhs_extra(stmt));
+      if (extra.capture != ast::token_id::none)
+        return emit_if_let(stmt, extra, builder, ret_ty, fn_name, error);
       llvm::Value *cond = emit_cond(_cur.tree->lhs(stmt), builder, error);
       if (cond == nullptr) {
         error += " in 'if' in '" + fn_name + "'";
@@ -1264,7 +1384,9 @@ private:
         return false;
       }
       llvm::Type *pointee = slot->slot->getAllocatedType();
-      llvm::StructType *as_struct = llvm::dyn_cast<llvm::StructType>(pointee);
+      llvm::StructType *as_struct = slot->known_struct;
+      if (as_struct == nullptr)
+        as_struct = llvm::dyn_cast<llvm::StructType>(pointee);
       llvm::Value *ptr = slot->slot;
       // Auto-deref: a `*S` local behaves like `S` for field navigation.
       if (as_struct == nullptr && pointee->isPointerTy() &&
@@ -1324,6 +1446,66 @@ private:
     }
   }
 
+  bool emit_if_let(node_id stmt, const ast::if_extra &extra,
+                     llvm::IRBuilder<> &builder, llvm::Type *ret_ty,
+                     const std::string &fn_name, std::string &error) {
+    _err_node = stmt;
+    llvm::Value *cond = emit_value(_cur.tree->lhs(stmt), builder, error);
+    if (cond == nullptr)
+      return false;
+    auto *opt_type = llvm::dyn_cast<llvm::StructType>(cond->getType());
+    const auto found = opt_type == nullptr
+                           ? _optional_elem.end()
+                           : _optional_elem.find(opt_type);
+    if (opt_type == nullptr || found == _optional_elem.end()) {
+      error = "if-let needs an optional condition";
+      return false;
+    }
+    llvm::Type *elem_ty = found->second;
+    llvm::Value *has = builder.CreateExtractValue(cond, 0);
+    llvm::Value *payload = builder.CreateExtractValue(cond, 1);
+    llvm::AllocaInst *slot =
+        builder.CreateAlloca(elem_ty, nullptr, "capture");
+    builder.CreateStore(payload, slot);
+
+    llvm::Function *fn = builder.GetInsertBlock()->getParent();
+    llvm::BasicBlock *then_bb =
+        llvm::BasicBlock::Create(_ctx, "iflet.then", fn);
+    llvm::BasicBlock *merge_bb =
+        llvm::BasicBlock::Create(_ctx, "iflet.end", fn);
+    const bool has_else = extra.else_block != node_id::none;
+    llvm::BasicBlock *else_bb =
+        has_else ? llvm::BasicBlock::Create(_ctx, "iflet.else", fn)
+                 : merge_bb;
+    builder.CreateCondBr(has, then_bb, else_bb);
+    builder.SetInsertPoint(then_bb);
+    {
+      scope_frame capture_scope(*this);
+      const std::string name(spelling(extra.capture));
+      if (!declare(name, slot, node_id::none,
+                   llvm::dyn_cast<llvm::StructType>(elem_ty), error))
+        return false;
+      if (!emit_block(extra.then_block, builder, ret_ty, fn_name, error))
+        return false;
+      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+        builder.CreateBr(merge_bb);
+    }
+    if (has_else) {
+      builder.SetInsertPoint(else_bb);
+      if (_cur.tree->tag(extra.else_block) == node_tag::block) {
+        if (!emit_block(extra.else_block, builder, ret_ty, fn_name, error))
+          return false;
+      } else if (!emit_stmt(extra.else_block, builder, ret_ty, fn_name,
+                             error)) {
+        return false;
+      }
+      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+        builder.CreateBr(merge_bb);
+    }
+    builder.SetInsertPoint(merge_bb);
+    return true;
+  }
+
   llvm::Value *emit_struct_literal(node_id n, llvm::IRBuilder<> &builder,
                                    std::string &error) {
     _err_node = n;
@@ -1343,7 +1525,13 @@ private:
       std::uint32_t index = 0;
       if (!field_index(struct_type, name, index, error))
         return nullptr;
-      llvm::Value *value = emit_value(_cur.tree->lhs(init), builder, error);
+      llvm::Value *value = nullptr;
+      if (_cur.tree->tag(_cur.tree->lhs(init)) == node_tag::none_literal) {
+        value = emit_none(_cur.tree->lhs(init),
+                          struct_type->getElementType(index), builder, error);
+      } else {
+        value = emit_value(_cur.tree->lhs(init), builder, error);
+      }
       if (value == nullptr)
         return nullptr;
       value = cast_int(value, struct_type->getElementType(index), error);
@@ -1577,6 +1765,49 @@ private:
     }
     case node_tag::struct_literal:
       return emit_struct_literal(n, builder, error);
+    case node_tag::none_literal:
+      error = "cannot infer the type of 'none' here";
+      return nullptr;
+    case node_tag::coalesce: {
+      llvm::Value *lhs = emit_value(_cur.tree->lhs(n), builder, error);
+      if (lhs == nullptr)
+        return nullptr;
+      auto *opt_type = llvm::dyn_cast<llvm::StructType>(lhs->getType());
+      const auto found = opt_type == nullptr
+                             ? _optional_elem.end()
+                             : _optional_elem.find(opt_type);
+      if (opt_type == nullptr || found == _optional_elem.end()) {
+        error = "left of ?? must be an optional";
+        return nullptr;
+      }
+      llvm::Type *elem_ty = found->second;
+      llvm::Function *fn = builder.GetInsertBlock()->getParent();
+      llvm::BasicBlock *rhs_bb =
+          llvm::BasicBlock::Create(_ctx, "coalesce.rhs", fn);
+      llvm::BasicBlock *merge_bb =
+          llvm::BasicBlock::Create(_ctx, "coalesce.end", fn);
+      llvm::Value *has = builder.CreateExtractValue(lhs, 0);
+      llvm::Value *payload = builder.CreateExtractValue(lhs, 1);
+      payload = cast_value(payload, elem_ty, error);
+      if (payload == nullptr)
+        return nullptr;
+      llvm::BasicBlock *lhs_bb = builder.GetInsertBlock();
+      builder.CreateCondBr(has, merge_bb, rhs_bb);
+      builder.SetInsertPoint(rhs_bb);
+      llvm::Value *rhs = emit_value(_cur.tree->rhs(n), builder, error);
+      if (rhs == nullptr)
+        return nullptr;
+      rhs = cast_value(rhs, elem_ty, error);
+      if (rhs == nullptr)
+        return nullptr;
+      llvm::BasicBlock *rhs_end = builder.GetInsertBlock();
+      builder.CreateBr(merge_bb);
+      builder.SetInsertPoint(merge_bb);
+      llvm::PHINode *phi = builder.CreatePHI(elem_ty, 2);
+      phi->addIncoming(payload, lhs_bb);
+      phi->addIncoming(rhs, rhs_end);
+      return phi;
+    }
     case node_tag::string_literal:
       return emit_string(spelling_of(n), builder, error);
     case node_tag::call:
@@ -1719,7 +1950,17 @@ private:
     std::vector<llvm::Value *> args;
     std::uint32_t i = 0;
     for (node_id a : arg_ids) {
-      llvm::Value *v = emit_value(a, builder, error);
+      llvm::Value *v = nullptr;
+      if (_cur.tree->tag(a) == node_tag::none_literal) {
+        v = emit_none(a, callee->getFunctionType()->getParamType(i), builder,
+                      error);
+        if (v == nullptr)
+          return nullptr;
+        args.push_back(v);
+        ++i;
+        continue;
+      }
+      v = emit_value(a, builder, error);
       if (v == nullptr)
         return nullptr;
       llvm::Type *param_ty = callee->getFunctionType()->getParamType(i);
