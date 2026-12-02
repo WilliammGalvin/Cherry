@@ -1,3 +1,6 @@
 public {
   @import collections.vector.{ vector };
+  @import collections.map.{ map };
+  @import collections.set.{ set };
+  @import collections.queue.{ queue };
 }

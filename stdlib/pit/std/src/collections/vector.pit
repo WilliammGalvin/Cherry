@@ -42,7 +42,14 @@ impl<T> vector<T> {
       return self.length == 0;
     }
 
-    fn get(self, i: usize): T {
+    fn get(self, i: usize): ?T {
+      if (i >= self.length)
+        return none;
+
+      return *(self.data + i);
+    }
+
+    fn require(self, i: usize): T {
       if (i >= self.length)
         panic("vector index out of bounds");
 
@@ -50,10 +57,7 @@ impl<T> vector<T> {
     }
 
     fn at(self, i: usize): ?T {
-      if (i >= self.length)
-        return none;
-
-      return *(self.data + i);
+      return self.get(i);
     }
 
     fn set(self, i: usize, value: T): void {
@@ -112,6 +116,60 @@ impl<T> vector<T> {
 
     fn clear(self: vector<T>*): void {
       self.length = 0;
+    }
+
+    fn truncate(self: vector<T>*, n: usize): void {
+      if (n >= self.length)
+        return;
+
+      self.length = n;
+    }
+
+    fn resize(self: vector<T>*, n: usize, fill: T): !void {
+      if (n < self.length) {
+        self.length = n;
+        return;
+      }
+
+      if (n > self.capacity)
+        try self.reserve(n);
+
+      while (self.length < n) {
+        *(self.data + self.length) = fill;
+        self.length += 1;
+      }
+    }
+
+    fn insert(self: vector<T>*, i: usize, value: T): !void {
+      if (i > self.length)
+        panic("vector insert out of bounds");
+
+      if (self.length == self.capacity)
+        try self.grow();
+
+      let j: usize = self.length;
+      while (j > i) {
+        *(self.data + j) = *(self.data + (j - 1));
+        j -= 1;
+      }
+
+      *(self.data + i) = value;
+      self.length += 1;
+    }
+
+    fn remove(self: vector<T>*, i: usize): T {
+      if (i >= self.length)
+        panic("vector remove out of bounds");
+
+      let out: T = *(self.data + i);
+      let j: usize = i;
+      while (j + 1 < self.length) {
+        *(self.data + j) = *(self.data + (j + 1));
+        j += 1;
+      }
+
+      self.length -= 1;
+      return out;
     }
 
     fn free(self: vector<T>*): void {

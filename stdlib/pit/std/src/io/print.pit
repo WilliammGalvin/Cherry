@@ -28,7 +28,8 @@ fn write_int(out: stream, n: i64): !void {
   if (n < 0) {
     let minus: u8 = 45;
     try out.write_all(slice<u8>{ data: &minus, length: 1});
-    try write_uint(out, (0 as u64) - (n as u64));
+    // Avoid overflow on INT64_MIN: -(n + 1) is always representable.
+    try write_uint(out, ((-(n + 1)) as u64) + 1);
     return;
   }
 
@@ -52,11 +53,27 @@ public {
     try write_line(stderr(), s);
   }
 
+  fn print_to(out: stream, s: slice<u8>): !void {
+    try out.write_all(s);
+  }
+
+  fn println_to(out: stream, s: slice<u8>): !void {
+    try write_line(out, s);
+  }
+
   fn print_int(n: i64): !void {
     try write_int(stdout(), n);
   }
 
   fn print_uint(n: u64): !void {
-    try write_unit(stdout(), n);
+    try write_uint(stdout(), n);
+  }
+
+  fn print_int_to(out: stream, n: i64): !void {
+    try write_int(out, n);
+  }
+
+  fn print_uint_to(out: stream, n: u64): !void {
+    try write_uint(out, n);
   }
 }

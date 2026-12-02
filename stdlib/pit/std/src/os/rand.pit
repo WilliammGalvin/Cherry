@@ -1,0 +1,26 @@
+@import sys.libc;
+@import core.slice.{ slice };
+
+public {
+  fn fill(buf: slice<u8>): !void {
+    let done: usize = 0;
+    while (done < buf.length) {
+      let n: isize = libc.getrandom(buf.data + done, buf.length - done, 0);
+      if (n < 0) {
+        if (libc.errno() != libc.EINTR)
+          return error.invalid_arg;
+      } else {
+        done += n as usize;
+      }
+    }
+  }
+
+  fn u64(): !u64 {
+    let b: u8[8];
+    try fill(slice<u8>{ data: &b[0], length: 8 });
+    return (b[0] as u64) + (b[1] as u64) * 256 + (b[2] as u64) * 65536 +
+      (b[3] as u64) * 16777216 + (b[4] as u64) * 4294967296 +
+      (b[5] as u64) * 1099511627776 + (b[6] as u64) * 281474976710656 +
+      (b[7] as u64) * 72057594037927936;
+  }
+}

@@ -1,0 +1,211 @@
+@import sys.libc;
+@import alloc.heap;
+@import core.slice.{ slice };
+@import core.memory;
+@import text.string.{ string, string_view };
+@import collections.vector.{ vector };
+@import io.file.{ file };
+
+fn to_cstr(path: slice<u8>): !u8* {
+  let buf: u8* = try heap.alloc<u8>(path.length + 1);
+  if (path.length != 0) {
+    let dst: slice<u8> = slice<u8>{ data: buf, length: path.length };
+    memory.copy<u8>(dst, path);
+  }
+
+  *(buf + path.length) = 0;
+  return buf;
+}
+
+fn map_errno(): error {
+  let e: i32 = libc.errno();
+  if (e == libc.EEXIST)
+    return error.already_exists;
+
+  if (e == libc.ENOENT)
+    return error.not_found;
+
+  if (e == libc.EACCES)
+    return error.permission_denied;
+
+  return error.invalid_arg;
+}
+
+fn free_names(names: vector<string>*): void {
+  while (true) {
+    let s: ?string = names.pop();
+    if (s) |v| {
+      v.free();
+    } else {
+      break;
+    }
+  }
+
+  names.free();
+}
+
+public {
+  fn mkdir(path: slice<u8>): !void {
+    let c: u8* = try to_cstr(path);
+    let rc: i32 = libc.mkdir(c, 493);
+    let e: error = map_errno();
+    heap.free<u8>(c);
+
+    if (rc != 0)
+      return e;
+  }
+
+  fn remove(path: slice<u8>): !void {
+    let c: u8* = try to_cstr(path);
+    let rc: i32 = libc.unlink(c);
+    let e: error = map_errno();
+    heap.free<u8>(c);
+
+    if (rc != 0)
+      return e;
+  }
+
+  fn rmdir(path: slice<u8>): !void {
+    let c: u8* = try to_cstr(path);
+    let rc: i32 = libc.rmdir(c);
+    let e: error = map_errno();
+    heap.free<u8>(c);
+
+    if (rc != 0)
+      return e;
+  }
+
+  fn rename(oldpath: slice<u8>, newpath: slice<u8>): !void {
+    let a: u8* = try to_cstr(oldpath);
+    errdefer heap.free<u8>(a);
+    let b: u8* = try to_cstr(newpath);
+    errdefer heap.free<u8>(b);
+
+    let rc: i32 = libc.rename(a, b);
+    let e: error = map_errno();
+    heap.free<u8>(a);
+    heap.free<u8>(b);
+
+    if (rc != 0)
+      return e;
+  }
+
+  fn exists(path: slice<u8>): !bool {
+    let c: u8* = try to_cstr(path);
+    let fd: i32 = libc.open(c, libc.O_RDONLY, 0);
+    let e: i32 = libc.errno();
+    heap.free<u8>(c);
+
+    if (fd >= 0) {
+      libc.close(fd);
+      return true;
+    }
+
+    if (e == libc.ENOENT)
+      return false;
+
+    if (e == libc.EEXIST)
+      return error.already_exists;
+
+    if (e == libc.EACCES)
+      return error.permission_denied;
+
+    return error.invalid_arg;
+  }
+
+  fn cwd(): !string {
+    let n: usize = 256;
+    while (true) {
+      let buf: u8* = try heap.alloc<u8>(n);
+      let p: u8* = libc.getcwd(buf, n);
+      if (p != 0 as u8*) {
+        let len: usize = libc.strlen(buf);
+        let out: string = try string.from(slice<u8>{ data: buf, length: len });
+        heap.free<u8>(buf);
+        return out;
+      }
+
+      let e: i32 = libc.errno();
+      heap.free<u8>(buf);
+      if (e != libc.ERANGE)
+        return map_errno();
+
+      n = n * 2;
+      if (n > 65536)
+        return error.out_of_memory;
+    }
+  }
+
+  fn file_size(path: slice<u8>): !u64 {
+    let f: file = try file.open_read(path);
+    errdefer f.close();
+    let n: u64 = try f.size();
+    f.close();
+    return n;
+  }
+
+  fn is_dir(path: slice<u8>): !bool {
+    let c: u8* = try to_cstr(path);
+    let fd: i32 = libc.open(c, libc.O_RDONLY, 0);
+    let open_err: i32 = libc.errno();
+    if (fd < 0) {
+      heap.free<u8>(c);
+      if (open_err == libc.ENOENT)
+        return error.not_found;
+
+      if (open_err == libc.EACCES)
+        return error.permission_denied;
+
+      return error.invalid_arg;
+    }
+
+    heap.free<u8>(c);
+    let b: u8 = 0;
+    let n: isize = libc.read(fd, &b, 1);
+    let read_err: i32 = libc.errno();
+    libc.close(fd);
+
+    if (n < 0 && read_err == libc.EISDIR)
+      return true;
+
+    return false;
+  }
+
+  fn read_dir(path: slice<u8>): !vector<string> {
+    // Returns owned file names (no "." / ".."). Caller frees each entry,
+    // then the vector: `while (out.pop()) |s| { s.free(); }` + `out.free()`.
+    // dirent layout (Linux x86_64): d_type u8 @18, d_name NUL @19.
+    let c: u8* = try to_cstr(path);
+    errdefer heap.free<u8>(c);
+    let dir: u8* = libc.opendir(c);
+    if (dir == 0 as u8*) {
+      let e: error = map_errno();
+      heap.free<u8>(c);
+      return e;
+    }
+
+    heap.free<u8>(c);
+    let out: vector<string> = vector<string>.new();
+    errdefer free_names(&out);
+
+    while (true) {
+      let ent: u8* = libc.readdir(dir);
+      if (ent == 0 as u8*)
+        break;
+
+      let name_ptr: u8* = ent + 19;
+      let name_len: usize = libc.strlen(name_ptr);
+      let name: slice<u8> = slice<u8>{ data: name_ptr, length: name_len };
+      let is_dot: bool = memory.equal(name, ".");
+      let is_dotdot: bool = memory.equal(name, "..");
+      if (!is_dot && !is_dotdot) {
+        let owned: string = try string.from(name);
+        errdefer owned.free();
+        try out.push(owned);
+      }
+    }
+
+    libc.closedir(dir);
+    return out;
+  }
+}

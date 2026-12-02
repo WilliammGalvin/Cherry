@@ -1,0 +1,46 @@
+@import core.slice.{ slice };
+@import io.stream.{ stream, stderr };
+@import io.print.{ eprintln_to };
+
+public {
+  const DEBUG: i32 = 0;
+  const INFO: i32 = 1;
+  const WARN: i32 = 2;
+  const ERROR: i32 = 3;
+
+  fn level_name(level: i32): slice<u8> {
+    if (level <= DEBUG)
+      return "DEBUG";
+
+    if (level == INFO)
+      return "INFO";
+
+    if (level == WARN)
+      return "WARN";
+
+    return "ERROR";
+  }
+
+  fn log(level: i32, msg: slice<u8>): !void {
+    let out: stream = stderr();
+    try out.write_all(level_name(level));
+    try out.write_all(": ");
+    try eprintln_to(out, msg);
+  }
+
+  fn debug(msg: slice<u8>): !void {
+    try log(DEBUG, msg);
+  }
+
+  fn info(msg: slice<u8>): !void {
+    try log(INFO, msg);
+  }
+
+  fn warn(msg: slice<u8>): !void {
+    try log(WARN, msg);
+  }
+
+  fn err(msg: slice<u8>): !void {
+    try log(ERROR, msg);
+  }
+}

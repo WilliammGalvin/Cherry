@@ -1,0 +1,84 @@
+@import core.slice.{ slice };
+@import text.string.{ string, string_view };
+
+public {
+  fn basename(p: string_view): string_view {
+    if (p.length == 0)
+      return p;
+
+    let end: usize = p.length;
+    while (end > 1 && *(p.data + (end - 1)) == '/')
+      end -= 1;
+
+    let i: usize = end;
+    while (i > 0 && *(p.data + (i - 1)) != '/')
+      i -= 1;
+
+    return p.sub(i, end);
+  }
+
+  fn dirname(p: string_view): string_view {
+    if (p.length == 0)
+      return ".";
+
+    let end: usize = p.length;
+    while (end > 1 && *(p.data + (end - 1)) == '/')
+      end -= 1;
+
+    let i: usize = end;
+    while (i > 0 && *(p.data + (i - 1)) != '/')
+      i -= 1;
+
+    if (i == 0)
+      return ".";
+
+    if (i == 1)
+      return "/";
+
+    let j: usize = i - 1;
+    while (j > 1 && *(p.data + (j - 1)) == '/')
+      j -= 1;
+
+    return p.sub(0, j);
+  }
+
+  fn extension(p: string_view): string_view {
+    let base: string_view = basename(p);
+    let i: usize = base.length;
+    while (i > 0) {
+      i -= 1;
+      let c: u8 = *(base.data + i);
+      if (c == '/')
+        break;
+
+      if (c == '.') {
+        if (i == 0)
+          return base.sub(base.length, base.length);
+
+        return base.sub(i + 1, base.length);
+      }
+    }
+
+    return base.sub(base.length, base.length);
+  }
+
+  fn join(a: string_view, b: string_view): !string {
+    if (a.length == 0)
+      return string.from(b);
+
+    if (b.length == 0)
+      return string.from(a);
+
+    if (*(b.data) == '/')
+      return string.from(b);
+
+    let out: string = string.new();
+    errdefer out.free();
+    try out.append(a);
+    if (*(a.data + (a.length - 1)) != '/')
+      try out.push('/');
+
+    try out.append(b);
+    return out;
+  }
+}

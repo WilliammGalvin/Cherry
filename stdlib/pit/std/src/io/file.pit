@@ -1,0 +1,89 @@
+@import sys.libc;
+@import alloc.heap;
+@import core.slice.{ slice };
+@import core.memory;
+@import io.stream.{ stream };
+
+fn to_cstr(path: slice<u8>): !u8* {
+  let buf: u8* = try heap.alloc<u8>(path.length + 1);
+  errdefer heap.free<u8>(buf);
+  if (path.length != 0) {
+    let dst: slice<u8> = slice<u8>{ data: buf, length: path.length };
+    memory.copy<u8>(dst, path);
+  }
+
+  *(buf + path.length) = 0;
+  return buf;
+}
+
+struct file {
+  fd: i32;
+}
+
+impl file {
+  public {
+    fn open(path: slice<u8>, flags: i32): !file {
+      let c: u8* = try to_cstr(path);
+      errdefer heap.free<u8>(c);
+      let fd: i32 = libc.open(c, flags, 420);
+      heap.free<u8>(c);
+
+      if (fd < 0)
+        return error.not_found;
+
+      return file{ fd: fd };
+    }
+
+    fn open_read(path: slice<u8>): !file {
+      return file.open(path, libc.O_RDONLY);
+    }
+
+    fn create(path: slice<u8>): !file {
+      return file.open(path, libc.O_WRONLY + libc.O_CREAT + libc.O_TRUNC);
+    }
+
+    fn close(self): void {
+      libc.close(self.fd);
+    }
+
+    fn as_stream(self): stream {
+      return stream{ fd: self.fd };
+    }
+
+    fn read(self, buf: slice<u8>): !usize {
+      return self.as_stream().read(buf);
+    }
+
+    fn write_all(self, data: slice<u8>): !void {
+      try self.as_stream().write_all(data);
+    }
+
+    fn seek(self, offset: i64, whence: i32): !void {
+      if (libc.lseek(self.fd, offset, whence) < 0)
+        return error.invalid_arg;
+    }
+
+    fn tell(self): !u64 {
+      let off: i64 = libc.lseek(self.fd, 0, libc.SEEK_CUR);
+      if (off < 0)
+        return error.invalid_arg;
+
+      return off as u64;
+    }
+
+    fn size(self): !u64 {
+      let cur: i64 = libc.lseek(self.fd, 0, libc.SEEK_CUR);
+      if (cur < 0)
+        return error.invalid_arg;
+
+      let end: i64 = libc.lseek(self.fd, 0, libc.SEEK_END);
+      if (end < 0)
+        return error.invalid_arg;
+
+      if (libc.lseek(self.fd, cur, libc.SEEK_SET) < 0)
+        return error.invalid_arg;
+
+      return end as u64;
+    }
+  }
+}

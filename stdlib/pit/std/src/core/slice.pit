@@ -22,8 +22,15 @@ impl<T> slice<T> {
       return *(self.data + i);
     }
 
+    fn require(self, i: usize): T {
+      if (i >= self.length)
+        panic("slice index is out of bounds");
+
+      return *(self.data + i);
+    }
+
     fn get_or(self, i: usize, fallback: T): T {
-      return self.at(i) ?? fallback;
+      return self.get(i) ?? fallback;
     }
 
     fn set(self, i: usize, value: T): void {
@@ -49,6 +56,78 @@ impl<T> slice<T> {
         return none;
 
       return *(self.data + (self.length - 1));
+    }
+
+    fn reverse(self): void {
+      if (self.length < 2)
+        return;
+
+      let i: usize = 0;
+      let j: usize = self.length - 1;
+      while (i < j) {
+        let tmp: T = *(self.data + i);
+        *(self.data + i) = *(self.data + j);
+        *(self.data + j) = tmp;
+        i += 1;
+        j -= 1;
+      }
+    }
+
+    fn contains(self, value: T): bool {
+      let i: usize = 0;
+      while (i < self.length) {
+        if (*(self.data + i) == value)
+          return true;
+
+        i += 1;
+      }
+
+      return false;
+    }
+
+    fn index_of(self, value: T): ?usize {
+      let i: usize = 0;
+      while (i < self.length) {
+        if (*(self.data + i) == value)
+          return i;
+
+        i += 1;
+      }
+
+      return none;
+    }
+
+    fn sort(self): void {
+      let i: usize = 1;
+      while (i < self.length) {
+        let v: T = *(self.data + i);
+        let j: usize = i;
+        while (j > 0 && v < *(self.data + (j - 1))) {
+          *(self.data + j) = *(self.data + (j - 1));
+          j -= 1;
+        }
+
+        *(self.data + j) = v;
+        i += 1;
+      }
+    }
+
+    fn binary_search(self, value: T): ?usize {
+      let lo: usize = 0;
+      let hi: usize = self.length;
+      while (lo < hi) {
+        let mid: usize = lo + (hi - lo) / 2;
+        let v: T = *(self.data + mid);
+        if (v == value)
+          return mid;
+
+        if (v < value)
+          lo = mid + 1;
+        else
+          hi = mid;
+      }
+
+      return none;
     }
   }
 }

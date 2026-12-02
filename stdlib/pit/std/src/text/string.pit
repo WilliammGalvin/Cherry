@@ -1,5 +1,6 @@
 @import collections.vector.{ vector };
 @import core.slice.{ slice };
+@import core.char;
 @import core.memory;
 
 public {
@@ -59,12 +60,16 @@ impl string {
       return self.bytes.length == 0;
     }
 
-    fn get(self, i: usize): u8 {
+    fn get(self, i: usize): ?u8 {
       return self.as_view().get(i);
     }
 
+    fn require(self, i: usize): u8 {
+      return self.as_view().require(i);
+    }
+
     fn at(self, i: usize): ?u8 {
-      return self.as_view().at(i);
+      return self.get(i);
     }
 
     fn as_view(self): string_view {
@@ -118,6 +123,10 @@ impl string {
     fn free(self: string*): void {
       self.bytes.free();
     }
+
+    fn clone(self): !string {
+      return string.from(self.as_view());
+    }
   }
 }
 
@@ -165,5 +174,189 @@ public {
     }
 
     return none;
+  }
+
+  fn clone(s: string_view): !string {
+    return string.from(s);
+  }
+
+  fn parse_int(s: string_view): ?i64 {
+    if (s.length == 0)
+      return none;
+
+    let i: usize = 0;
+    let neg: bool = false;
+    let first: u8 = *(s.data);
+    if (first == '+') {
+      i = 1;
+    } else if (first == '-') {
+      neg = true;
+      i = 1;
+    }
+
+    if (i >= s.length)
+      return none;
+
+    let out: i64 = 0;
+    while (i < s.length) {
+      let d: ?u8 = char.digit_value(*(s.data + i), 10);
+      if (d) |v| {
+        let limit: i64 = 9223372036854775807;
+        let max_digit: i64 = 7;
+        if (neg) {
+          max_digit = 8;
+        }
+
+        if (out > limit / 10)
+          return none;
+
+        if (out == limit / 10 && (v as i64) > max_digit)
+          return none;
+
+        out = out * 10 + (v as i64);
+      } else {
+        return none;
+      }
+
+      i += 1;
+    }
+
+    if (neg)
+      return -out;
+
+    return out;
+  }
+
+  fn from_uint(n: u64): !string {
+    let buf: u8[20];
+    let i: usize = 20;
+    let v: u64 = n;
+    while (true) {
+      i -= 1;
+      buf[i] = (48 + (v % 10)) as u8;
+      v /= 10;
+
+      if (v == 0)
+        break;
+    }
+
+    let s: string = string.new();
+    errdefer s.free();
+    try s.append(slice<u8>{ data: &buf[i], length: 20 - i });
+    return s;
+  }
+
+  fn from_int(n: i64): !string {
+    if (n < 0) {
+      let mag: u64 = ((-(n + 1)) as u64) + 1;
+      let tail: string = try from_uint(mag);
+      errdefer tail.free();
+      let out: string = string.new();
+      errdefer out.free();
+      try out.push('-');
+      try out.append(tail.as_view());
+      tail.free();
+      return out;
+    }
+
+    return from_uint(n as u64);
+  }
+
+  fn trim_start(s: string_view): string_view {
+    let i: usize = 0;
+    while (i < s.length && char.is_space(*(s.data + i)))
+      i += 1;
+
+    return s.sub(i, s.length);
+  }
+
+  fn trim_end(s: string_view): string_view {
+    let n: usize = s.length;
+    while (n > 0 && char.is_space(*(s.data + (n - 1))))
+      n -= 1;
+
+    return s.sub(0, n);
+  }
+
+  fn trim(s: string_view): string_view {
+    return trim_end(trim_start(s));
+  }
+
+  fn to_upper_copy(s: string_view): !string {
+    let out: string = string.new();
+    errdefer out.free();
+    let i: usize = 0;
+    while (i < s.length) {
+      try out.push(char.to_upper(*(s.data + i)));
+      i += 1;
+    }
+
+    return out;
+  }
+
+  fn to_lower_copy(s: string_view): !string {
+    let out: string = string.new();
+    errdefer out.free();
+    let i: usize = 0;
+    while (i < s.length) {
+      try out.push(char.to_lower(*(s.data + i)));
+      i += 1;
+    }
+
+    return out;
+  }
+
+  fn split_byte(s: string_view, delim: u8): !vector<string_view> {
+    // Views borrow `s`; keep `s` alive while the result is used.
+    let out: vector<string_view> = vector<string_view>.new();
+    errdefer out.free();
+    let start: usize = 0;
+    let i: usize = 0;
+    while (i < s.length) {
+      if (*(s.data + i) == delim) {
+        try out.push(s.sub(start, i));
+        start = i + 1;
+      }
+
+      i += 1;
+    }
+
+    try out.push(s.sub(start, s.length));
+    return out;
+  }
+
+  fn join(parts: slice<string_view>, sep: string_view): !string {
+    let out: string = string.new();
+    errdefer out.free();
+    let i: usize = 0;
+    while (i < parts.length) {
+      if (i != 0)
+        try out.append(sep);
+
+      try out.append(*(parts.data + i));
+      i += 1;
+    }
+
+    return out;
+  }
+
+  fn replace(s: string_view, from: string_view, to: string_view): !string {
+    if (from.length == 0)
+      return string.from(s);
+
+    let out: string = string.new();
+    errdefer out.free();
+    let i: usize = 0;
+    while (i < s.length) {
+      if (i + from.length <= s.length && memory.equal(s.sub(i, i + from.length), from)) {
+        try out.append(to);
+        i += from.length;
+      } else {
+        try out.push(*(s.data + i));
+        i += 1;
+      }
+    }
+
+    return out;
   }
 }

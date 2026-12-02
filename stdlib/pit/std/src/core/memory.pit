@@ -14,7 +14,7 @@ public {
     if (dst.length != src.length)
       panic("move: length mismatch");
 
-    libc.memmove(dst.data as u8*, src.data as u*, dst.length * @size_of(T));
+    libc.memmove(dst.data as u8*, src.data as u8*, dst.length * @size_of(T));
   }
 
   fn fill<T>(dst: slice<T>, value: T): void {
@@ -40,5 +40,37 @@ public {
       return false;
 
     return libc.memcmp(a.data, b.data, a.length) == 0;
+  }
+
+  fn equal_values<T>(a: slice<T>, b: slice<T>): bool {
+    if (a.length != b.length)
+      return false;
+
+    let i: usize = 0;
+    while (i < a.length) {
+      if (*(a.data + i) != *(b.data + i))
+        return false;
+
+      i += 1;
+    }
+
+    return true;
+  }
+
+  fn compare(a: slice<u8>, b: slice<u8>): i32 {
+    let n: usize = a.length;
+    if (b.length < n)
+      n = b.length;
+
+    if (n != 0 && libc.memcmp(a.data, b.data, n) != 0)
+      return libc.memcmp(a.data, b.data, n);
+
+    if (a.length < b.length)
+      return -1;
+
+    if (a.length > b.length)
+      return 1;
+
+    return 0;
   }
 }

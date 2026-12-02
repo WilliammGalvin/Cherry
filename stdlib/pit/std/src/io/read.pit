@@ -36,7 +36,7 @@ public {
     }
 
     let n: usize = line.size();
-    if (n > 0 && line.get(n - 1) == '\r')
+    if (n > 0 && line.require(n - 1) == '\r')
       line.truncate(n - 1);
 
     return line;

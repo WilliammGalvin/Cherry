@@ -27,4 +27,39 @@ public {
 
     return value;
   }
+
+  fn abs<T>(v: T): T {
+    if (v < (0 as T))
+      return -v;
+
+    return v;
+  }
+
+  fn div_ceil<T>(a: T, b: T): T {
+    if (b == (0 as T))
+      panic("div_ceil: division by zero");
+
+    return (a + b - (1 as T)) / b;
+  }
+
+  fn pow<T>(base: T, exp: usize): T {
+    let out: T = 1 as T;
+    let i: usize = 0;
+    while (i < exp) {
+      out = out * base;
+      i += 1;
+    }
+
+    return out;
+  }
+
+  fn sign<T>(v: T): i32 {
+    if (v < (0 as T))
+      return -1;
+
+    if ((0 as T) < v)
+      return 1;
+
+    return 0;
+  }
 }

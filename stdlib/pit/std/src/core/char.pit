@@ -46,6 +46,9 @@ public {
   }
 
   fn digit_value(c: u8, base: u8): ?u8 {
+    if (base < 2 || base > 36)
+      return none;
+
     let v: u8 = 0;
     if (is_digit(c))
       v = c - '0';

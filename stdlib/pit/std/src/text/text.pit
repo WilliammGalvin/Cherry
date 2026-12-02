@@ -1,4 +1,7 @@
 public {
   @import text.string.{ string, string_view };
   @import text.string.{ equals, starts_with, ends_with, find_byte, find };
+  @import text.string.{ clone, parse_int, from_int, from_uint };
+  @import text.string.{ trim, trim_start, trim_end, to_upper_copy, to_lower_copy };
+  @import text.string.{ split_byte, join, replace };
 }

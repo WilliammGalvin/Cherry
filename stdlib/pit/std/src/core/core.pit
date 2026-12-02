@@ -3,6 +3,6 @@ public {
   @import core.char;
 
   @import core.slice.{ slice };
-  @import core.math.{ min, max, clamp };
-  @import core.error.{ panic, assert };
+  @import core.math.{ min, max, clamp, abs, div_ceil, pow, sign };
+  @import core.error.{ panic, assert, to_string };
 }

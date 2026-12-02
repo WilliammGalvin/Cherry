@@ -1,3 +1,9 @@
 public {
   @import os.args;
+  @import os.env;
+  @import os.process;
+  @import os.path;
+  @import os.fs;
+  @import os.time;
+  @import os.rand;
 }

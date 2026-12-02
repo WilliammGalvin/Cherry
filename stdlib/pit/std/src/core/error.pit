@@ -1,4 +1,5 @@
 @import sys.libc;
+@import core.slice.{ slice };
 
 public {
   error {
@@ -7,21 +8,54 @@ public {
     interrupted,
     end_of_stream,
     invalid_input,
+    not_found,
+    permission_denied,
+    already_exists,
+    invalid_arg,
+    overflow,
+    out_of_range,
+    broken_pipe,
   }
 
-  fn panic(msg: u8*): void {
-    write_err("panic: ".data);
+  fn panic(msg: slice<u8>): void {
+    write_err("panic: ");
     write_err(msg);
-    write_err("\n".data);
+    write_err("\n");
     libc.abort();
   }
 
-  fn assert(cond: bool, msg: u8*): void {
+  fn assert(cond: bool, msg: slice<u8>): void {
     if (!cond)
       panic(msg);
   }
+
+  fn to_string(e: error): slice<u8> {
+    if (e == error.out_of_memory)
+      return "out of memory";
+    if (e == error.closed)
+      return "closed";
+    if (e == error.interrupted)
+      return "interrupted";
+    if (e == error.end_of_stream)
+      return "end of stream";
+    if (e == error.invalid_input)
+      return "invalid input";
+    if (e == error.not_found)
+      return "not found";
+    if (e == error.permission_denied)
+      return "permission denied";
+    if (e == error.already_exists)
+      return "already exists";
+    if (e == error.invalid_arg)
+      return "invalid argument";
+    if (e == error.overflow)
+      return "overflow";
+    if (e == error.out_of_range)
+      return "out of range";
+    return "broken pipe";
+  }
 }
 
-fn write_err(s: u8*): void {
-  libc.write(libc.STDERR, s, libc.strlen(s));
+fn write_err(s: slice<u8>): void {
+  libc.write(libc.STDERR, s.data, s.length);
 }

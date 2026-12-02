@@ -3,6 +3,17 @@ public {
   const STDOUT: i32 = 1;
   const STDERR: i32 = 2;
 
+  const O_RDONLY: i32 = 0;
+  const O_WRONLY: i32 = 1;
+  const O_RDWR: i32 = 2;
+  const O_CREAT: i32 = 64;
+  const O_TRUNC: i32 = 512;
+  const O_APPEND: i32 = 1024;
+
+  const SEEK_SET: i32 = 0;
+  const SEEK_CUR: i32 = 1;
+  const SEEK_END: i32 = 2;
+
   extern {
     fn write(fd: i32, buf: u8*, len: usize): isize;
     fn read(fd: i32, buf: u8*, len: usize): isize;
@@ -18,7 +29,48 @@ public {
 
     fn strlen(s: u8*): usize;
 
+    fn open(path: u8*, flags: i32, mode: i32): i32;
+    fn close(fd: i32): i32;
+    fn lseek(fd: i32, offset: i64, whence: i32): i64;
+
+    fn mkdir(path: u8*, mode: i32): i32;
+    fn unlink(path: u8*): i32;
+    fn rmdir(path: u8*): i32;
+    fn rename(oldpath: u8*, newpath: u8*): i32;
+    fn getcwd(buf: u8*, size: usize): u8*;
+
+    fn opendir(path: u8*): u8*;
+    fn readdir(dir: u8*): u8*;
+    fn closedir(dir: u8*): i32;
+
+    fn clock_gettime(clk: i32, ts: u8*): i32;
+    fn nanosleep(req: u8*, rem: u8*): i32;
+    fn getrandom(buf: u8*, len: usize, flags: u32): isize;
+
+    fn getenv(name: u8*): u8*;
+
+    fn __errno_location(): i32*;
+
     fn abort(): void;
     fn exit(code: i32): void;
   }
-}
+
+  const ENOENT: i32 = 2;
+  const EEXIST: i32 = 17;
+  const EACCES: i32 = 13;
+  const ENOTDIR: i32 = 20;
+  const EINVAL: i32 = 22;
+  const ERANGE: i32 = 34;
+  const EISDIR: i32 = 21;
+
+  const EINTR: i32 = 4;
+
+  const CLOCK_REALTIME: i32 = 0;
+  const CLOCK_MONOTONIC: i32 = 1;
+
+  const DT_DIR: u8 = 4;
+  const DT_REG: u8 = 8;
+
+  fn errno(): i32 {
+    return *__errno_location();
+  }

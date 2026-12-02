@@ -1,3 +1,5 @@
 public {
   @import alloc.heap;
+  @import alloc.arena.{ arena };
+  @import alloc.fixed.{ fixed_buffer };
 }

@@ -1,0 +1,85 @@
+@import alloc.heap;
+
+fn align_up(n: usize, a: usize): usize {
+  return (n + a - 1) / a * a;
+}
+
+struct arena {
+  buf: u8*;
+  length: usize;
+  capacity: usize;
+}
+
+impl arena {
+  public {
+    fn new(): arena {
+      return arena{ buf: 0 as u8*, length: 0, capacity: 0 };
+    }
+
+    fn with_capacity(n: usize): !arena {
+      let a: arena = arena.new();
+      try a.reserve(n);
+      return a;
+    }
+
+    fn size(self): usize {
+      return self.length;
+    }
+
+    fn capacity(self): usize {
+      return self.capacity;
+    }
+
+    fn reserve(self: arena*, n: usize): !void {
+      if (n <= self.capacity)
+        return;
+
+      self.buf = try heap.resize<u8>(self.buf, n);
+      self.capacity = n;
+    }
+
+    fn alloc<T>(self: arena*, count: usize): !T* {
+      let size: usize = @size_of(T);
+      // 8-byte alignment covers all primitives and pointers for 1.0.
+      // Zero-sized types still burn 1 byte so each alloc is distinct.
+      let bytes: usize = count * size;
+      if (size != 0 && count != 0 && bytes / size != count)
+        return error.out_of_memory;
+
+      if (bytes == 0)
+        bytes = 1;
+
+      let start: usize = align_up(self.length, 8);
+      let end: usize = start + bytes;
+      if (end < start)
+        return error.out_of_memory;
+
+      if (end > self.capacity) {
+        let target: usize = end;
+        let doubled: usize = self.capacity * 2;
+        if (self.capacity != 0 && doubled >= self.capacity && doubled > target)
+          target = doubled;
+
+        if (target < 64)
+          target = 64;
+
+        try self.reserve(target);
+      }
+
+      let p: u8* = self.buf + start;
+      self.length = end;
+      return p as T*;
+    }
+
+    fn reset(self: arena*): void {
+      self.length = 0;
+    }
+
+    fn free(self: arena*): void {
+      heap.free<u8>(self.buf);
+      self.buf = 0 as u8*;
+      self.length = 0;
+      self.capacity = 0;
+    }
+  }
+}

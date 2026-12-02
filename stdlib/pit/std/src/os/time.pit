@@ -1,0 +1,49 @@
+@import sys.libc;
+
+fn write_ts(buf: u8*, sec: i64, nsec: i64): void {
+  *(buf as i64*) = sec;
+  *((buf + 8) as i64*) = nsec;
+}
+
+fn read_ts(buf: u8*): u64 {
+  let sec: i64 = *(buf as i64*);
+  let nsec: i64 = *((buf + 8) as i64*);
+  return (sec as u64) * 1000000000 + (nsec as u64);
+}
+
+public {
+  fn monotonic_nanos(): !u64 {
+    let raw: u8[16];
+    let ts: u8* = &raw[0];
+    if (libc.clock_gettime(libc.CLOCK_MONOTONIC, ts) != 0)
+      return error.invalid_arg;
+
+    return read_ts(ts);
+  }
+
+  fn sleep_nanos(ns: u64): !void {
+    let req: u8[16];
+    let rem: u8[16];
+    write_ts(&req[0], (ns / 1000000000) as i64, (ns % 1000000000) as i64);
+
+    while (true) {
+      if (libc.nanosleep(&req[0], &rem[0]) == 0)
+        return;
+
+      if (libc.errno() != libc.EINTR)
+        return error.invalid_arg;
+
+      // Resume with remaining time.
+      let s: i64 = *((&rem[0] + 0) as i64*);
+      let n: i64 = *((&rem[0] + 8) as i64*);
+      write_ts(&req[0], s, n);
+    }
+  }
+
+  fn sleep_millis(ms: u64): !void {
+    if (ms > 18446744073709)
+      return error.overflow;
+
+    try sleep_nanos(ms * 1000000);
+  }
+}

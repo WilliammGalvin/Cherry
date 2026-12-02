@@ -1,5 +1,8 @@
 public {
   @import io.stream.{ stream, stdin, stdout, stderr };
+  @import io.file.{ file };
+  @import io.log;
   @import io.print.{ print, println, eprint, eprintln, print_int, print_uint };
+  @import io.print.{ print_to, println_to, print_int_to, print_uint_to };
   @import io.read.{ read_byte, read_line, read_all };
 }
