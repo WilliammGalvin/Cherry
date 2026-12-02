@@ -24,6 +24,8 @@ inline std::optional<def_kind> top_level_def_kind(ast::node_tag tag) {
     return def_kind::static_;
   case ast::node_tag::const_decl:
     return def_kind::const_;
+  case ast::node_tag::let_decl:
+    return def_kind::const_;
   case ast::node_tag::type_alias:
     return def_kind::type_alias;
   case ast::node_tag::error_decl:

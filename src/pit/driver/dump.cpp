@@ -38,6 +38,8 @@ std::string_view node_tag_name(pit::ast::node_tag tag) {
     return "const_decl";
   case node_tag::var_decl:
     return "var_decl";
+  case node_tag::let_decl:
+    return "let_decl";
   case node_tag::assign:
     return "assign";
   case node_tag::expr_stmt:

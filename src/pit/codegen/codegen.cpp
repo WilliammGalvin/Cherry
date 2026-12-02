@@ -225,7 +225,16 @@ private:
   std::vector<std::string> _env_names;
   std::vector<llvm::Type *> _env_types;
   std::unordered_map<std::string, std::vector<impl_entry>> _impls;
-  std::unordered_map<std::string, llvm::Function *> _methods;
+  struct method_entry {
+    llvm::Function *fn{nullptr};
+    bool takes_receiver{false};
+  };
+
+  struct method_callee {
+    llvm::Function *fn{nullptr};
+    bool takes_receiver{false};
+  };
+  std::unordered_map<std::string, method_entry> _methods;
   std::vector<method_job> _method_queue;
 
   struct env_guard {
@@ -302,6 +311,8 @@ private:
   };
   std::vector<deferred_action> _defer_stack;
   std::vector<loop_info> _loops;
+  llvm::Type *_cur_ret_ty{nullptr};
+  std::string _cur_fn_name;
   std::uint32_t _string_counter{0};
   std::uint32_t _err_unit{0};
   node_id _err_node{node_id::none};
@@ -323,16 +334,29 @@ private:
   llvm::Type *builtin_type(std::string_view name) {
     if (name == "void")
       return llvm::Type::getVoidTy(_ctx);
+    if (name == "i8")
+      return llvm::Type::getInt8Ty(_ctx);
+    if (name == "i16" || name == "u16")
+      return llvm::Type::getInt16Ty(_ctx);
     if (name == "i32")
       return llvm::Type::getInt32Ty(_ctx);
     if (name == "i64")
       return llvm::Type::getInt64Ty(_ctx);
+    if (name == "i128" || name == "u128")
+      return llvm::Type::getInt128Ty(_ctx);
     if (name == "u32")
       return llvm::Type::getInt32Ty(_ctx);
     if (name == "u64")
       return llvm::Type::getInt64Ty(_ctx);
     if (name == "u8")
       return llvm::Type::getInt8Ty(_ctx);
+    if (name == "isize" || name == "usize") {
+      // Pointer-sized: 64 bits natively, 32 bits on wasm32.
+      const bool is64 =
+          !llvm::Triple(_mod->getTargetTriple()).isArch32Bit();
+      return is64 ? llvm::Type::getInt64Ty(_ctx)
+                  : llvm::Type::getInt32Ty(_ctx);
+    }
     if (name == "f32")
       return llvm::Type::getFloatTy(_ctx);
     if (name == "f64")
@@ -535,14 +559,14 @@ private:
     return true;
   }
 
-  llvm::Function *get_or_declare_method(llvm::StructType *receiver,
-                                        const std::string &method_name,
-                                        std::string &error) {
+  method_callee get_or_declare_method(llvm::StructType *receiver,
+                                          const std::string &method_name,
+                                          std::string &error) {
     _err_node = node_id::none;
     const auto identity = _struct_layouts.find(receiver);
     if (identity == _struct_layouts.end()) {
       error = "internal error: unknown struct layout";
-      return nullptr;
+      return method_callee{};
     }
     const struct_entry entry = identity->second.entry;
     const std::vector<llvm::Type *> receiver_args = identity->second.args;
@@ -552,13 +576,13 @@ private:
 
     const auto memo = _methods.find(fn_name);
     if (memo != _methods.end())
-      return memo->second;
+      return method_callee{memo->second.fn, memo->second.takes_receiver};
 
     const auto impls = _impls.find(struct_name);
     if (impls == _impls.end()) {
       error = "unknown method '" + method_name + "' for struct '" + struct_name +
               "'";
-      return nullptr;
+      return method_callee{};
     }
 
     for (const impl_entry &impl : impls->second) {
@@ -579,7 +603,7 @@ private:
       const auto fe = tree->extra<ast::fn_extra>(tree->lhs_extra(method));
       if (!tree->range<node_id>(fe.generic_params).empty()) {
         error = "generic methods are not supported yet";
-        return nullptr;
+        return method_callee{};
       }
 
       std::vector<llvm::Type *> env(impl.generic_names.size(), nullptr);
@@ -590,12 +614,24 @@ private:
         if (bound == nullptr) {
           error = "cannot infer generic arguments for method '" + method_name +
                   "'";
-          return nullptr;
+          return method_callee{};
         }
       }
 
-      // Receiver convention: bare `self` takes the value, a declared
-      // pointer type takes the address.
+      // A leading bare `self` or a first parameter named `self` takes
+      // the receiver; anything else is an associated function.
+      bool takes_receiver = false;
+      {
+        bool first = true;
+        for (node_id pm : tree->range<node_id>(fe.params)) {
+          if (first &&
+              (tree->tag(pm) == node_tag::self_param ||
+               spelling(tree->main_token(pm)) == "self"))
+            takes_receiver = true;
+          first = false;
+        }
+      }
+
       std::vector<llvm::Type *> param_types;
       bool first = true;
       for (node_id pm : tree->range<node_id>(fe.params)) {
@@ -605,42 +641,140 @@ private:
           llvm::Type *pt =
               lower_type_node(tree->lhs(pm), impl.generic_names, env, error);
           if (pt == nullptr)
-            return nullptr;
+            return method_callee{};
           param_types.push_back(pt);
         }
         first = false;
-      }
-      if (param_types.empty()) {
-        error = "method '" + method_name + "' is missing 'self'";
-        return nullptr;
       }
 
       llvm::Type *ret = llvm::Type::getVoidTy(_ctx);
       if (fe.return_type != node_id::none) {
         ret = lower_type_node(fe.return_type, impl.generic_names, env, error);
         if (ret == nullptr)
-          return nullptr;
+          return method_callee{};
       }
 
       llvm::FunctionType *fn_ty =
           llvm::FunctionType::get(ret, param_types, /*isVarArg=*/false);
       llvm::Function *fn = llvm::Function::Create(
           fn_ty, llvm::Function::ExternalLinkage, fn_name, _mod);
-      _methods[fn_name] = fn;
+      _methods[fn_name] = method_entry{fn, takes_receiver};
       _method_queue.push_back(method_job{fn, impl.unit, method,
                                          impl.generic_names, env});
-      return fn;
+      return method_callee{fn, takes_receiver};
     }
 
     error = "unknown method '" + method_name + "' for struct '" + struct_name +
             "'";
-    return nullptr;
+    return method_callee{};
+  }
+
+  llvm::Value *emit_arg_value(node_id arg, llvm::Function *fn, std::size_t i,
+                             const std::string &name, llvm::IRBuilder<> &builder,
+                             std::string &error) {
+    _err_node = arg;
+    llvm::Type *param_ty = fn->getFunctionType()->getParamType(
+        static_cast<std::uint32_t>(i));
+    if (_cur.tree->tag(arg) == node_tag::none_literal) {
+      llvm::Value *v = emit_none(arg, param_ty, builder, error);
+      if (v == nullptr)
+        return nullptr;
+      return v;
+    }
+    if (_cur.tree->tag(arg) == node_tag::error_value) {
+      llvm::Value *v = emit_error_value(arg, param_ty, builder, error);
+      if (v == nullptr)
+        return nullptr;
+      return v;
+    }
+    if (_cur.tree->tag(arg) == node_tag::string_literal &&
+        is_u8_slice(param_ty)) {
+      return emit_string_slice(arg, param_ty, builder, error);
+    }
+    llvm::Value *v = emit_value(arg, builder, error);
+    if (v == nullptr)
+      return nullptr;
+    v = cast_int(v, param_ty, error);
+    if (v == nullptr) {
+      error += " in argument " + std::to_string(i) + " of '" + name + "'";
+      return nullptr;
+    }
+    return v;
+  }
+
+  llvm::Value *emit_static_call(node_id n, node_id callee,
+                                llvm::StructType *struct_type,
+                                llvm::IRBuilder<> &builder,
+                                std::string &error) {
+    _err_node = n;
+    const std::string method(spelling(_cur.tree->main_token(callee)));
+    const method_callee found =
+        get_or_declare_method(struct_type, method, error);
+    if (found.fn == nullptr)
+      return nullptr;
+    if (found.takes_receiver) {
+      error = "method '" + method + "' needs a receiver value";
+      return nullptr;
+    }
+
+    const auto arg_range =
+        _cur.tree->range<node_id>(_cur.tree->extra<ast::call_extra>(
+                                              _cur.tree->rhs_extra(n)).args);
+    std::vector<node_id> arg_nodes;
+    for (node_id a : arg_range)
+      arg_nodes.push_back(a);
+    if (arg_nodes.size() != found.fn->arg_size()) {
+      error = "wrong number of arguments in call to '" + method + "'";
+      return nullptr;
+    }
+    std::vector<llvm::Value *> call_args;
+    for (std::size_t i = 0; i < arg_nodes.size(); ++i) {
+      llvm::Value *v =
+          emit_arg_value(arg_nodes[i], found.fn, i, method, builder, error);
+      if (v == nullptr)
+        return nullptr;
+      call_args.push_back(v);
+    }
+    return builder.CreateCall(found.fn, call_args);
   }
 
   llvm::Value *emit_method_call(node_id n, node_id callee,
                                 llvm::IRBuilder<> &builder,
                                 std::string &error) {
     _err_node = n;
+    const node_id base_node = _cur.tree->lhs(callee);
+    const auto base_tag = _cur.tree->tag(base_node);
+    // Associated function on an explicit type: `Type.m()` / `V<T>.m()`.
+    if (base_tag == node_tag::type_name || base_tag == node_tag::type_generic) {
+      llvm::Type *resolved = lower_type_node(base_node, {}, {}, error);
+      if (resolved == nullptr)
+        return nullptr;
+      auto *struct_type =
+          llvm::dyn_cast<llvm::StructType>(resolved);
+      if (struct_type == nullptr) {
+        error = "cannot call an associated function on a non-struct type";
+        return nullptr;
+      }
+      return emit_static_call(n, callee, struct_type, builder, error);
+    }
+    // Bare `Name.m()`: a value if a local is in scope, else a static call.
+    if (base_tag == node_tag::identifier) {
+      const std::string base_name(spelling(_cur.tree->main_token(base_node)));
+      if (lookup(base_name) == nullptr) {
+        const auto found_struct = _structs.find(base_name);
+        if (found_struct != _structs.end()) {
+          if (generic_count_of(found_struct->second) != 0) {
+            error = "generic struct '" + base_name + "' needs arguments";
+            return nullptr;
+          }
+          llvm::StructType *struct_type =
+              instantiate_struct(found_struct->second, {}, error);
+          if (struct_type == nullptr)
+            return nullptr;
+          return emit_static_call(n, callee, struct_type, builder, error);
+        }
+      }
+    }
     address receiver;
     if (!emit_address(_cur.tree->lhs(callee), builder, error, receiver))
       return nullptr;
@@ -650,9 +784,20 @@ private:
       return nullptr;
     }
     const std::string method(spelling(_cur.tree->main_token(callee)));
-    llvm::Function *fn = get_or_declare_method(struct_type, method, error);
+    const method_callee resolved =
+        get_or_declare_method(struct_type, method, error);
+    llvm::Function *fn = resolved.fn;
     if (fn == nullptr)
       return nullptr;
+    if (!resolved.takes_receiver) {
+      error = "cannot call associated function '" + method +
+              "' on a value; use Type." + method + "()";
+      return nullptr;
+    }
+    if (fn->arg_size() == 0) {
+      error = "internal error: method has no receiver";
+      return nullptr;
+    }
 
     const auto arg_range =
         _cur.tree->range<node_id>(_cur.tree->extra<ast::call_extra>(
@@ -673,28 +818,10 @@ private:
       call_args.push_back(builder.CreateLoad(receiver.pointee, receiver.ptr));
     }
     for (std::size_t i = 0; i < arg_nodes.size(); ++i) {
-      llvm::Value *v = nullptr;
-      if (_cur.tree->tag(arg_nodes[i]) == node_tag::none_literal) {
-        v = emit_none(arg_nodes[i],
-                      fn->getFunctionType()->getParamType(
-                          static_cast<std::uint32_t>(i + 1)),
-                      builder, error);
-        if (v == nullptr)
-          return nullptr;
-        call_args.push_back(v);
-        continue;
-      }
-      v = emit_value(arg_nodes[i], builder, error);
+      llvm::Value *v =
+          emit_arg_value(arg_nodes[i], fn, i + 1, method, builder, error);
       if (v == nullptr)
         return nullptr;
-      v = cast_int(v,
-                 fn->getFunctionType()->getParamType(
-                     static_cast<std::uint32_t>(i + 1)),
-                 error);
-      if (v == nullptr) {
-        error += " in argument of method '" + method + "'";
-        return nullptr;
-      }
       call_args.push_back(v);
     }
     return builder.CreateCall(fn, call_args);
@@ -711,6 +838,8 @@ private:
         llvm::BasicBlock::Create(_ctx, "entry", job.fn);
     llvm::IRBuilder<> builder(entry);
     _builder_ptr = &builder;
+    _cur_ret_ty = job.fn->getReturnType();
+    _cur_fn_name = name;
     scope_frame function_scope(*this);
 
     std::uint32_t i = 0;
@@ -1075,6 +1204,8 @@ private:
         llvm::BasicBlock::Create(_ctx, "entry", llvm_fn);
     llvm::IRBuilder<> builder(entry);
     _builder_ptr = &builder;
+    _cur_ret_ty = llvm_fn->getReturnType();
+    _cur_fn_name = name;
     scope_frame function_scope(*this);
 
     // Parameters become allocas so identifiers uniformly load from slots.
@@ -1192,6 +1323,16 @@ private:
         builder.CreateRet(ev);
         return true;
       }
+      if (_cur.tree->tag(value) == node_tag::string_literal &&
+          is_u8_slice(ret_ty)) {
+        llvm::Value *sv = emit_string_slice(value, ret_ty, builder, error);
+        if (sv == nullptr)
+          return false;
+        if (!_defer_stack.empty() && !emit_deferred(builder, false, error))
+          return false;
+        builder.CreateRet(sv);
+        return true;
+      }
       if (_cur.tree->tag(value) == node_tag::try_expr && ret_is_eu &&
           ret_payload->isVoidTy()) {
         // `return try f();` in a `!void` function: propagate or succeed.
@@ -1242,12 +1383,25 @@ private:
       return emit_value(value, builder, error) != nullptr;
     }
     case node_tag::const_decl:
-    case node_tag::var_decl: {
+    case node_tag::var_decl:
+    case node_tag::let_decl: {
       const std::string name(spelling_of(stmt));
       const auto init = _cur.tree->rhs(stmt);
-      if (init == node_id::none) {
+      if (init == node_id::none && _cur.tree->tag(stmt) != node_tag::let_decl) {
         error = "local '" + name + "' is missing an initializer";
         return false;
+      }
+      if (init == node_id::none) {
+        llvm::Type *uty = resolve_type(_cur.tree->lhs(stmt), error);
+        if (uty == nullptr || uty->isVoidTy()) {
+          error = "unsupported local type for '" + name + "'";
+          return false;
+        }
+        llvm::AllocaInst *uslot = builder.CreateAlloca(uty, nullptr, name);
+        if (!declare(name, uslot, _cur.tree->lhs(stmt),
+                     llvm::dyn_cast<llvm::StructType>(uty), error))
+          return false;
+        return true;
       }
       // Untyped bindings infer the type from the initializer.
       llvm::Type *ty = nullptr;
@@ -1279,6 +1433,18 @@ private:
           return false;
         return true;
       }
+      if (_cur.tree->tag(init) == node_tag::string_literal &&
+          is_u8_slice(ty)) {
+        llvm::Value *v = emit_string_slice(init, ty, builder, error);
+        if (v == nullptr)
+          return false;
+        llvm::AllocaInst *slot = builder.CreateAlloca(ty, nullptr, name);
+        builder.CreateStore(v, slot);
+        if (!declare(name, slot, _cur.tree->lhs(stmt),
+                     llvm::dyn_cast<llvm::StructType>(ty), error))
+          return false;
+        return true;
+      }
       llvm::Value *v = emit_value(init, builder, error);
       if (v == nullptr)
         return false;
@@ -1297,7 +1463,9 @@ private:
     case node_tag::assign: {
       const auto target = _cur.tree->lhs(stmt);
       const auto value = _cur.tree->rhs(stmt);
-      if (_cur.tree->tag(target) == node_tag::field_access) {
+      if (_cur.tree->tag(target) == node_tag::field_access ||
+          _cur.tree->tag(target) == node_tag::index ||
+          _cur.tree->tag(target) == node_tag::deref) {
         address addr;
         if (!emit_address(target, builder, error, addr))
           return false;
@@ -1306,6 +1474,22 @@ private:
           if (nv == nullptr)
             return false;
           builder.CreateStore(nv, addr.ptr);
+          return true;
+        }
+        if (_cur.tree->tag(value) == node_tag::error_value) {
+          llvm::Value *ev = emit_error_value(value, addr.pointee, builder, error);
+          if (ev == nullptr)
+            return false;
+          builder.CreateStore(ev, addr.ptr);
+          return true;
+        }
+        if (_cur.tree->tag(value) == node_tag::string_literal &&
+            is_u8_slice(addr.pointee)) {
+          llvm::Value *sv =
+              emit_string_slice(value, addr.pointee, builder, error);
+          if (sv == nullptr)
+            return false;
+          builder.CreateStore(sv, addr.ptr);
           return true;
         }
         llvm::Value *v = emit_value(value, builder, error);
@@ -1331,6 +1515,23 @@ private:
         if (nv == nullptr)
           return false;
         builder.CreateStore(nv, slot->slot);
+        return true;
+      }
+      if (_cur.tree->tag(value) == node_tag::error_value) {
+        llvm::Value *ev =
+            emit_error_value(value, slot->slot->getAllocatedType(), builder, error);
+        if (ev == nullptr)
+          return false;
+        builder.CreateStore(ev, slot->slot);
+        return true;
+      }
+      if (_cur.tree->tag(value) == node_tag::string_literal &&
+          is_u8_slice(slot->slot->getAllocatedType())) {
+        llvm::Value *sv = emit_string_slice(
+            value, slot->slot->getAllocatedType(), builder, error);
+        if (sv == nullptr)
+          return false;
+        builder.CreateStore(sv, slot->slot);
         return true;
       }
       llvm::Value *v = emit_value(value, builder, error);
@@ -1500,6 +1701,174 @@ private:
     }
   }
 
+  bool is_u8_slice(llvm::Type *type) {
+    auto *struct_type = llvm::dyn_cast<llvm::StructType>(type);
+    if (struct_type == nullptr)
+      return false;
+    const auto found = _struct_layouts.find(struct_type);
+    if (found == _struct_layouts.end() || found->second.args.size() != 1)
+      return false;
+    if (found->second.args[0] != llvm::Type::getInt8Ty(_ctx))
+      return false;
+    return struct_name_of(found->second.entry) == "slice";
+  }
+
+  llvm::Type *static_llvm_type(node_id n) {
+    const auto tag = _cur.tree->tag(n);
+    if (tag == node_tag::identifier) {
+      const std::string name(spelling_of(n));
+      const scope_entry *slot = lookup(name);
+      if (slot == nullptr || slot->type_node == node_id::none)
+        return nullptr;
+      std::string error;
+      return lower_type_node(slot->type_node, _env_names, _env_types, error);
+    }
+    if (tag == node_tag::field_access) {
+      llvm::StructType *base = static_struct_of(_cur.tree->lhs(n));
+      if (base == nullptr)
+        return nullptr;
+      const auto layout = _struct_layouts.find(base);
+      if (layout == _struct_layouts.end())
+        return nullptr;
+      std::uint32_t index = 0;
+      std::string error;
+      if (!field_index(base, spelling_of(n), index, error))
+        return nullptr;
+      return base->getElementType(index);
+    }
+    return nullptr;
+  }
+
+  llvm::StructType *static_struct_of(node_id n) {
+    const auto tag = _cur.tree->tag(n);
+    if (tag == node_tag::identifier) {
+      const std::string name(spelling_of(n));
+      const scope_entry *slot = lookup(name);
+      if (slot == nullptr || slot->type_node == node_id::none)
+        return nullptr;
+      std::string error;
+      llvm::Type *ty =
+          lower_type_node(slot->type_node, _env_names, _env_types, error);
+      if (ty == nullptr)
+        return nullptr;
+      if (auto *st = llvm::dyn_cast<llvm::StructType>(ty))
+        return st;
+      if (!ty->isPointerTy())
+        return nullptr;
+      std::string error2;
+      llvm::Type *elem = lower_type_node(_cur.tree->lhs(slot->type_node),
+                                         _env_names, _env_types, error2);
+      return llvm::dyn_cast<llvm::StructType>(elem);
+    }
+    if (tag == node_tag::field_access) {
+      llvm::StructType *base = static_struct_of(_cur.tree->lhs(n));
+      if (base == nullptr)
+        return nullptr;
+      const auto layout = _struct_layouts.find(base);
+      if (layout == _struct_layouts.end())
+        return nullptr;
+      std::uint32_t index = 0;
+      std::string error;
+      if (!field_index(base, spelling_of(n), index, error))
+        return nullptr;
+      llvm::Type *ft = base->getElementType(index);
+      if (auto *st = llvm::dyn_cast<llvm::StructType>(ft))
+        return st;
+      return nullptr;
+    }
+    return nullptr;
+  }
+
+  llvm::Type *static_pointee_of(node_id n) {
+    const auto tag = _cur.tree->tag(n);
+    if (tag == node_tag::identifier) {
+      const std::string name(spelling_of(n));
+      const scope_entry *slot = lookup(name);
+      if (slot == nullptr)
+        return nullptr;
+      if (_cur.tree->tag(slot->type_node) != node_tag::type_pointer)
+        return nullptr;
+      std::string error;
+      return lower_type_node(_cur.tree->lhs(slot->type_node), _env_names,
+                             _env_types, error);
+    }
+    if (tag == node_tag::field_access) {
+      llvm::StructType *base = static_struct_of(_cur.tree->lhs(n));
+      if (base == nullptr)
+        return nullptr;
+      const auto layout = _struct_layouts.find(base);
+      if (layout == _struct_layouts.end())
+        return nullptr;
+      std::uint32_t index = 0;
+      std::string error;
+      if (!field_index(base, spelling_of(n), index, error))
+        return nullptr;
+      const node_id fnode =
+          layout->second.field_type_nodes[static_cast<std::size_t>(index)];
+      unit_guard guard(*this, layout->second.entry.unit);
+      if (_cur.tree->tag(fnode) != node_tag::type_pointer)
+        return nullptr;
+      return lower_type_node(_cur.tree->lhs(fnode),
+                             layout->second.generic_names,
+                             layout->second.args, error);
+    }
+    if (tag == node_tag::add || tag == node_tag::sub) {
+      if (llvm::Type *elem = static_pointee_of(_cur.tree->lhs(n)))
+        return elem;
+      return static_pointee_of(_cur.tree->rhs(n));
+    }
+    return nullptr;
+  }
+
+  // Pointer arithmetic value: returns the advanced pointer and the
+  // static element type. Operands must be identifier/field pointers
+  // (or nested arithmetic); anything else must be bound first.
+  bool emit_ptr_arith(node_id n, llvm::IRBuilder<> &builder, std::string &error,
+                      llvm::Value *&ptr, llvm::Type *&elem) {
+    _err_node = n;
+    llvm::Value *lhs = emit_value(_cur.tree->lhs(n), builder, error);
+    if (lhs == nullptr)
+      return false;
+    llvm::Value *rhs = emit_value(_cur.tree->rhs(n), builder, error);
+    if (rhs == nullptr)
+      return false;
+    const bool lhs_ptr = lhs->getType()->isPointerTy();
+    const bool rhs_ptr = rhs->getType()->isPointerTy();
+    llvm::Value *base = nullptr;
+    llvm::Value *index = nullptr;
+    node_id base_node = node_id::none;
+    bool negate = false;
+    if (lhs_ptr && !rhs_ptr) {
+      base = lhs;
+      index = rhs;
+      base_node = _cur.tree->lhs(n);
+      negate = _cur.tree->tag(n) != node_tag::add;
+    } else if (!lhs_ptr && rhs_ptr && _cur.tree->tag(n) == node_tag::add) {
+      base = rhs;
+      index = lhs;
+      base_node = _cur.tree->rhs(n);
+    } else {
+      error = "pointer arithmetic needs + or - with an integer offset";
+      return false;
+    }
+    elem = static_pointee_of(base_node);
+    if (elem == nullptr) {
+      error = "cannot determine the element type here; bind the pointer first";
+      return false;
+    }
+    if (!index->getType()->isIntegerTy()) {
+      error = "pointer offset must be an integer";
+      return false;
+    }
+    if (negate) {
+      llvm::Value *zero =
+          llvm::ConstantInt::get(index->getType(), 0, /*isSigned=*/true);
+      index = builder.CreateSub(zero, index);
+    }
+    ptr = builder.CreateInBoundsGEP(elem, base, index);
+    return true;
+  }
+
   bool field_index(llvm::StructType *type, std::string_view name,
                      std::uint32_t &index, std::string &error) {
     const auto found = _struct_layouts.find(type);
@@ -1520,6 +1889,15 @@ private:
   // Lower the pointee of a `*T` type node. The caller guarantees the
   // node is a pointer; a null return always carries an error, except when
   // the pointee lowers to a non-struct (which is a user error too).
+  // Lower the element of a `*T` type node (no struct requirement).
+  llvm::Type *lower_pointee(node_id type_node,
+                            const std::vector<std::string> &names,
+                            const std::vector<llvm::Type *> &args,
+                            std::string &error) {
+    _err_node = type_node;
+    return lower_type_node(_cur.tree->lhs(type_node), names, args, error);
+  }
+
   llvm::StructType *struct_behind_pointer(node_id type_node,
                                           const std::vector<std::string> &names,
                                           const std::vector<llvm::Type *> &args,
@@ -1553,14 +1931,18 @@ private:
         as_struct = llvm::dyn_cast<llvm::StructType>(pointee);
       llvm::Value *ptr = slot->slot;
       // Auto-deref: a `*S` local behaves like `S` for field navigation.
+      // Other pointers (e.g. `*u8`) stay untouched for indexing/arithmetic.
       if (as_struct == nullptr && pointee->isPointerTy() &&
           _cur.tree->tag(slot->type_node) == node_tag::type_pointer) {
-        as_struct = struct_behind_pointer(slot->type_node, _env_names,
-                                          _env_types, error);
-        if (as_struct == nullptr)
+        llvm::Type *elem = lower_pointee(slot->type_node, _env_names,
+                                         _env_types, error);
+        if (elem == nullptr)
           return false;
-        ptr = builder.CreateLoad(pointee, slot->slot);
-        pointee = as_struct;
+        if (auto *struct_elem = llvm::dyn_cast<llvm::StructType>(elem)) {
+          as_struct = struct_elem;
+          ptr = builder.CreateLoad(pointee, slot->slot);
+          pointee = as_struct;
+        }
       }
       out = address{ptr, pointee, as_struct};
       return true;
@@ -1590,18 +1972,87 @@ private:
           if (layout->second.entry.unit < _units.size()) {
             unit_guard guard(*this, layout->second.entry.unit);
             if (_cur.tree->tag(fnode) == node_tag::type_pointer) {
-              field_struct = struct_behind_pointer(
+              llvm::Type *elem = lower_pointee(
                   fnode, layout->second.generic_names, layout->second.args,
                   error);
-              if (field_struct == nullptr)
+              if (elem == nullptr)
                 return false;
-              ptr = builder.CreateLoad(field_type, ptr);
-              field_type = field_struct;
+              if (auto *struct_elem = llvm::dyn_cast<llvm::StructType>(elem)) {
+                field_struct = struct_elem;
+                ptr = builder.CreateLoad(field_type, ptr);
+                field_type = field_struct;
+              }
             }
           }
         }
       }
       out = address{ptr, field_type, field_struct};
+      return true;
+    }
+    case node_tag::index: {
+      const node_id base_node = _cur.tree->lhs(n);
+      llvm::Value *index_value = emit_value(_cur.tree->rhs(n), builder, error);
+      if (index_value == nullptr)
+        return false;
+      if (!index_value->getType()->isIntegerTy()) {
+        error = "array index must be an integer";
+        return false;
+      }
+      address base;
+      if (!emit_address(base_node, builder, error, base))
+        return false;
+      if (auto *array_type = llvm::dyn_cast<llvm::ArrayType>(base.pointee)) {
+        llvm::Type *elem = array_type->getElementType();
+        llvm::Value *zero =
+            llvm::ConstantInt::get(llvm::Type::getInt32Ty(_ctx), 0);
+        llvm::Value *ptr = builder.CreateInBoundsGEP(
+            array_type, base.ptr, {zero, index_value});
+        out = address{ptr, elem, llvm::dyn_cast<llvm::StructType>(elem)};
+        return true;
+      }
+      if (base.as_struct != nullptr) {
+        llvm::Value *ptr =
+            builder.CreateInBoundsGEP(base.as_struct, base.ptr, index_value);
+        out = address{ptr, base.as_struct, base.as_struct};
+        return true;
+      }
+      if (base.pointee->isPointerTy()) {
+        llvm::Type *elem = static_pointee_of(base_node);
+        if (elem == nullptr) {
+          error = "cannot index here; bind the pointer first";
+          return false;
+        }
+        llvm::Value *ptr = builder.CreateLoad(base.pointee, base.ptr);
+        llvm::Value *at = builder.CreateInBoundsGEP(elem, ptr, index_value);
+        out = address{at, elem, llvm::dyn_cast<llvm::StructType>(elem)};
+        return true;
+      }
+      error = "cannot index a non-array value";
+      return false;
+    }
+    case node_tag::deref: {
+      const node_id target = _cur.tree->lhs(n);
+      const auto tag = _cur.tree->tag(target);
+      llvm::Value *ptr = nullptr;
+      llvm::Type *elem = nullptr;
+      if (tag == node_tag::identifier || tag == node_tag::field_access) {
+        address base;
+        if (!emit_address(target, builder, error, base))
+          return false;
+        ptr = builder.CreateLoad(base.pointee, base.ptr);
+        elem = static_pointee_of(target);
+        if (elem == nullptr) {
+          error = "cannot dereference here; bind the pointer first";
+          return false;
+        }
+      } else if (tag == node_tag::add || tag == node_tag::sub) {
+        if (!emit_ptr_arith(target, builder, error, ptr, elem))
+          return false;
+      } else {
+        error = "cannot dereference this expression";
+        return false;
+      }
+      out = address{ptr, elem, llvm::dyn_cast<llvm::StructType>(elem)};
       return true;
     }
     default:
@@ -1712,6 +2163,19 @@ private:
       return false;
     payload = found->second;
     return true;
+  }
+
+  bool emit_coalesce_control(node_id rhs, llvm::IRBuilder<> &builder,
+                               std::string &error) {
+    const auto tag = _cur.tree->tag(rhs);
+    if (tag != node_tag::return_stmt && tag != node_tag::break_stmt &&
+        tag != node_tag::continue_stmt)
+      return false;
+    if (_cur_ret_ty == nullptr) {
+      error = "cannot determine the enclosing function";
+      return false;
+    }
+    return emit_stmt(rhs, builder, _cur_ret_ty, _cur_fn_name, error);
   }
 
   llvm::Value *emit_null_union(llvm::Type *ty, llvm::IRBuilder<> &builder,
@@ -1859,10 +2323,13 @@ private:
       std::uint32_t index = 0;
       if (!field_index(struct_type, name, index, error))
         return nullptr;
+      llvm::Type *field_ty = struct_type->getElementType(index);
       llvm::Value *value = nullptr;
       if (_cur.tree->tag(_cur.tree->lhs(init)) == node_tag::none_literal) {
-        value = emit_none(_cur.tree->lhs(init),
-                          struct_type->getElementType(index), builder, error);
+        value = emit_none(_cur.tree->lhs(init), field_ty, builder, error);
+      } else if (_cur.tree->tag(_cur.tree->lhs(init)) == node_tag::string_literal &&
+                 is_u8_slice(field_ty)) {
+        value = emit_string_slice(_cur.tree->lhs(init), field_ty, builder, error);
       } else {
         value = emit_value(_cur.tree->lhs(init), builder, error);
       }
@@ -2099,6 +2566,44 @@ private:
     }
     case node_tag::struct_literal:
       return emit_struct_literal(n, builder, error);
+    case node_tag::cast: {
+      llvm::Value *v = emit_value(_cur.tree->lhs(n), builder, error);
+      if (v == nullptr)
+        return nullptr;
+      llvm::Type *to = lower_type_node(_cur.tree->rhs(n), {}, {}, error);
+      if (to == nullptr)
+        return nullptr;
+      if (v->getType() == to)
+        return v;
+      if (is_numeric_type(v->getType()) && is_numeric_type(to))
+        return cast_value(v, to, error);
+      if (v->getType()->isPointerTy() && to->isPointerTy())
+        return builder.CreateBitCast(v, to);
+      if (is_int_type(v->getType()) && to->isPointerTy())
+        return builder.CreateIntToPtr(v, to);
+      if (v->getType()->isPointerTy() && is_int_type(to))
+        return builder.CreatePtrToInt(v, to);
+      error = "cannot cast here";
+      return nullptr;
+    }
+    case node_tag::address_of: {
+      address addr;
+      if (!emit_address(_cur.tree->lhs(n), builder, error, addr))
+        return nullptr;
+      return addr.ptr;
+    }
+    case node_tag::deref: {
+      address addr;
+      if (!emit_address(n, builder, error, addr))
+        return nullptr;
+      return builder.CreateLoad(addr.pointee, addr.ptr);
+    }
+    case node_tag::index: {
+      address addr;
+      if (!emit_address(n, builder, error, addr))
+        return nullptr;
+      return builder.CreateLoad(addr.pointee, addr.ptr);
+    }
     case node_tag::try_expr:
       return emit_try(n, builder, error);
     case node_tag::error_value:
@@ -2133,6 +2638,15 @@ private:
       llvm::BasicBlock *lhs_bb = builder.GetInsertBlock();
       builder.CreateCondBr(has, merge_bb, rhs_bb);
       builder.SetInsertPoint(rhs_bb);
+      const auto rhs_tag = _cur.tree->tag(_cur.tree->rhs(n));
+      if (rhs_tag == node_tag::return_stmt ||
+          rhs_tag == node_tag::break_stmt ||
+          rhs_tag == node_tag::continue_stmt) {
+        if (!emit_coalesce_control(_cur.tree->rhs(n), builder, error))
+          return nullptr;
+        builder.SetInsertPoint(merge_bb);
+        return payload;
+      }
       llvm::Value *rhs = emit_value(_cur.tree->rhs(n), builder, error);
       if (rhs == nullptr)
         return nullptr;
@@ -2162,6 +2676,44 @@ private:
       llvm::Value *rhs = emit_value(_cur.tree->rhs(n), builder, error);
       if (rhs == nullptr)
         return nullptr;
+      const bool tag_is_add = _cur.tree->tag(n) == node_tag::add;
+      const bool tag_is_sub = _cur.tree->tag(n) == node_tag::sub;
+      const bool lhs_ptr = lhs->getType()->isPointerTy();
+      const bool rhs_ptr = rhs->getType()->isPointerTy();
+      if (lhs_ptr || rhs_ptr) {
+        node_id pnode = node_id::none;
+        llvm::Value *base = nullptr;
+        llvm::Value *index = nullptr;
+        bool negate = false;
+        if (lhs_ptr && !rhs_ptr && (tag_is_add || tag_is_sub)) {
+          base = lhs;
+          index = rhs;
+          pnode = _cur.tree->lhs(n);
+          negate = tag_is_sub;
+        } else if (!lhs_ptr && rhs_ptr && tag_is_add) {
+          base = rhs;
+          index = lhs;
+          pnode = _cur.tree->rhs(n);
+        } else {
+          error = "pointer arithmetic needs + or - with an integer offset";
+          return nullptr;
+        }
+        if (!index->getType()->isIntegerTy()) {
+          error = "pointer offset must be an integer";
+          return nullptr;
+        }
+        llvm::Type *elem = static_pointee_of(pnode);
+        if (elem == nullptr) {
+          error = "cannot determine the element type here; bind the pointer first";
+          return nullptr;
+        }
+        if (negate) {
+          llvm::Value *zero =
+              llvm::ConstantInt::get(index->getType(), 0, true);
+          index = builder.CreateSub(zero, index);
+        }
+        return builder.CreateInBoundsGEP(elem, base, index);
+      }
       if (!is_numeric_type(lhs->getType()) ||
           !is_numeric_type(rhs->getType())) {
         error = "arithmetic needs numbers";
@@ -2268,6 +2820,75 @@ private:
                                      {zero, zero});
   }
 
+  llvm::Value *emit_string_slice(node_id n, llvm::Type *slice_ty,
+                                 llvm::IRBuilder<> &builder,
+                                 std::string &error) {
+    _err_node = n;
+    auto *struct_type = llvm::dyn_cast<llvm::StructType>(slice_ty);
+    if (struct_type == nullptr || !is_u8_slice(struct_type)) {
+      error = "string literals need a u8 slice type";
+      return nullptr;
+    }
+    const auto raw = spelling(_cur.tree->main_token(n));
+    std::string cooked;
+    cooked.reserve(raw.size() + 1);
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+      if (raw[i] != '\\') {
+        cooked += raw[i];
+        continue;
+      }
+      if (++i >= raw.size()) {
+        error = "bad escape in string literal";
+        return nullptr;
+      }
+      switch (raw[i]) {
+      case 'n':
+        cooked += '\n';
+        break;
+      case 't':
+        cooked += '\t';
+        break;
+      case 'r':
+        cooked += '\r';
+        break;
+      case '0':
+        cooked += '\0';
+        break;
+      case '\\':
+        cooked += '\\';
+        break;
+      case '\'':
+        cooked += '\'';
+        break;
+      case '"':
+        cooked += '"';
+        break;
+      default:
+        error = "bad escape in string literal";
+        return nullptr;
+      }
+    }
+    llvm::Constant *data =
+        llvm::ConstantDataArray::getString(_ctx, cooked, true);
+    const std::string global_name =
+        "__str_" + std::to_string(_string_counter++);
+    auto *global = new llvm::GlobalVariable(
+        *_mod, data->getType(), true, llvm::GlobalValue::PrivateLinkage, data,
+        global_name);
+    global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    global->setAlignment(llvm::Align(1));
+    llvm::Value *zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(_ctx), 0);
+    llvm::Value *ptr = builder.CreateInBoundsGEP(global->getValueType(), global,
+                                                 {zero, zero});
+    llvm::Type *len_ty = struct_type->getElementType(1);
+    llvm::Value *len =
+        llvm::ConstantInt::get(len_ty, static_cast<std::uint64_t>(cooked.size()));
+    llvm::Value *slot = builder.CreateAlloca(struct_type, nullptr, "str.slice");
+    builder.CreateStore(ptr, builder.CreateStructGEP(struct_type, slot, 0u));
+    builder.CreateStore(len, builder.CreateStructGEP(struct_type, slot, 1u));
+    return builder.CreateLoad(struct_type, slot, "str.slice.val");
+  }
+
   llvm::Value *emit_call(node_id n, llvm::IRBuilder<> &builder,
                          std::string &error) {
     const auto callee_node = _cur.tree->lhs(n);
@@ -2298,6 +2919,27 @@ private:
         args.push_back(v);
         ++i;
         continue;
+      }
+      if (_cur.tree->tag(a) == node_tag::error_value) {
+        v = emit_error_value(a, callee->getFunctionType()->getParamType(i),
+                             builder, error);
+        if (v == nullptr)
+          return nullptr;
+        args.push_back(v);
+        ++i;
+        continue;
+      }
+      if (_cur.tree->tag(a) == node_tag::string_literal) {
+        llvm::Type *pty = callee->getFunctionType()->getParamType(i);
+        if (auto *pst = llvm::dyn_cast<llvm::StructType>(pty);
+            pst != nullptr && is_u8_slice(pst)) {
+          v = emit_string_slice(a, pty, builder, error);
+          if (v == nullptr)
+            return nullptr;
+          args.push_back(v);
+          ++i;
+          continue;
+        }
       }
       v = emit_value(a, builder, error);
       if (v == nullptr)

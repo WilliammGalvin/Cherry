@@ -42,6 +42,7 @@ enum class token_type : common::lexing::base_token_type {
   kw_errdefer,
   kw_defer,
   kw_error,
+  kw_as,
 
   // punctuation
   semi_colon,
@@ -85,6 +86,7 @@ enum class token_type : common::lexing::base_token_type {
   question,
   question_question,
   pipe,
+  ampersand,
 
   // special
   invalid,
@@ -114,6 +116,7 @@ inline constexpr std::array keyword_table = {
     keyword_entry{"errdefer", token_type::kw_errdefer},
     keyword_entry{"defer", token_type::kw_defer},
     keyword_entry{"error", token_type::kw_error},
+    keyword_entry{"as", token_type::kw_as},
     keyword_entry{"none", token_type::none_literal},
     keyword_entry{"true", token_type::boolean_literal_true},
     keyword_entry{"false", token_type::boolean_literal_false}};
@@ -187,6 +190,8 @@ constexpr std::string_view token_type_to_str(token_type type) noexcept {
     return "kw_defer";
   case token_type::kw_error:
     return "kw_error";
+  case token_type::kw_as:
+    return "kw_as";
   case token_type::semi_colon:
     return "semi_colon";
   case token_type::colon:
@@ -253,6 +258,8 @@ constexpr std::string_view token_type_to_str(token_type type) noexcept {
     return "question_question";
   case token_type::pipe:
     return "pipe";
+  case token_type::ampersand:
+    return "ampersand";
   case token_type::invalid:
     return "invalid";
   case token_type::eof:

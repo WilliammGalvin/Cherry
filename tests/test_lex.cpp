@@ -185,14 +185,21 @@ int test_symbols_comments_directives() {
     auto lx = make_lexer("/* nope", info);
     CHERRY_CHECK(!lx.lex());
   }
-  // Lone & is an error; && is fine.
+  // Lone & is address-of; && is logical and.
   {
-    common::io::source_info info;
-    auto lx = make_lexer("&", info);
-    CHERRY_CHECK(!lx.lex());
+    const auto amp = lex_types("&");
+    CHERRY_CHECK(amp.size() == 2);
+    if (amp.size() == 2)
+      CHERRY_CHECK(amp[0] == token_type::ampersand);
   }
   {
     CHERRY_CHECK(lex_types("&&").size() == 2);
+  }
+  {
+    const auto as = lex_types("as");
+    CHERRY_CHECK(as.size() == 2);
+    if (as.size() == 2)
+      CHERRY_CHECK(as[0] == token_type::kw_as);
   }
 
   return cherry_test::report("lex-symbols");

@@ -267,7 +267,8 @@ lexer::lex_result lexer::_lex_symbol() {
       _push_token(token_type::logical_and);
       return {};
     }
-    return std::unexpected{_error_here(lex_error_kind::unexpected_character)};
+    single(token_type::ampersand);
+    return {};
   }
   case '|': {
     const auto *second = _cursor.try_peek(1);

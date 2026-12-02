@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -81,6 +82,8 @@ private:
   ast::node_id parse_stmt();
   ast::node_id parse_local_decl();
   ast::node_id parse_assign_or_expr_stmt();
+  ast::node_id parse_cast();
+  ast::node_id parse_jump_operand();
   ast::node_id parse_if();
   ast::node_id parse_while();
   ast::node_id parse_for();
@@ -96,6 +99,7 @@ private:
   ast::node_id parse_error_value();
 
   bool starts_declaration() const noexcept;
+  std::optional<std::uint32_t> scan_generic_end(std::uint32_t i) const noexcept;
 };
 
 } // namespace pit::parse

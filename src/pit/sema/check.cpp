@@ -2,9 +2,11 @@
 #include <pit/sema/check.hpp>
 #include <pit/sema/node_layout.hpp>
 
+#include <charconv>
 #include <cstdint>
 #include <span>
 #include <string>
+#include <system_error>
 #include <unordered_map>
 #include <vector>
 
@@ -190,7 +192,7 @@ private:
         return;
       }
       const type_id got = infer(value);
-      if (!assignable(got, ret)) {
+      if (!assignable(got, ret) && !literal_compatible(value, ret)) {
         error(_tree.main_token(stmt),
               "cannot return " + _cx.type_name(got) + " from " +
                   _cx.type_name(ret) + " function");
@@ -201,7 +203,8 @@ private:
       (void)infer(_tree.lhs(stmt));
       return;
     case node_tag::const_decl:
-    case node_tag::var_decl: {
+    case node_tag::var_decl:
+    case node_tag::let_decl: {
       const token_id name_tok = _tree.main_token(stmt);
       const name_id name = intern_token(name_tok);
       if (!is_valid(name) || _locals.back().contains(name)) {
@@ -210,8 +213,20 @@ private:
       }
       const auto type_node = _tree.lhs(stmt);
       const auto init = _tree.rhs(stmt);
-      if (init == node_id::none) {
+      if (init == node_id::none && _tree.tag(stmt) != node_tag::let_decl) {
         error(name_tok, "local is missing an initializer");
+        return;
+      }
+      if (init == node_id::none) {
+        // `let x: T;` reserves uninitialized storage (e.g. buffers).
+        if (type_node == node_id::none) {
+          error(name_tok, "cannot infer the type of an uninitialized binding");
+          return;
+        }
+        const type_id declared_uninit = resolve_body_type(type_node);
+        if (is_error(declared_uninit))
+          return;
+        _locals.back()[name] = declared_uninit;
         return;
       }
       if (_tree.tag(init) == node_tag::error_value) {
@@ -259,7 +274,7 @@ private:
         declared = resolve_body_type(type_node);
         got = infer(init);
       }
-      if (!assignable(got, declared)) {
+      if (!assignable(got, declared) && !literal_compatible(init, declared)) {
         error(name_tok, "cannot initialize " + _cx.type_name(declared) +
                             " with " + _cx.type_name(got));
         return;
@@ -270,8 +285,10 @@ private:
     case node_tag::assign: {
       const auto target = _tree.lhs(stmt);
       const auto value = _tree.rhs(stmt);
-      if (_tree.tag(target) == node_tag::field_access) {
-        const type_id want = infer(target);
+      if (_tree.tag(target) == node_tag::field_access ||
+          _tree.tag(target) == node_tag::index ||
+          _tree.tag(target) == node_tag::deref) {
+        const type_id want = lvalue_type(target);
         if (_tree.tag(value) == node_tag::none_literal) {
           if (!is_error(want) && !_cx.types.is_optional(want)) {
             error(_tree.main_token(stmt),
@@ -291,7 +308,7 @@ private:
           return;
         }
         const type_id got = infer(value);
-        if (!assignable(got, want)) {
+        if (!assignable(got, want) && !literal_compatible(value, want)) {
           error(_tree.main_token(stmt),
                 "cannot assign " + _cx.type_name(got) + " to field of type " +
                     _cx.type_name(want));
@@ -324,7 +341,7 @@ private:
         return;
       }
       const type_id got = infer(value);
-      if (!assignable(got, *slot)) {
+      if (!assignable(got, *slot) && !literal_compatible(value, *slot)) {
         error(_tree.main_token(stmt),
               "cannot assign " + _cx.type_name(got) + " to " +
                   _cx.type_name(*slot));
@@ -539,12 +556,61 @@ private:
         return type_id::error;
       return _cx.types.error_union_of(inner);
     }
-    case node_tag::type_array:
-      error(_tree.main_token(n), "array types are not supported yet");
-      return type_id::error;
+    case node_tag::type_array: {
+      const type_id elem = resolve_body_type(layout::array_elem(_tree, n));
+      if (is_error(elem))
+        return type_id::error;
+      const auto len_node = layout::array_len(_tree, n);
+      if (_tree.tag(len_node) != node_tag::int_literal) {
+        error(_tree.main_token(n), "array length must be an integer literal");
+        return type_id::error;
+      }
+      const auto word = _text(_tree.main_token(len_node));
+      std::uint32_t len = 0;
+      const char *begin = word.data();
+      const auto res =
+          std::from_chars(begin, begin + word.size(), len);
+      if (res.ec != std::errc{} || res.ptr != begin + word.size()) {
+        error(_tree.main_token(n), "array length must be an integer literal");
+        return type_id::error;
+      }
+      return _cx.types.array_of(elem, len);
+    }
     default:
       error(_tree.main_token(n), "expected a type");
       return type_id::error;
+    }
+  }
+
+  // Untyped literals coerce to any matching kind; codegen checks ranges.
+  // String literals decay to `u8` slices (their length is known).
+  bool is_u8_slice(type_id t) {
+    if (!_cx.types.is_struct(t))
+      return false;
+    const type_info &ti = _cx.types.info(t);
+    const def &sd = _cx.defs.get(ti.def);
+    if (sd.name != _cx.names.intern("slice"))
+      return false;
+    const auto args = _cx.types.args(t);
+    if (args.size() != 1)
+      return false;
+    return args[0] == _cx.builtin_type(_cx.names.intern("u8"));
+  }
+
+  bool literal_compatible(node_id init, type_id want) {
+    if (is_error(want))
+      return true;
+    switch (_tree.tag(init)) {
+    case node_tag::int_literal:
+      return is_integer(want);
+    case node_tag::float_literal:
+      return is_float(want);
+    case node_tag::char_literal:
+      return is_integer(want);
+    case node_tag::string_literal:
+      return is_u8_slice(want);
+    default:
+      return false;
     }
   }
 
@@ -556,6 +622,42 @@ private:
       return true;
     error(tok, "unknown error '" + std::string(_text(tok)) + "'");
     return false;
+  }
+
+  // The type of an assignment target that is not a plain variable.
+  // Returns error on failure (after reporting).
+  type_id lvalue_type(node_id target) {
+    const auto tag = _tree.tag(target);
+    if (tag == node_tag::field_access)
+      return infer(target);
+    if (tag == node_tag::deref) {
+      const type_id inner = infer(_tree.lhs(target));
+      if (is_error(inner))
+        return type_id::error;
+      if (!_cx.types.is_pointer(inner)) {
+        error(_tree.main_token(target),
+              "cannot assign through a non-pointer");
+        return type_id::error;
+      }
+      return _cx.types.elem_of(inner);
+    }
+    if (tag == node_tag::index) {
+      const type_id base = infer(_tree.lhs(target));
+      const type_id idx = infer(_tree.rhs(target));
+      if (is_error(base) || is_error(idx))
+        return type_id::error;
+      if (!is_integer(idx)) {
+        error(_tree.main_token(target), "index must be an integer");
+        return type_id::error;
+      }
+      if (_cx.types.is_array(base))
+        return _cx.types.elem_of(base);
+      if (_cx.types.is_pointer(base))
+        return _cx.types.elem_of(base);
+      error(_tree.main_token(target), "cannot assign through a non-array");
+      return type_id::error;
+    }
+    return type_id::error;
   }
 
   const def *lookup_field(type_id struct_type, token_id field_tok) {
@@ -608,6 +710,63 @@ private:
             "unknown variable '" + std::string(_text(name_tok)) + "'");
       return type_id::error;
     }
+    case node_tag::cast: {
+      const type_id from = infer(_tree.lhs(n));
+      const type_id to = resolve_body_type(_tree.rhs(n));
+      if (is_error(from) || is_error(to))
+        return type_id::error;
+      const bool numeric = is_numeric(from) && is_numeric(to);
+      const bool ptr = _cx.types.is_pointer(from) && _cx.types.is_pointer(to);
+      const bool to_ptr =
+          is_integer(from) && _cx.types.is_pointer(to);
+      const bool of_ptr =
+          _cx.types.is_pointer(from) && is_integer(to);
+      if (!numeric && !ptr && !to_ptr && !of_ptr) {
+        error(_tree.main_token(n), "cannot cast " + _cx.type_name(from) +
+                                       " to " + _cx.type_name(to));
+        return type_id::error;
+      }
+      return to;
+    }
+    case node_tag::address_of: {
+      const node_id base = _tree.lhs(n);
+      const auto tag = _tree.tag(base);
+      if (tag != node_tag::identifier && tag != node_tag::field_access &&
+          tag != node_tag::index && tag != node_tag::deref) {
+        error(_tree.main_token(n), "cannot take the address of this value");
+        return type_id::error;
+      }
+      const type_id inner = infer(base);
+      if (is_error(inner))
+        return type_id::error;
+      return _cx.types.pointer_to(inner);
+    }
+    case node_tag::index: {
+      const type_id base = infer(_tree.lhs(n));
+      const type_id idx = infer(_tree.rhs(n));
+      if (is_error(base) || is_error(idx))
+        return type_id::error;
+      if (!is_integer(idx)) {
+        error(_tree.main_token(n), "index must be an integer");
+        return type_id::error;
+      }
+      if (_cx.types.is_array(base))
+        return _cx.types.elem_of(base);
+      if (_cx.types.is_pointer(base))
+        return _cx.types.elem_of(base);
+      error(_tree.main_token(n), "cannot index non-array value");
+      return type_id::error;
+    }
+    case node_tag::deref: {
+      const type_id inner = infer(_tree.lhs(n));
+      if (is_error(inner))
+        return type_id::error;
+      if (!_cx.types.is_pointer(inner)) {
+        error(_tree.main_token(n), "cannot dereference a non-pointer");
+        return type_id::error;
+      }
+      return _cx.types.elem_of(inner);
+    }
     case node_tag::neg: {
       const type_id inner = infer(_tree.lhs(n));
       if (!is_numeric(inner) && inner != type_id::error)
@@ -627,9 +786,27 @@ private:
     case node_tag::rem: {
       const type_id lhs = infer(_tree.lhs(n));
       const type_id rhs = infer(_tree.rhs(n));
+      if (is_error(lhs) || is_error(rhs))
+        return type_id::error;
+      const bool tag_is_add = _tree.tag(n) == node_tag::add;
+      const bool tag_is_sub = _tree.tag(n) == node_tag::sub;
+      const bool lhs_ptr = _cx.types.is_pointer(lhs);
+      const bool rhs_ptr = _cx.types.is_pointer(rhs);
+      if (lhs_ptr || rhs_ptr) {
+        // Pointer arithmetic: pointer +/- integer. Anything else
+        // (pointer-pointer, *, /, %) is rejected.
+        const bool ok_shape =
+            (tag_is_add || tag_is_sub) &&
+            ((lhs_ptr && is_integer(rhs)) || (rhs_ptr && is_integer(lhs)));
+        if (!ok_shape) {
+          error(_tree.main_token(n),
+                "pointer arithmetic needs + or - with an integer offset");
+          return type_id::error;
+        }
+        return lhs_ptr ? lhs : rhs;
+      }
       if (!is_numeric(lhs) || !is_numeric(rhs)) {
-        if (lhs != type_id::error && rhs != type_id::error)
-          error(_tree.main_token(n), "arithmetic needs numbers");
+        error(_tree.main_token(n), "arithmetic needs numbers");
         return type_id::error;
       }
       if (is_float(lhs) || is_float(rhs))
@@ -693,6 +870,46 @@ private:
       return _cx.types.info(inner).elem;
     }
     case node_tag::coalesce: {
+      const node_id co_lhs = _tree.lhs(n);
+      const node_id co_rhs = _tree.rhs(n);
+      const auto co_tag = _tree.tag(co_rhs);
+      if (co_tag == node_tag::return_stmt ||
+          co_tag == node_tag::break_stmt ||
+          co_tag == node_tag::continue_stmt) {
+        const type_id co_base = infer(co_lhs);
+        if (is_error(co_base))
+          return type_id::error;
+        if (!_cx.types.is_optional(co_base)) {
+          error(_tree.main_token(n), "left of ?? must be an optional");
+          return type_id::error;
+        }
+        if (co_tag == node_tag::break_stmt ||
+            co_tag == node_tag::continue_stmt) {
+          if (_loop_depth == 0) {
+            error(_tree.main_token(co_rhs),
+                  "break or continue outside of a loop");
+            return type_id::error;
+          }
+          return _cx.types.info(co_base).elem;
+        }
+        const node_id co_val = _tree.lhs(co_rhs);
+        if (co_val == node_id::none) {
+          bool ok = _fn_ret == type_id::void_ || is_error(_fn_ret);
+          if (!ok && _cx.types.is_error_union(_fn_ret))
+            ok = _cx.types.info(_fn_ret).elem == type_id::void_;
+          if (!ok)
+            error(_tree.main_token(co_rhs), "cannot return from here");
+          return _cx.types.info(co_base).elem;
+        }
+        const type_id co_got = infer(co_val);
+        if (!is_error(co_got) && !is_error(_fn_ret) &&
+            !assignable(co_got, _fn_ret)) {
+          error(_tree.main_token(co_val),
+                "cannot return " + _cx.type_name(co_got) + " from " +
+                    _cx.type_name(_fn_ret) + " function");
+        }
+        return _cx.types.info(co_base).elem;
+      }
       const type_id lhs = infer(_tree.lhs(n));
       const type_id rhs = infer(_tree.rhs(n));
       if (is_error(lhs) || is_error(rhs))
@@ -732,10 +949,153 @@ private:
     }
   }
 
+  const def *lookup_method(def_id struct_def, name_id method_name) {
+    for (std::uint32_t i = 1;
+         i < static_cast<std::uint32_t>(_cx.defs.end_id()); ++i) {
+      const def_id id = static_cast<def_id>(i);
+      const def &d = _cx.defs.get(id);
+      if (d.kind != def_kind::impl_ || d.file != _file)
+        continue;
+      const type_info &iti = _cx.types.info(d.type);
+      if (iti.def != struct_def)
+        continue;
+      for (const def &m : _cx.defs.slice(d.first_child, d.child_count)) {
+        if (m.kind == def_kind::fn && m.name == method_name)
+          return &m;
+      }
+    }
+    return nullptr;
+  }
+
+  bool method_takes_receiver(const def *method) {
+    if (method->child_count == 0)
+      return false;
+    const def &first = _cx.defs.get(method->first_child);
+    if (_tree.tag(first.decl) == node_tag::self_param)
+      return true;
+    return _cx.names.text(first.name) == "self";
+  }
+
+  type_id infer_static_call(node_id n, node_id type_node) {
+    const type_id st = resolve_body_type(type_node);
+    if (is_error(st))
+      return type_id::error;
+    if (!_cx.types.is_struct(st)) {
+      error(_tree.main_token(n),
+            "cannot call an associated function on a non-struct");
+      return type_id::error;
+    }
+    const type_info &bti = _cx.types.info(st);
+    const std::span<const type_id> struct_args =
+        bti.args_count == 0 ? std::span<const type_id>{}
+                            : _cx.types.args(st);
+    return infer_static_call_on(n, bti.def, struct_args);
+  }
+
+  type_id infer_static_call_on(node_id n, def_id struct_def,
+                               std::span<const type_id> struct_args) {
+    const auto callee = _tree.lhs(n);
+    const token_id method_tok = _tree.main_token(callee);
+    const name_id method_name = intern_token(method_tok);
+    const def &sd = _cx.defs.get(struct_def);
+
+    const def *method = lookup_method(struct_def, method_name);
+    if (method == nullptr) {
+      error(method_tok, "unknown method '" + std::string(_text(method_tok)) +
+                            "' for struct '" +
+                            std::string(_cx.names.text(sd.name)) + "'");
+      return type_id::error;
+    }
+    note_use(method_tok,
+             "method " + std::string(_text(method_tok)) + " of " +
+                 std::string(_cx.names.text(sd.name)));
+
+    if (method->generic_count != 0) {
+      error(method_tok, "generic methods are not supported yet");
+      return type_id::error;
+    }
+    if (method_takes_receiver(method)) {
+      error(_tree.main_token(n), "method '" + std::string(_text(method_tok)) +
+                                     "' needs a receiver value");
+      return type_id::error;
+    }
+
+    const auto arg_range =
+        _tree.extra<ast::call_extra>(_tree.rhs_extra(n)).args;
+    const auto args = _tree.range<node_id>(arg_range);
+
+    std::vector<type_id> expected;
+    for (const def &pm :
+         _cx.defs.slice(method->first_child, method->child_count)) {
+      if (pm.kind != def_kind::param)
+        continue;
+      type_id pt = pm.type;
+      if (!struct_args.empty())
+        pt = subst_type(pt, struct_args);
+      expected.push_back(pt);
+    }
+
+    if (args.size() != expected.size()) {
+      error(_tree.main_token(n), "wrong number of arguments in call");
+      return type_id::error;
+    }
+
+    std::size_t i = 0;
+    for (node_id a : args) {
+      if (_tree.tag(a) == node_tag::none_literal) {
+        if (!is_error(expected[i]) && !_cx.types.is_optional(expected[i]))
+          error(_tree.main_token(a), "none is not a valid argument");
+        ++i;
+        continue;
+      }
+      if (_tree.tag(a) == node_tag::error_value) {
+        if (!check_error_value(a)) {
+          ++i;
+          continue;
+        }
+        if (!is_error(expected[i]) && !_cx.types.is_error_union(expected[i]))
+          error(_tree.main_token(a), "an error is not a valid argument");
+        ++i;
+        continue;
+      }
+      const type_id got = infer(a);
+      if (!assignable(got, expected[i]) && !literal_compatible(a, expected[i])) {
+        error(_tree.main_token(a), "argument type mismatch in call");
+      }
+      ++i;
+    }
+
+    type_id ret = _cx.types.info(method->type).elem;
+    if (!struct_args.empty())
+      ret = subst_type(ret, struct_args);
+    return ret;
+  }
+
   type_id infer_method_call(node_id n) {
     const auto callee = _tree.lhs(n);
     const token_id method_tok = _tree.main_token(callee);
     const name_id method_name = intern_token(method_tok);
+
+    // Static call: `Type.method()` or `Type<Args>.method()`. A bare
+    // identifier resolves as a value first so locals shadow types.
+    if (_tree.tag(_tree.lhs(callee)) == node_tag::type_generic)
+      return infer_static_call(n, _tree.lhs(callee));
+    if (_tree.tag(_tree.lhs(callee)) == node_tag::identifier) {
+      const name_id base_name = intern_token(_tree.main_token(_tree.lhs(callee)));
+      if (lookup_local(base_name) == nullptr) {
+        const auto found = _scope.lookup(base_name);
+        if (found && _cx.defs.get(*found).kind == def_kind::struct_) {
+          const def &sd = _cx.defs.get(*found);
+          if (sd.generic_count != 0) {
+            const token_id base_tok = _tree.main_token(_tree.lhs(callee));
+          error(base_tok, "generic struct '" + std::string(_text(base_tok)) +
+                              "' used without arguments");
+            return type_id::error;
+          }
+          return infer_static_call_on(n, *found, {});
+        }
+      }
+    }
 
     const type_id base = infer(_tree.lhs(callee));
     if (is_error(base))
@@ -754,31 +1114,16 @@ private:
         bti.args_count == 0 ? std::span<const type_id>{}
                             : _cx.types.args(navigable);
 
-    const def *method = nullptr;
-    for (std::uint32_t i = 1;
-         i < static_cast<std::uint32_t>(_cx.defs.end_id()); ++i) {
-      const def_id id = static_cast<def_id>(i);
-      const def &d = _cx.defs.get(id);
-      if (d.kind != def_kind::impl_ || d.file != _file)
-        continue;
-      const type_info &iti = _cx.types.info(d.type);
-      if (iti.def != bti.def)
-        continue;
-      for (const def &m :
-           _cx.defs.slice(d.first_child, d.child_count)) {
-        if (m.kind == def_kind::fn && m.name == method_name) {
-          method = &m;
-          break;
-        }
-      }
-      if (method != nullptr)
-        break;
-    }
-
+    const def *method = lookup_method(bti.def, method_name);
     if (method == nullptr) {
       error(method_tok, "unknown method '" + std::string(_text(method_tok)) +
                             "' for struct '" +
                             std::string(_cx.names.text(sd.name)) + "'");
+      return type_id::error;
+    }
+    if (!method_takes_receiver(method)) {
+      error(_tree.main_token(n),
+            "cannot call associated function on a value; use Type.name()");
       return type_id::error;
     }
     note_use(method_tok,
@@ -847,7 +1192,7 @@ private:
         continue;
       }
       const type_id got = infer(a);
-      if (!assignable(got, expected[i + 1])) {
+      if (!assignable(got, expected[i + 1]) && !literal_compatible(a, expected[i + 1])) {
         error(_tree.main_token(a), "argument type mismatch in method call");
       }
       ++i;
@@ -923,7 +1268,8 @@ private:
         continue;
       }
       const type_id got = infer(_tree.lhs(init));
-      if (!assignable(got, want)) {
+      if (!assignable(got, want) &&
+          !literal_compatible(_tree.lhs(init), want)) {
         error(ftok, "cannot initialize field '" + std::string(_text(ftok)) +
                         "' with " + _cx.type_name(got));
       }
@@ -992,7 +1338,7 @@ private:
         continue;
       }
       const type_id got = infer(a);
-      if (!assignable(got, expected[i])) {
+      if (!assignable(got, expected[i]) && !literal_compatible(a, expected[i])) {
         error(_tree.main_token(a),
               "argument type mismatch in call");
       }

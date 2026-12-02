@@ -529,7 +529,6 @@ private:
     _report_duplicates(first, count, "parameter");
 
     const name_id self_name = _cx.names.intern("self");
-    bool has_self = false;
     std::vector<type_id> param_types;
     for (std::uint32_t i = 0; i < count; ++i) {
       const def_id pid = _nth(first, i);
@@ -542,7 +541,6 @@ private:
         if (_cx.defs.get(pid).name != self_name)
           _cx.diags.error(_file, at,
                           "bare parameters must be named 'self'");
-        has_self = true;
         const type_id self_ty = _cx.defs.get(impl).type;
         _cx.defs.get(pid).type = self_ty;
         _cx.defs.get(pid).state = def_state::resolved;
@@ -551,20 +549,11 @@ private:
         continue;
       }
 
-      if (i == 0 && _cx.defs.get(pid).name == self_name)
-        has_self = true;
-
       const type_id t = _resolve_type(layout::member_type(_tree, pnode));
       _cx.defs.get(pid).type = t;
       _cx.defs.get(pid).state = def_state::resolved;
       _require_complete(t, at);
       param_types.push_back(t);
-    }
-
-    if (!has_self) {
-      _cx.diags.error(_file, _cx.defs.get(d).name_token,
-                      "method is missing 'self'");
-      return;
     }
 
     type_id ret = type_id::void_;

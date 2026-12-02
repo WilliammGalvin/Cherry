@@ -33,6 +33,7 @@ enum class node_tag : tag_type {
   block,
   const_decl,
   var_decl,
+  let_decl,
   assign,
   assign_add,
   assign_sub,

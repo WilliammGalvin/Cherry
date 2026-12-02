@@ -476,10 +476,10 @@ int test_method_sema() {
                  "}\n"
                  "fn f(B<i32> b): i32 { return b.get(); }\n");
 
-  expect_sema_fail("m_noself.pit",
-                   "struct C { n: i32; }\n"
-                   "impl C { fn f(): void { } }\n",
-                   "missing 'self'");
+  // Methods without `self` are associated functions.
+  expect_sema_ok("m_noself.pit",
+                 "struct C { n: i32; }\n"
+                 "impl C { fn f(): void { } }\n");
   expect_sema_fail("m_selfpos.pit",
                    "struct C { n: i32; }\n"
                    "impl C { fn f(i: i32, self): void { } }\n",
@@ -689,6 +689,92 @@ int test_error_sema() {
   return cherry_test::report("driver-error-sema");
 }
 
+int test_cast_sema() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto expect_sema_ok = [&](const char *name, std::string_view text) {
+    common::io::source_info info{std::string_view{}, text};
+    pit::lex::lexer lx(0, info);
+    if (!static_cast<bool>(lx.lex())) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    pit::parse::parser p(std::span<const common::lexing::token>(
+        lx.tokens().data(), lx.tokens().size()));
+    auto parsed = p.parse();
+    if (!parsed) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    auto res = pit::driver::analyze(
+        *parsed,
+        std::span<const common::lexing::token>(lx.tokens().data(),
+                                               lx.tokens().size()),
+        text, name);
+    CHERRY_CHECK_MSG(res.has_value(), name);
+  };
+
+  auto expect_sema_fail = [&](const char *name, std::string_view text,
+                              std::string_view needle) {
+    common::io::source_info info{std::string_view{}, text};
+    pit::lex::lexer lx(0, info);
+    if (!static_cast<bool>(lx.lex()))
+      return;
+    pit::parse::parser p(std::span<const common::lexing::token>(
+        lx.tokens().data(), lx.tokens().size()));
+    auto parsed = p.parse();
+    if (!parsed)
+      return;
+    auto res = pit::driver::analyze(
+        *parsed,
+        std::span<const common::lexing::token>(lx.tokens().data(),
+                                               lx.tokens().size()),
+        text, name);
+    if (res.has_value()) {
+      CHERRY_CHECK(false);
+      return;
+    }
+    bool found = false;
+    for (const auto &msg : res.error()) {
+      if (msg.find(needle) != std::string::npos)
+        found = true;
+    }
+    CHERRY_CHECK_MSG(found, needle);
+  };
+
+  expect_sema_ok("c_ok.pit",
+                 "extern fn malloc(usize n): u8*;\n"
+                 "fn f(): void {\n"
+                 "  let p: *u8 = malloc(4);\n"
+                 "  *(p + 0) = 65;\n"
+                 "  let q: *u8 = p + 1;\n"
+                 "  *q = 66;\n"
+                 "  let v: i32 = *(p + 0) as i32;\n"
+                 "}\n");
+  expect_sema_ok("c_newstyle.pit",
+                 "fn f(a: i32, b: i32): i32 { return a + b; }\n"
+                 "struct C { n: i32; }\n"
+                 "impl C {\n"
+                 "  fn new(v: i32): C { return C { n: v }; }\n"
+                 "}\n"
+                 "fn g(): i32 { C c = C.new(1); return c.n; }\n");
+  expect_sema_ok("c_mainargs.pit",
+                 "fn main(i32 argc, u8** argv): i32 { return argc; }\n");
+
+  expect_sema_fail("c_badcast.pit",
+                   "struct C { n: i32; }\n"
+                   "fn f(i32 x): i32 { return x as C; }\n",
+                   "cannot cast");
+  expect_sema_fail("c_ptrarith.pit",
+                   "extern fn malloc(usize n): u8*;\n"
+                   "fn f(): void { let p: *u8 = malloc(1);\n p = p + p; }\n",
+                   "pointer arithmetic needs");
+
+  return cherry_test::report("driver-cast-sema");
+}
+
+
 int test_struct_runs() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -860,6 +946,133 @@ int test_error_propagates() {
   CHERRY_CHECK(captured == "SSE");
 
   return cherry_test::report("driver-error-propagate");
+}
+
+int test_ptr_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "ptr_me.pit", "extern fn malloc(usize n): u8*;\n"
+                    "extern fn putchar(i32 c): i32;\n"
+                    "extern fn free(u8* p): void;\n"
+                    "fn main(): i32 {\n"
+                    "  let p: *u8 = malloc(4);\n"
+                    "  *(p + 0) = 65;\n"
+                    "  let q: *u8 = p + 1;\n"
+                    "  *q = 66;\n"
+                    "  putchar(*(p + 0) as i32);\n"
+                    "  putchar(*q as i32);\n"
+                    "  putchar(10);\n"
+                    "  free(p);\n"
+                    "  return 42;\n"
+                    "}"));
+  opts.output_path = dir / "ptr_me";
+  const auto res = pit::driver::compile(opts, sm);
+  CHERRY_CHECK(res.ok());
+  if (!res.ok())
+    return cherry_test::report("driver-ptr-run");
+
+  std::string captured;
+  {
+    const std::string cmd = "'" + (dir / "ptr_me").string() + "'";
+    FILE *pipe = ::popen(cmd.c_str(), "r");
+    CHERRY_CHECK(pipe != nullptr);
+    if (pipe != nullptr) {
+      char buf[256];
+      std::size_t n = 0;
+      while ((n = std::fread(buf, 1, sizeof(buf), pipe)) > 0)
+        captured.append(buf, n);
+      const int status = ::pclose(pipe);
+      CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+    }
+  }
+  CHERRY_CHECK(captured.find("AB") != std::string::npos);
+
+  return cherry_test::report("driver-ptr-run");
+}
+
+
+int test_static_call_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "static_me.pit", "struct Counter { n: i32; }\n"
+                       "impl Counter {\n"
+                       "  fn new(v: i32): Counter { return Counter { n: v }; }\n"
+                       "  fn bump(self: Counter*): void {\n"
+                       "    self.n = self.n + 1;\n"
+                       "  }\n"
+                       "  fn get(self): i32 { return self.n; }\n"
+                       "}\n"
+                       "fn main(): i32 {\n"
+                       "  Counter c = Counter.new(41);\n"
+                       "  c.bump();\n"
+                       "  return c.get();\n"
+                       "}"));
+  opts.output_path = dir / "static_me";
+  const auto res = pit::driver::compile(opts, sm);
+  CHERRY_CHECK(res.ok());
+  if (!res.ok())
+    return cherry_test::report("driver-static-call");
+
+  const std::string cmd = "'" + (dir / "static_me").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+
+  return cherry_test::report("driver-static-call");
+}
+
+int test_coalesce_control_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  // ?? with `return` fallback, plus break/continue in a loop.
+  opts.input_paths.push_back(write_temp(
+      "coalesce_ctrl.pit", "fn get(put: bool): ?i32 {\n"
+                           "  if (put) { return 20; }\n"
+                           "  return none;\n"
+                           "}\n"
+                           "fn main(): i32 {\n"
+                           "  i32 total = get(true) ?? return 1;\n"
+                           "  i32 i = 0;\n"
+                           "  while (i < 5) {\n"
+                           "    i = i + 1;\n"
+                           "    let v: ?i32 = get(false);\n"
+                           "    i = i + (v ?? continue);\n"
+                           "  }\n"
+                           "  return total + i;\n"
+                           "}\n"));
+  opts.output_path = dir / "coalesce_ctrl";
+  const auto res = pit::driver::compile(opts, sm);
+  CHERRY_CHECK(res.ok());
+  if (!res.ok())
+    return cherry_test::report("driver-coalesce-control");
+
+  const std::string cmd = "'" + (dir / "coalesce_ctrl").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 25);
+
+  return cherry_test::report("driver-coalesce-control");
 }
 
 int test_optional_runs() {
@@ -1045,6 +1258,7 @@ int main() {
   failures += test_method_sema();
   failures += test_struct_runs();
   failures += test_struct_generic_runs();
+  failures += test_cast_sema();
   failures += test_optional_sema();
   failures += test_error_sema();
   failures += test_error_runs();
@@ -1052,6 +1266,9 @@ int main() {
   failures += test_method_runs();
   failures += test_method_generic_runs();
   failures += test_optional_runs();
+  failures += test_ptr_runs();
+  failures += test_coalesce_control_runs();
+  failures += test_static_call_runs();
   failures += test_stop_after_stages();
   failures += test_extern_print_stdout();
   return failures == 0 ? 0 : 1;

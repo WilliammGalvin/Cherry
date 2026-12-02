@@ -375,6 +375,14 @@ ast::node_id parser::parse_method_param() {
 }
 
 ast::node_id parser::parse_param() {
+  // New style `name: Type` reads unambiguously (the colon decides);
+  // otherwise fall back to legacy `Type name`.
+  if (check(token_type::identifier) && peek_type(1) == token_type::colon) {
+    const auto name = advance();
+    advance(); // ':'
+    const auto type = parse_type();
+    return tree_.add(ast::node_tag::param, name, type);
+  }
   const auto type = parse_type();
   const auto name = expect(token_type::identifier, "parameter name");
   return tree_.add(ast::node_tag::param, name, type);
@@ -564,29 +572,44 @@ ast::node_id parser::parse_stmt() {
   return stmt;
 }
 
+std::optional<std::uint32_t>
+parser::scan_generic_end(std::uint32_t i) const noexcept {
+  if (peek_type(i) != token_type::less)
+    return std::nullopt;
+  int depth = 0;
+  while (true) {
+    const token_type t = peek_type(i);
+    switch (t) {
+    case token_type::less:
+      ++depth;
+      break;
+    case token_type::greater:
+      --depth;
+      if (depth == 0)
+        return i + 1;
+      break;
+    case token_type::identifier:
+    case token_type::comma:
+    case token_type::star:
+    case token_type::question:
+    case token_type::bang:
+    case token_type::left_bracket:
+    case token_type::right_bracket:
+    case token_type::integer_literal:
+      break;
+    default:
+      return std::nullopt;
+    }
+    ++i;
+  }
+}
+
 bool parser::starts_struct_literal() const noexcept {
   if (!check(token_type::identifier))
     return false;
 
-  std::uint32_t i = 1;
-  if (peek_type(i) == token_type::less) {
-    int depth = 0;
-    while (true) {
-      const token_type t = peek_type(i);
-      if (t == token_type::eof)
-        return false;
-      if (t == token_type::less) {
-        ++depth;
-      } else if (t == token_type::greater) {
-        --depth;
-        if (depth == 0) {
-          ++i;
-          break;
-        }
-      }
-      ++i;
-    }
-  }
+  const auto after = scan_generic_end(1);
+  const std::uint32_t i = after.value_or(1);
   if (peek_type(i) != token_type::left_brace)
     return false;
   // A literal body always starts with `field:`; this keeps conditions like
@@ -647,9 +670,10 @@ ast::node_id parser::parse_local_decl() {
     ast::node_id type = ast::node_id::none;
     if (match(token_type::colon))
       type = parse_type();
-    expect(token_type::equal, "'=' after let binding");
-    const auto init = parse_expr();
-    return tree_.add(ast::node_tag::const_decl, name, type, init);
+    ast::node_id init = ast::node_id::none;
+    if (match(token_type::equal))
+      init = parse_expr();
+    return tree_.add(ast::node_tag::let_decl, name, type, init);
   }
 
   const bool is_const = match(token_type::kw_const);
@@ -673,7 +697,8 @@ ast::node_id parser::parse_assign_or_expr_stmt() {
 
   const auto tag = tree_[target].tag;
   if (tag != ast::node_tag::identifier &&
-      tag != ast::node_tag::field_access)
+      tag != ast::node_tag::field_access && tag != ast::node_tag::index &&
+      tag != ast::node_tag::deref)
     fail("left-hand side of assignment is not assignable");
 
   const auto compound = compound_assign_op(peek_type());
@@ -683,8 +708,9 @@ ast::node_id parser::parse_assign_or_expr_stmt() {
   if (!compound)
     return tree_.add(ast::node_tag::assign, op, target, value);
 
-  if (tag == ast::node_tag::field_access) {
-    // Reuse the field access for the read: the tree is only ever read
+  if (tag == ast::node_tag::field_access ||
+      tag == ast::node_tag::index || tag == ast::node_tag::deref) {
+    // Reuse the target for the read: the tree is only ever read
     // by later stages, never mutated, so sharing the node is safe.
     const auto combined = tree_.add(*compound, op, target, value);
     return tree_.add(ast::node_tag::assign, op, target, combined);
@@ -774,8 +800,18 @@ ast::node_id parser::parse_return() {
 
 ast::node_id parser::parse_expr() { return parse_binary(0); }
 
+ast::node_id parser::parse_cast() {
+  ast::node_id expr = parse_unary();
+  while (check(token_type::kw_as)) {
+    const auto as = advance();
+    const auto type = parse_type();
+    expr = tree_.add(ast::node_tag::cast, as, expr, type);
+  }
+  return expr;
+}
+
 ast::node_id parser::parse_binary(int min_precedence) {
-  ast::node_id lhs = parse_unary();
+  ast::node_id lhs = parse_cast();
 
   while (true) {
     const auto op = binary_op_for(peek_type());
@@ -787,9 +823,33 @@ ast::node_id parser::parse_binary(int min_precedence) {
     const int next_min = op->kind == ast::node_tag::coalesce
                              ? op->precedence
                              : op->precedence + 1;
-    const ast::node_id rhs = parse_binary(next_min);
+    ast::node_id rhs = ast::node_id::none;
+    if (op->kind == ast::node_tag::coalesce &&
+        (check(token_type::kw_return) || check(token_type::kw_break) ||
+         check(token_type::kw_continue)))
+      rhs = parse_jump_operand();
+    else
+      rhs = parse_binary(next_min);
     lhs = tree_.add(op->kind, op_token, lhs, rhs);
   }
+}
+
+ast::node_id parser::parse_jump_operand() {
+  if (check(token_type::kw_return)) {
+    const auto tok = advance();
+    ast::node_id value = ast::node_id::none;
+    if (!check(token_type::semi_colon) && !check(token_type::right_paren) &&
+        !check(token_type::right_brace) && !check(token_type::comma) &&
+        !at_end())
+      value = parse_expr();
+    return tree_.add(ast::node_tag::return_stmt, tok, value);
+  }
+  if (check(token_type::kw_break)) {
+    const auto tok = advance();
+    return tree_.add(ast::node_tag::break_stmt, tok);
+  }
+  const auto tok = expect(token_type::kw_continue, "'continue'");
+  return tree_.add(ast::node_tag::continue_stmt, tok);
 }
 
 ast::node_id parser::parse_unary() {
@@ -808,21 +868,66 @@ ast::node_id parser::parse_unary() {
     return tree_.add(ast::node_tag::neg, tok, parse_unary());
   }
 
+  if (check(token_type::star)) {
+    const auto tok = advance();
+    return tree_.add(ast::node_tag::deref, tok, parse_unary());
+  }
+
+  if (check(token_type::ampersand)) {
+    const auto tok = advance();
+    return tree_.add(ast::node_tag::address_of, tok, parse_unary());
+  }
+
   return parse_postfix();
 }
 
 ast::node_id parser::parse_postfix() {
   ast::node_id expr = parse_primary();
+  bool fresh_ident = tree_.tag(expr) == ast::node_tag::identifier;
   while (true) {
     if (check(token_type::left_paren)) {
       expr = parse_call(expr);
+      fresh_ident = false;
       continue;
     }
+    // A `Name<...>.` prefix is a static (type) base, not a comparison:
+    // `V<T>.new()` must not parse as `V < T`.
+    if (fresh_ident && check(token_type::less)) {
+      if (const auto after = scan_generic_end(0);
+          after.has_value() && peek_type(*after) == token_type::dot) {
+        const auto name_tok = tree_.main_token(expr);
+        ast::node_id base = tree_.add(ast::node_tag::type_name, name_tok);
+        advance(); // '<'
+        const auto mark = scratch_.size();
+        while (true) {
+          scratch_.push_back(parse_type());
+          if (match(token_type::comma))
+            continue;
+          break;
+        }
+        expect(token_type::greater, "'>' after generic arguments");
+        const auto args = tree_.add_range(std::span{scratch_}.subspan(mark));
+        scratch_.resize(mark);
+        const auto holder = tree_.add(ast::node_tag::type_args, name_tok,
+                                      args.start, args.end);
+        expr = tree_.add(ast::node_tag::type_generic, name_tok, base, holder);
+        fresh_ident = false;
+        continue;
+      }
+    }
+    fresh_ident = false;
     if (check(token_type::dot)) {
       advance(); // '.'
       const auto field =
           expect(token_type::identifier, "field name after '.'");
       expr = tree_.add(ast::node_tag::field_access, field, expr);
+      continue;
+    }
+    if (check(token_type::left_bracket)) {
+      const auto bracket = advance();
+      const auto index = parse_expr();
+      expect(token_type::right_bracket, "']' after index");
+      expr = tree_.add(ast::node_tag::index, bracket, expr, index);
       continue;
     }
     break;

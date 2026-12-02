@@ -401,7 +401,7 @@ int test_optional_expr() {
     bool saw_let = false;
     for (std::uint32_t i = 0; i < let_typed->node_count(); ++i) {
       const auto id = static_cast<pit::ast::node_id>(i);
-      if (let_typed->tag(id) == pit::ast::node_tag::const_decl &&
+      if (let_typed->tag(id) == pit::ast::node_tag::let_decl &&
           let_typed->lhs(id) != pit::ast::node_id::none)
         saw_let = true;
     }
@@ -416,15 +416,15 @@ int test_optional_expr() {
     bool saw_untyped = false;
     for (std::uint32_t i = 0; i < let_inferred->node_count(); ++i) {
       const auto id = static_cast<pit::ast::node_id>(i);
-      if (let_inferred->tag(id) == pit::ast::node_tag::const_decl &&
+      if (let_inferred->tag(id) == pit::ast::node_tag::let_decl &&
           let_inferred->lhs(id) == pit::ast::node_id::none)
         saw_untyped = true;
     }
     CHERRY_CHECK(saw_untyped);
   }
-  // let requires an initializer.
+  // `let x: T;` reserves uninitialized storage (e.g. stack buffers).
   CHERRY_CHECK(
-      !parse_text("fn f(): void { let x: i32; }", held, info).has_value());
+      parse_text("fn f(): void { let x: i32; }", held, info).has_value());
 
   // none and ?? (right-associative).
   CHERRY_CHECK(parse_text("fn f(): void { f2(none); }", held, info)
@@ -498,6 +498,48 @@ int test_error_union() {
   return cherry_test::report("parse-error-union");
 }
 
+int test_cast_and_ptr_expr() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::vector<common::lexing::token> held;
+  common::io::source_info info;
+
+  auto has_tag = [](const pit::parse::parse_result &res,
+                    pit::ast::node_tag tag) {
+    for (std::uint32_t i = 0; i < res->node_count(); ++i) {
+      if (res->tag(static_cast<pit::ast::node_id>(i)) == tag)
+        return true;
+    }
+    return false;
+  };
+
+  CHERRY_CHECK(parse_text("fn f(): i32 { return x as i32; }", held, info)
+                   .has_value());
+  CHERRY_CHECK(parse_text("fn f(): void { v[i] = 1; }", held, info)
+                   .has_value());
+  CHERRY_CHECK(parse_text("fn f(): i32 { return *p; }", held, info)
+                   .has_value());
+  CHERRY_CHECK(parse_text("fn f(): void { g(&x); }", held, info).has_value());
+  // `*p as T` parses the dereference first, then the cast.
+  auto cast = parse_text("fn f(): i32 { return *p as i32; }", held, info);
+  CHERRY_CHECK(cast.has_value());
+
+  // Static calls: plain and generic bases.
+  auto stat = parse_text("fn f(): void { C.new(1); }", held, info);
+  CHERRY_CHECK(stat.has_value());
+  auto gstat = parse_text("fn f(): void { V<i32>.new(); }", held, info);
+  CHERRY_CHECK(gstat.has_value());
+
+  // New-style `name: Type` parameters alongside legacy `Type name`.
+  auto np = parse_text("fn f(a: i32, b: T): void { }", held, info);
+  CHERRY_CHECK(np.has_value());
+  auto op = parse_text("fn f(i32 a): void { }", held, info);
+  CHERRY_CHECK(op.has_value());
+
+  return cherry_test::report("parse-cast-ptr");
+}
+
 } // namespace
 
 int main() {
@@ -513,5 +555,6 @@ int main() {
   failures += test_impl();
   failures += test_optional_expr();
   failures += test_error_union();
+  failures += test_cast_and_ptr_expr();
   return failures == 0 ? 0 : 1;
 }
