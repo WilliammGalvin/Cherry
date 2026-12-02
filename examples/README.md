@@ -19,6 +19,7 @@ complete `orchard` project: `orchard build examples/<name>` produces
 | `print_hello` | C interop end to end, native + wasm | see its README | `hello pit`, exit 42 |
 | `hello_std` | Std imports + generic call (`min<i32>`), needs `--std` | `orchard run examples/hello_std --std stdlib/pit/std/src` | `hello std`, exit 40 |
 | `std_demo` | Vectors, strings, files via std (`--std`), error propagation | `orchard run examples/std_demo --std stdlib/pit/std/src` | `std demo done`, exit 42; writes `/tmp/cherry_std_demo.txt` |
+| `std_modules` | Broad std coverage: map/set/queue, print/log, string/slice/char/math/memory, args/env/path, rand/time, fs (`--std`) | `orchard run examples/std_modules --std stdlib/pit/std/src` | `std modules done`, exit 42 |
 | `build_sys_test` | Build-system fixture (not a demo) | `orchard check` / `build` | — |
 
 Notes:

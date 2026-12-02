@@ -47,6 +47,11 @@ struct for_extra {
   node_id body;
 };
 
+struct while_extra {
+  token_id capture;
+  node_id body;
+};
+
 struct call_extra {
   sub_range args;
 };
@@ -70,6 +75,8 @@ static_assert(std::is_trivially_copyable_v<catch_extra> &&
               sizeof(catch_extra) % 4 == 0);
 static_assert(std::is_trivially_copyable_v<for_extra> &&
               sizeof(for_extra) % 4 == 0);
+static_assert(std::is_trivially_copyable_v<while_extra> &&
+              sizeof(while_extra) % 4 == 0);
 static_assert(std::is_trivially_copyable_v<call_extra> &&
               sizeof(call_extra) % 4 == 0);
 static_assert(std::is_trivially_copyable_v<generic_call_extra> &&

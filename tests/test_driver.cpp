@@ -1304,6 +1304,70 @@ int test_generic_fn_runs() {
   return cherry_test::report("driver-generic-fn");
 }
 
+int test_generic_method_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  // Non-generic impl with generic method (the arena.alloc<T> shape).
+  opts.input_paths.push_back(write_temp(
+      "gen_method.pit", "struct A { n: i32; }\n"
+                        "impl A {\n"
+                        "  fn get<T>(self: A*, v: T): T { return v; }\n"
+                        "}\n"
+                        "fn main(): i32 {\n"
+                        "  A a = A { n: 0 };\n"
+                        "  return a.get<i32>(40) + a.get<i32>(2);\n"
+                        "}"));
+  opts.output_path = dir / "gen_method";
+  CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+
+  const std::string cmd = "'" + (dir / "gen_method").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+
+  return cherry_test::report("driver-generic-method");
+}
+
+int test_while_let_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "while_let.pit", "fn pop_next(i: i32*): ?i32 {\n"
+                       "  if (*i <= 0) { return none; }\n"
+                       "  *i = *i - 1;\n"
+                       "  return *i + 1;\n"
+                       "}\n"
+                       "fn main(): i32 {\n"
+                       "  i32 n = 5;\n"
+                       "  i32 total = 0;\n"
+                       "  while (pop_next(&n)) |v| {\n"
+                       "    total = total + v;\n"
+                       "  }\n"
+                       "  return total;\n"
+                       "}"));
+  opts.output_path = dir / "while_let";
+  CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+
+  const std::string cmd = "'" + (dir / "while_let").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 15);
+
+  return cherry_test::report("driver-while-let");
+}
+
 int test_global_alias_sizeof_runs() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -1368,6 +1432,8 @@ int main() {
   failures += test_extern_print_stdout();
   failures += test_import_runs();
   failures += test_generic_fn_runs();
+  failures += test_generic_method_runs();
+  failures += test_while_let_runs();
   failures += test_global_alias_sizeof_runs();
   return failures == 0 ? 0 : 1;
 }

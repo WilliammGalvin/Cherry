@@ -431,6 +431,35 @@ private:
       --_loop_depth;
       return;
     }
+    case node_tag::while_let: {
+      const auto extra =
+          _tree.extra<ast::while_extra>(_tree.rhs_extra(stmt));
+      const type_id cond = infer(_tree.lhs(stmt));
+      const bool bad = is_error(cond);
+      const bool is_opt = !bad && _cx.types.is_optional(cond);
+      if (extra.capture != ast::token_id::none && !is_opt && !bad) {
+        error(extra.capture, "capture on non-optional condition");
+      }
+      if (!is_opt && !bad) {
+        error(_tree.main_token(stmt),
+              "while-let needs an optional condition");
+      }
+      ++_loop_depth;
+      if (is_opt) {
+        frame_guard captured(*this);
+        const type_id elem = _cx.types.info(cond).elem;
+        const name_id cname = intern_token(extra.capture);
+        _locals.back()[cname] = elem;
+        note_use(extra.capture,
+                 "capture " + std::string(_text(extra.capture)) + ": " +
+                     _cx.type_name(elem));
+        check_block(extra.body, ret);
+      } else {
+        check_block(extra.body, ret);
+      }
+      --_loop_depth;
+      return;
+    }
     case node_tag::for_stmt: {
       const auto extra =
           _tree.extra<ast::for_extra>(_tree.rhs_extra(stmt));

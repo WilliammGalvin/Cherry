@@ -2006,6 +2006,60 @@ private:
       builder.SetInsertPoint(exit_bb);
       return true;
     }
+    case node_tag::while_let: {
+      const auto cond_node = _cur.tree->lhs(stmt);
+      const auto extra = _cur.tree->extra<ast::while_extra>(
+          _cur.tree->rhs_extra(stmt));
+      llvm::Function *fn = builder.GetInsertBlock()->getParent();
+      llvm::BasicBlock *cond_bb =
+          llvm::BasicBlock::Create(_ctx, "whilelet.cond", fn);
+      llvm::BasicBlock *body_bb =
+          llvm::BasicBlock::Create(_ctx, "whilelet.body", fn);
+      llvm::BasicBlock *exit_bb =
+          llvm::BasicBlock::Create(_ctx, "whilelet.end", fn);
+      builder.CreateBr(cond_bb);
+      builder.SetInsertPoint(cond_bb);
+      llvm::Value *cond = emit_value(cond_node, builder, error);
+      if (cond == nullptr) {
+        error += " in 'while-let' in '" + fn_name + "'";
+        return false;
+      }
+      auto *opt_type = llvm::dyn_cast<llvm::StructType>(cond->getType());
+      const auto found = opt_type == nullptr
+                             ? _optional_elem.end()
+                             : _optional_elem.find(opt_type);
+      if (opt_type == nullptr || found == _optional_elem.end()) {
+        error = "while-let needs an optional condition";
+        return false;
+      }
+      llvm::Type *elem_ty = found->second;
+      llvm::Value *has = builder.CreateExtractValue(cond, 0);
+      llvm::Value *payload = builder.CreateExtractValue(cond, 1);
+      builder.CreateCondBr(has, body_bb, exit_bb);
+      builder.SetInsertPoint(body_bb);
+      _loops.push_back(loop_info{cond_bb, cond_bb, exit_bb});
+      bool ok = false;
+      {
+        scope_frame capture_scope(*this);
+        llvm::AllocaInst *slot =
+            builder.CreateAlloca(elem_ty, nullptr, "capture");
+        builder.CreateStore(payload, slot);
+        const std::string name(spelling(extra.capture));
+        if (!declare(name, slot, node_id::none,
+                     llvm::dyn_cast<llvm::StructType>(elem_ty), error)) {
+          _loops.pop_back();
+          return false;
+        }
+        ok = emit_block(extra.body, builder, ret_ty, fn_name, error);
+      }
+      _loops.pop_back();
+      if (!ok)
+        return false;
+      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+        builder.CreateBr(cond_bb);
+      builder.SetInsertPoint(exit_bb);
+      return true;
+    }
     case node_tag::for_stmt: {
       scope_frame loop_scope(*this);
       const auto extra =
@@ -2373,10 +2427,12 @@ private:
       }
       address base;
       node_id base_node = _cur.tree->lhs(n);
-      // `(*p).v` ≡ `p.v` for `p: *S` (auto-deref handles it). Unwrap an
-      // explicit deref so we use the tested identifier path instead of the
-      // deref-address path.
-      if (_cur.tree->tag(base_node) == node_tag::deref)
+      // `(*p).v` ≡ `p.v` for `p: *S` (auto-deref handles it). Only unwrap
+      // plain identifiers; arithmetic derefs like `(*(a.data + i)).key`
+      // must go through the deref path.
+      if (_cur.tree->tag(base_node) == node_tag::deref &&
+          _cur.tree->tag(_cur.tree->lhs(base_node)) ==
+              node_tag::identifier)
         base_node = _cur.tree->lhs(base_node);
       if (!emit_address(base_node, builder, error, base))
         return false;

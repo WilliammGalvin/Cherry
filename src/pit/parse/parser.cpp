@@ -910,6 +910,16 @@ ast::node_id parser::parse_if() {
 ast::node_id parser::parse_while() {
   const auto tok = expect(token_type::kw_while, "'while'");
   const auto condition = parse_condition();
+  // `while (opt) |v| { ... }` drains optionals; mirrors `if-let`.
+  if (check(token_type::pipe)) {
+    advance(); // '|'
+    const auto capture = expect(token_type::identifier, "capture name after '|'");
+    expect(token_type::pipe, "'|' to close capture");
+    const auto body = parse_body_or_stmt(tok);
+    const auto extra = tree_.add_extra(ast::while_extra{capture, body});
+    return tree_.add(ast::node_tag::while_let, tok, condition,
+                     static_cast<ast::node_id>(extra));
+  }
   const auto body = parse_body_or_stmt(tok);
   return tree_.add(ast::node_tag::while_stmt, tok, condition, body);
 }

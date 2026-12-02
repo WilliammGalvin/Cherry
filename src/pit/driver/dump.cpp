@@ -50,6 +50,8 @@ std::string_view node_tag_name(pit::ast::node_tag tag) {
     return "if_full";
   case node_tag::while_stmt:
     return "while_stmt";
+  case node_tag::while_let:
+    return "while_let";
   case node_tag::for_stmt:
     return "for_stmt";
   case node_tag::return_stmt:

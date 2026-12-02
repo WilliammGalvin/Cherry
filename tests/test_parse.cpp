@@ -542,6 +542,13 @@ int test_cast_and_ptr_expr() {
   if (gcall.has_value())
     CHERRY_CHECK(has_tag(gcall, pit::ast::node_tag::generic_call));
 
+  // While-let drains optionals.
+  auto wlet = parse_text(
+      "fn f(): void { while (pop()) |v| { use(v); } }", held, info);
+  CHERRY_CHECK(wlet.has_value());
+  if (wlet.has_value())
+    CHERRY_CHECK(has_tag(wlet, pit::ast::node_tag::while_let));
+
   // New-style `name: Type` parameters alongside legacy `Type name`.
   auto np = parse_text("fn f(a: i32, b: T): void { }", held, info);
   CHERRY_CHECK(np.has_value());

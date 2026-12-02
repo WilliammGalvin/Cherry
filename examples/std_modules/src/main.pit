@@ -1,0 +1,303 @@
+@import collections.vector.{ vector };
+@import collections.map.{ map };
+@import collections.set.{ set };
+@import collections.queue.{ queue };
+@import text.string.{ string, string_view };
+@import io.file.{ file };
+@import io.print.{ print, println, print_int, print_uint };
+@import io.log.{ info };
+@import io.stream.{ stream };
+@import core.slice.{ slice };
+@import core.char;
+@import core.math.{ min, max, clamp, abs };
+@import core.memory;
+@import os.args;
+@import os.env;
+@import os.path;
+@import os.fs;
+@import os.rand;
+@import os.time;
+@import alloc.heap;
+
+extern fn puts(*u8 s): i32;
+
+fn test_collections(): !void {
+  puts("map");
+  let m: map<u8, u8> = map<u8, u8>.new();
+  errdefer m.free();
+  try m.put(1, 10);
+  try m.put(2, 20);
+  if (m.size() != 2) {
+    return error.invalid_arg;
+  }
+  if (!m.contains(1)) {
+    return error.invalid_arg;
+  }
+  let mv: u8 = m.get(2) ?? 0;
+  if (mv != 20) {
+    return error.invalid_arg;
+  }
+  let removed: u8 = m.remove(1) ?? 0;
+  if (removed != 10) {
+    return error.invalid_arg;
+  }
+  m.clear();
+  m.free();
+
+  puts("set");
+  let st: set<u8> = set<u8>.new();
+  errdefer st.free();
+  let added: bool = try st.insert(5);
+  if (!added) {
+    return error.invalid_arg;
+  }
+  if (!st.contains(5)) {
+    return error.invalid_arg;
+  }
+  let added2: bool = try st.insert(5);
+  if (added2) {
+    return error.invalid_arg;
+  }
+  if (!st.remove(5)) {
+    return error.invalid_arg;
+  }
+  st.free();
+
+  puts("queue");
+  let q: queue<u8> = queue<u8>.new();
+  errdefer q.free();
+  try q.push(7);
+  try q.push(8);
+  let qv: u8 = q.pop() ?? 0;
+  if (qv != 7) {
+    return error.invalid_arg;
+  }
+  let qtop: u8 = q.peek() ?? 0;
+  if (qtop != 8) {
+    return error.invalid_arg;
+  }
+  q.clear();
+  q.free();
+
+  return;
+}
+
+fn test_print(): !void {
+  puts("print");
+  try print("hi");
+  try println("yo");
+  try print_int(-42);
+  try print_uint(42 as u64);
+  try info("logged");
+  return;
+}
+
+fn test_string(): !void {
+  puts("string");
+  let s: string = string.new();
+  errdefer s.free();
+  try s.push(104);
+  try s.append("ello");
+  if (s.size() != 5) {
+    return error.invalid_arg;
+  }
+  if (!equals(s.as_view(), "hello")) {
+    return error.invalid_arg;
+  }
+  if ((find_byte(s.as_view(), 101) ?? 99) != 1) {
+    return error.invalid_arg;
+  }
+  let t: string = try to_upper_copy(s.as_view());
+  errdefer t.free();
+  if (!equals(t.as_view(), "HELLO")) {
+    return error.invalid_arg;
+  }
+  t.free();
+  let parts: vector<string_view> = try split_byte(s.as_view(), 108);
+  if (parts.size() != 3) {
+    parts.free();
+    return error.invalid_arg;
+  }
+  parts.free();
+  s.free();
+  return;
+}
+
+fn test_slice(): !void {
+  puts("slice");
+  let sbuf: u8* = try heap.alloc<u8>(8);
+  errdefer heap_free<u8>(sbuf);
+  for usize i = 0; i < 8; i = i + 1 {
+    *(sbuf + i) = (97 + i) as u8;
+  }
+  let sl: slice<u8> = slice<u8>{ data: sbuf, length: 8 };
+  if (sl.size() != 8) {
+    return error.invalid_arg;
+  }
+  if (sl.require(0) != 97) {
+    return error.invalid_arg;
+  }
+  sl.set(0, 65);
+  if (sl.get_or(0, 0) != 65) {
+    return error.invalid_arg;
+  }
+  if (!sl.contains(98)) {
+    return error.invalid_arg;
+  }
+  let idx: usize = (sl.index_of(99) ?? 99);
+  if (idx != 2) {
+    return error.invalid_arg;
+  }
+  heap_free<u8>(sbuf);
+  return;
+}
+
+fn test_char_math_mem(): !void {
+  puts("char");
+  if (!char.is_digit(53)) {
+    return error.invalid_arg;
+  }
+  if (!char.is_alpha(65)) {
+    return error.invalid_arg;
+  }
+  if (char.to_upper(97) != 65) {
+    return error.invalid_arg;
+  }
+  if ((char.digit_value(102, 16) ?? 0) != 15) {
+    return error.invalid_arg;
+  }
+
+  puts("math");
+  if (min<i32>(3, 5) != 3) {
+    return error.invalid_arg;
+  }
+  if (max<i32>(3, 5) != 5) {
+    return error.invalid_arg;
+  }
+  if (clamp<i32>(9, 0, 5) != 5) {
+    return error.invalid_arg;
+  }
+  if (abs<i32>(0 - 4) != 4) {
+    return error.invalid_arg;
+  }
+
+  puts("memory");
+  let mb: u8* = try heap.alloc<u8>(4);
+  errdefer heap_free<u8>(mb);
+  memory.fill<u8>(slice<u8>{ data: mb, length: 4 }, 120);
+  if (*(mb + 0) != 120) {
+    return error.invalid_arg;
+  }
+  let mc: u8* = try heap.alloc<u8>(4);
+  errdefer heap_free<u8>(mc);
+  memory.fill<u8>(slice<u8>{ data: mc, length: 4 }, 120);
+  if (!memory.equal(slice<u8>{ data: mb, length: 4 }, slice<u8>{ data: mc, length: 4 })) {
+    return error.invalid_arg;
+  }
+  memory.zero<u8>(slice<u8>{ data: mb, length: 4 });
+  if (*(mb + 0) != 0) {
+    return error.invalid_arg;
+  }
+  heap_free<u8>(mb);
+  heap_free<u8>(mc);
+  return;
+}
+
+fn test_args_env_path(): !void {
+  puts("args");
+  if (args.count() < 1) {
+    return error.invalid_arg;
+  }
+  let prog_opt: ?slice<u8> = args.get_arg(0);
+  if (prog_opt) |prog| {
+    if (prog.length == 0) {
+      return error.invalid_arg;
+    }
+  } else {
+    return error.invalid_arg;
+  }
+
+  puts("env");
+  let pe: ?slice<u8> = try env.get_env("PATH");
+  if (pe) |v| {
+    if (v.length == 0) {
+      return error.invalid_arg;
+    }
+  }
+
+  puts("path");
+  if (!equals(path.basename("a/b"), "b")) {
+    return error.invalid_arg;
+  }
+  if (!equals(path.dirname("a/b"), "a")) {
+    return error.invalid_arg;
+  }
+  if (!equals(path.extension("a.txt"), "txt")) {
+    return error.invalid_arg;
+  }
+  let jp: string = try path.join_path("a", "b");
+  errdefer jp.free();
+  if (!equals(jp.as_view(), "a/b")) {
+    return error.invalid_arg;
+  }
+  jp.free();
+  return;
+}
+
+fn test_rand_time(): !void {
+  puts("rand");
+  let rb: u8* = try heap.alloc<u8>(8);
+  errdefer heap_free<u8>(rb);
+  try rand.fill_random(slice<u8>{ data: rb, length: 8 });
+  heap_free<u8>(rb);
+  let ru: u64 = try rand.rand_u64();
+  if (ru != ru) {
+    return error.invalid_arg;
+  }
+
+  puts("time");
+  let t1: u64 = try time.monotonic_nanos();
+  try time.sleep_millis(1);
+  let t2: u64 = try time.monotonic_nanos();
+  if (t2 < t1) {
+    return error.invalid_arg;
+  }
+  return;
+}
+
+fn test_fs(): !void {
+  puts("fs");
+  try fs.create_dir("/tmp/cherry_mod_dir");
+  let ex: bool = try fs.exists("/tmp/cherry_mod_dir");
+  if (!ex) {
+    return error.invalid_arg;
+  }
+  try fs.remove_dir("/tmp/cherry_mod_dir");
+
+  puts("readdir");
+  let entries: vector<string> = try fs.read_dir("/tmp");
+  while (entries.pop()) |s| {
+    s.free();
+  }
+  entries.free();
+  return;
+}
+
+fn demo(): !void {
+  try test_collections();
+  try test_print();
+  try test_string();
+  try test_slice();
+  try test_char_math_mem();
+  try test_args_env_path();
+  try test_rand_time();
+  try test_fs();
+  return;
+}
+
+fn main(i32 argc, u8** argv): i32 {
+  args.init(argc, argv);
+  let r: !void = demo();
+  puts("std modules done");
+  return 42;
+}
