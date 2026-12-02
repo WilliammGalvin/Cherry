@@ -385,8 +385,85 @@ int test_struct_sema() {
   expect_sema_fail("s_arity.pit",
                    "struct V<T> { p: T*; }\nfn f(V v): void {\n}\n",
                    "expects 1 generic argument");
+  expect_sema_fail("s_fieldtype.pit",
+                   "struct S { x: i32; }\nfn f(S s): void { s.x = \"s\"; }\n",
+                   "to field of type");
+  expect_sema_fail("s_nofield.pit",
+                   "struct S { x: i32; }\nfn f(S s): i32 { return s.z; }\n",
+                   "unknown field");
+  expect_sema_fail("s_missing.pit",
+                   "struct Point { x: i32; y: i32; }\n"
+                   "fn f(): i32 { Point p = Point { x: 1 }; return p.x; }\n",
+                   "missing field");
+  expect_sema_fail("s_extrafield.pit",
+                   "struct Point { x: i32; y: i32; }\n"
+                   "fn f(): i32 { Point p = Point { x: 1, z: 2 }; return p.x; }\n",
+                   "unknown field");
+  expect_sema_fail("s_litbadtype.pit",
+                   "struct Point { x: i32; y: i32; }\n"
+                   "fn f(): i32 { Point p = Point { x: \"s\", y: 2 }; return p.y; }\n",
+                   "cannot initialize field");
+  expect_sema_fail("s_notstruct.pit", "fn f(): void { i32 x = 0;\nx.y = 1; }\n",
+                   "field access on non-struct value");
 
   return cherry_test::report("driver-struct-sema");
+}
+
+int test_struct_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "struct_me.pit", "struct Point { x: i32; y: i32; }\n"
+                       "fn sum(Point p): i32 { return p.x + p.y; }\n"
+                       "fn main(): i32 {\n"
+                       "  Point pt = Point { x: 20, y: 22 };\n"
+                       "  pt.x = pt.x + 1;\n"
+                       "  return sum(pt) - 1;\n"
+                       "}"));
+  opts.output_path = dir / "struct_me";
+  CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+
+  const std::string cmd = "'" + (dir / "struct_me").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+
+  return cherry_test::report("driver-struct-run");
+}
+
+int test_struct_generic_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "struct_gen.pit", "struct Inner { v: i32; }\n"
+                        "struct Outer { inner: Inner; n: i32; }\n"
+                        "struct Box<T> { v: T; }\n"
+                        "fn main(): i32 {\n"
+                        "  Outer o = Outer { inner: Inner { v: 5 }, n: 7 };\n"
+                        "  Box<i32> b = Box<i32> { v: 10 };\n"
+                        "  return o.inner.v + o.n + b.v;\n"
+                        "}"));
+  opts.output_path = dir / "struct_gen";
+  CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+
+  const std::string cmd = "'" + (dir / "struct_gen").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 22);
+
+  return cherry_test::report("driver-struct-generic-run");
 }
 
 int test_stop_after_stages() {
@@ -476,6 +553,8 @@ int main() {
   failures += test_for_float_char_runs();
   failures += test_sema_failures();
   failures += test_struct_sema();
+  failures += test_struct_runs();
+  failures += test_struct_generic_runs();
   failures += test_stop_after_stages();
   failures += test_extern_print_stdout();
   return failures == 0 ? 0 : 1;

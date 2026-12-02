@@ -348,8 +348,31 @@ bool parser::starts_declaration() const noexcept {
   if (check(token_type::kw_const))
     return true;
 
-  return check(token_type::identifier) &&
-         peek_type(1) == token_type::identifier;
+  if (!check(token_type::identifier))
+    return false;
+
+  // A generic-applied type (`V<i32> v`) reads as comparisons without
+  // skipping the balanced `<...>` first.
+  std::uint32_t i = 1;
+  if (peek_type(i) == token_type::less) {
+    int depth = 0;
+    while (true) {
+      const token_type t = peek_type(i);
+      if (t == token_type::eof)
+        return false;
+      if (t == token_type::less) {
+        ++depth;
+      } else if (t == token_type::greater) {
+        --depth;
+        if (depth == 0) {
+          ++i;
+          break;
+        }
+      }
+      ++i;
+    }
+  }
+  return peek_type(i) == token_type::identifier;
 }
 
 ast::node_id parser::parse_stmt() {
@@ -392,6 +415,83 @@ ast::node_id parser::parse_stmt() {
   return stmt;
 }
 
+bool parser::starts_struct_literal() const noexcept {
+  if (!check(token_type::identifier))
+    return false;
+
+  std::uint32_t i = 1;
+  if (peek_type(i) == token_type::less) {
+    int depth = 0;
+    while (true) {
+      const token_type t = peek_type(i);
+      if (t == token_type::eof)
+        return false;
+      if (t == token_type::less) {
+        ++depth;
+      } else if (t == token_type::greater) {
+        --depth;
+        if (depth == 0) {
+          ++i;
+          break;
+        }
+      }
+      ++i;
+    }
+  }
+  if (peek_type(i) != token_type::left_brace)
+    return false;
+  // A literal body always starts with `field:`; this keeps conditions like
+  // `if ready {` from parsing as struct literals.
+  return peek_type(i + 1) == token_type::identifier &&
+         peek_type(i + 2) == token_type::colon;
+}
+
+ast::node_id parser::parse_struct_literal() {
+  const auto name = expect(token_type::identifier, "a type name");
+  ast::node_id base = tree_.add(ast::node_tag::type_name, name);
+
+  if (check(token_type::less)) {
+    const auto angle = advance();
+    const auto mark = scratch_.size();
+    while (true) {
+      scratch_.push_back(parse_type());
+      if (match(token_type::comma))
+        continue;
+      break;
+    }
+    expect(token_type::greater, "'>' after generic arguments");
+
+    const auto args = tree_.add_range(std::span{scratch_}.subspan(mark));
+    scratch_.resize(mark);
+    const auto holder =
+        tree_.add(ast::node_tag::type_args, angle, args.start, args.end);
+    base = tree_.add(ast::node_tag::type_generic, angle, base, holder);
+  }
+
+  const auto brace = expect(token_type::left_brace, "'{' for struct literal");
+
+  const auto mark = scratch_.size();
+  while (!check(token_type::right_brace) && !at_end()) {
+    const auto field = expect(token_type::identifier, "field name");
+    expect(token_type::colon, "':' after field name");
+    scratch_.push_back(
+        tree_.add(ast::node_tag::field_init, field, parse_expr()));
+    if (match(token_type::comma)) {
+      if (check(token_type::right_brace))
+        break;
+      continue;
+    }
+    break;
+  }
+  expect(token_type::right_brace, "'}' to close struct literal");
+
+  const auto inits = tree_.add_range(std::span{scratch_}.subspan(mark));
+  scratch_.resize(mark);
+  const auto extra = tree_.add_extra(ast::call_extra{inits});
+  return tree_.add(ast::node_tag::struct_literal, brace, base,
+                   static_cast<ast::node_id>(extra));
+}
+
 ast::node_id parser::parse_local_decl() {
   const bool is_const = match(token_type::kw_const);
   const auto type = parse_type();
@@ -412,10 +512,11 @@ ast::node_id parser::parse_assign_or_expr_stmt() {
   if (!is_assignment(peek_type()))
     return tree_.add(ast::node_tag::expr_stmt, here(), target);
 
-  if (tree_[target].tag != ast::node_tag::identifier)
+  const auto tag = tree_[target].tag;
+  if (tag != ast::node_tag::identifier &&
+      tag != ast::node_tag::field_access)
     fail("left-hand side of assignment is not assignable");
 
-  const auto target_token = tree_[target].main_token;
   const auto compound = compound_assign_op(peek_type());
   const auto op = advance();
   const auto value = parse_expr();
@@ -423,6 +524,14 @@ ast::node_id parser::parse_assign_or_expr_stmt() {
   if (!compound)
     return tree_.add(ast::node_tag::assign, op, target, value);
 
+  if (tag == ast::node_tag::field_access) {
+    // Reuse the field access for the read: the tree is only ever read
+    // by later stages, never mutated, so sharing the node is safe.
+    const auto combined = tree_.add(*compound, op, target, value);
+    return tree_.add(ast::node_tag::assign, op, target, combined);
+  }
+
+  const auto target_token = tree_[target].main_token;
   const auto reread = tree_.add(ast::node_tag::identifier, target_token);
   const auto combined = tree_.add(*compound, op, reread, value);
   return tree_.add(ast::node_tag::assign, op, target, combined);
@@ -520,8 +629,20 @@ ast::node_id parser::parse_unary() {
 
 ast::node_id parser::parse_postfix() {
   ast::node_id expr = parse_primary();
-  while (check(token_type::left_paren))
-    expr = parse_call(expr);
+  while (true) {
+    if (check(token_type::left_paren)) {
+      expr = parse_call(expr);
+      continue;
+    }
+    if (check(token_type::dot)) {
+      advance(); // '.'
+      const auto field =
+          expect(token_type::identifier, "field name after '.'");
+      expr = tree_.add(ast::node_tag::field_access, field, expr);
+      continue;
+    }
+    break;
+  }
 
   return expr;
 }
@@ -559,6 +680,8 @@ ast::node_id parser::parse_primary() {
   case token_type::boolean_literal_false:
     return tree_.add(ast::node_tag::bool_literal, advance());
   case token_type::identifier:
+    if (starts_struct_literal())
+      return parse_struct_literal();
     return tree_.add(ast::node_tag::identifier, advance());
   case token_type::left_paren: {
     advance();

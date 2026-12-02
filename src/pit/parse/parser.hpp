@@ -68,6 +68,10 @@ private:
   ast::node_id parse_param();
   ast::node_id parse_type();
 
+  // --- struct literals ----------------------------------------------------
+  bool starts_struct_literal() const noexcept;
+  ast::node_id parse_struct_literal();
+
   // --- statements ---------------------------------------------------------
   ast::node_id parse_block();
   ast::node_id parse_stmt();

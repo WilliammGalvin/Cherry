@@ -1,7 +1,9 @@
 #include <pit/ast/extra.hpp>
 #include <pit/sema/check.hpp>
+#include <pit/sema/node_layout.hpp>
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -171,7 +173,7 @@ private:
         error(name_tok, "invalid or duplicate local");
         return;
       }
-      const type_id declared = named_type(_tree.lhs(stmt));
+      const type_id declared = resolve_body_type(_tree.lhs(stmt));
       const auto init = _tree.rhs(stmt);
       if (init == node_id::none) {
         error(name_tok, "local is missing an initializer");
@@ -189,6 +191,16 @@ private:
     case node_tag::assign: {
       const auto target = _tree.lhs(stmt);
       const auto value = _tree.rhs(stmt);
+      if (_tree.tag(target) == node_tag::field_access) {
+        const type_id want = infer(target);
+        const type_id got = infer(value);
+        if (!assignable(got, want)) {
+          error(_tree.main_token(stmt),
+                "cannot assign " + _cx.type_name(got) + " to field of type " +
+                    _cx.type_name(want));
+        }
+        return;
+      }
       const token_id target_tok = _tree.main_token(target);
       const name_id name = intern_token(target_tok);
       const type_id *slot = lookup_local(name);
@@ -271,17 +283,131 @@ private:
       error(_tree.main_token(cond), "condition must be a boolean");
   }
 
-  type_id named_type(node_id n) {
-    if (_tree.tag(n) == node_tag::type_pointer)
-      return _cx.types.pointer_to(named_type(_tree.lhs(n)));
-    if (_tree.tag(n) != node_tag::type_name)
+  type_id subst_type(type_id t, std::span<const type_id> args) {
+    if (is_error(t) || !_cx.types.is_compound(t))
+      return t;
+    const type_info &ti = _cx.types.info(t);
+    switch (ti.kind) {
+    case type_kind::generic_param: {
+      if (ti.length < args.size())
+        return args[ti.length];
+      return t;
+    }
+    case type_kind::pointer:
+      return _cx.types.pointer_to(subst_type(ti.elem, args));
+    case type_kind::array:
+      return _cx.types.array_of(subst_type(ti.elem, args), ti.length);
+    case type_kind::optional:
+      return _cx.types.optional_of(subst_type(ti.elem, args));
+    case type_kind::error_union:
+      return _cx.types.error_union_of(subst_type(ti.elem, args));
+    case type_kind::struct_: {
+      if (ti.args_count == 0)
+        return t;
+      std::vector<type_id> mapped;
+      for (type_id a : _cx.types.args(t))
+        mapped.push_back(subst_type(a, args));
+      return _cx.types.struct_type(ti.def, mapped);
+    }
+    default:
+      return t;
+    }
+  }
+
+  type_id resolve_body_type(node_id n) {
+    switch (_tree.tag(n)) {
+    case node_tag::type_pointer:
+      return _cx.types.pointer_to(resolve_body_type(_tree.lhs(n)));
+    case node_tag::type_name: {
+      const token_id tok = _tree.main_token(n);
+      const name_id name = intern_token(tok);
+      const type_id builtin = _cx.builtin_type(name);
+      if (builtin != type_id::invalid)
+        return builtin;
+      const auto found = _scope.lookup(name);
+      if (found && _cx.defs.get(*found).kind == def_kind::struct_) {
+        const def &sd = _cx.defs.get(*found);
+        if (sd.generic_count != 0) {
+          error(tok, "generic struct '" + std::string(_text(tok)) +
+                         "' used without arguments");
+          return type_id::error;
+        }
+        return _cx.types.struct_type(*found, {});
+      }
+      if (found) {
+        error(tok, "'" + std::string(_text(tok)) + "' is not a type");
+        return type_id::error;
+      }
+      error(tok, "unknown type '" + std::string(_text(tok)) + "'");
       return type_id::error;
-    const name_id name = intern_token(_tree.main_token(n));
-    const type_id builtin = _cx.builtin_type(name);
-    if (builtin != type_id::invalid)
-      return builtin;
-    error(_tree.main_token(n), "unknown type");
-    return type_id::error;
+    }
+    case node_tag::type_generic: {
+      const node_id base = layout::generic_base(_tree, n);
+      if (_tree.tag(base) != node_tag::type_name) {
+        error(_tree.main_token(n), "generic arguments require a named type");
+        return type_id::error;
+      }
+      const token_id tok = _tree.main_token(base);
+      const name_id name = intern_token(tok);
+      const auto found = _scope.lookup(name);
+      if (!found || _cx.defs.get(*found).kind != def_kind::struct_) {
+        error(tok, "unknown type '" + std::string(_text(tok)) + "'");
+        return type_id::error;
+      }
+      std::vector<type_id> args;
+      for (node_id a : layout::generic_args(_tree, n))
+        args.push_back(resolve_body_type(a));
+      const def &sd = _cx.defs.get(*found);
+      if (args.size() != sd.generic_count) {
+        error(tok,
+              "wrong number of generic arguments for '" +
+                  std::string(_text(tok)) + "'");
+        return type_id::error;
+      }
+      return _cx.types.struct_type(*found, args);
+    }
+    case node_tag::type_path:
+      error(_tree.main_token(n), "qualified type paths are not supported yet");
+      return type_id::error;
+    case node_tag::type_optional:
+      error(_tree.main_token(n), "optional types are not supported yet");
+      return type_id::error;
+    case node_tag::type_error_union:
+      error(_tree.main_token(n), "error unions are not supported yet");
+      return type_id::error;
+    case node_tag::type_array:
+      error(_tree.main_token(n), "array types are not supported yet");
+      return type_id::error;
+    default:
+      error(_tree.main_token(n), "expected a type");
+      return type_id::error;
+    }
+  }
+
+  const def *lookup_field(type_id struct_type, token_id field_tok) {
+    const type_info &ti = _cx.types.info(struct_type);
+    const def &sd = _cx.defs.get(ti.def);
+    const name_id fname = intern_token(field_tok);
+    for (const def &f :
+         _cx.defs.slice(sd.first_child, sd.child_count)) {
+      if (f.kind == def_kind::field && f.name == fname)
+        return &f;
+    }
+    return nullptr;
+  }
+
+  type_id field_type_of(type_id struct_type, token_id field_tok) {
+    const def *f = lookup_field(struct_type, field_tok);
+    if (f == nullptr) {
+      error(field_tok, "unknown field '" + std::string(_text(field_tok)) + "'");
+      return type_id::error;
+    }
+    note_use(field_tok, "field " + std::string(_text(field_tok)) + ": " +
+                            _cx.type_name(f->type));
+    const type_info &ti = _cx.types.info(struct_type);
+    if (ti.args_count == 0)
+      return f->type;
+    return subst_type(f->type, _cx.types.args(struct_type));
   }
 
   type_id infer(node_id n) {
@@ -360,6 +486,18 @@ private:
     }
     case node_tag::call:
       return infer_call(n);
+    case node_tag::field_access: {
+      const type_id base = infer(_tree.lhs(n));
+      if (is_error(base))
+        return type_id::error;
+      if (!_cx.types.is_struct(base)) {
+        error(_tree.main_token(n), "field access on non-struct value");
+        return type_id::error;
+      }
+      return field_type_of(base, _tree.main_token(n));
+    }
+    case node_tag::struct_literal:
+      return infer_struct_literal(n);
     default:
       error(_tree.main_token(n), "expression is not supported yet");
       return type_id::error;
@@ -367,6 +505,66 @@ private:
   }
 
   name_id intern_u8() { return _cx.names.intern("u8"); }
+
+  type_id infer_struct_literal(node_id n) {
+    const type_id st = resolve_body_type(_tree.lhs(n));
+    if (is_error(st))
+      return type_id::error;
+    if (!_cx.types.is_struct(st)) {
+      error(_tree.main_token(n), "struct literal needs a struct type");
+      return type_id::error;
+    }
+
+    const type_info &ti = _cx.types.info(st);
+    const def &sd = _cx.defs.get(ti.def);
+    std::vector<char> seen(sd.child_count, 0);
+
+    const auto inits =
+        _tree.range<node_id>(_tree.extra<ast::call_extra>(_tree.rhs_extra(n)).args);
+    for (node_id init : inits) {
+      const token_id ftok = _tree.main_token(init);
+      const name_id fname = intern_token(ftok);
+      const def *field = nullptr;
+      for (const def &f : _cx.defs.slice(sd.first_child, sd.child_count)) {
+        if (f.kind == def_kind::field && f.name == fname) {
+          field = &f;
+          break;
+        }
+      }
+      if (field == nullptr) {
+        error(ftok, "unknown field '" + std::string(_text(ftok)) +
+                        "' in struct literal");
+        continue;
+      }
+      if (seen[field->index]) {
+        error(ftok, "duplicate field '" + std::string(_text(ftok)) +
+                        "' in struct literal");
+        continue;
+      }
+      seen[field->index] = 1;
+
+      type_id want = field->type;
+      if (ti.args_count != 0)
+        want = subst_type(want, _cx.types.args(st));
+      const type_id got = infer(_tree.lhs(init));
+      if (!assignable(got, want)) {
+        error(ftok, "cannot initialize field '" + std::string(_text(ftok)) +
+                        "' with " + _cx.type_name(got));
+      }
+      note_use(ftok, "field " + std::string(_text(ftok)) + ": " +
+                         _cx.type_name(want));
+    }
+
+    for (const def &f : _cx.defs.slice(sd.first_child, sd.child_count)) {
+      if (f.kind == def_kind::field && !seen[f.index]) {
+        error(_tree.main_token(n),
+              "missing field '" + std::string(_cx.names.text(f.name)) +
+                  "' in struct literal");
+      }
+    }
+
+    return st;
+  }
 
   type_id infer_call(node_id n) {
     const auto callee_node = _tree.lhs(n);

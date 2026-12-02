@@ -245,6 +245,61 @@ int test_extended_types() {
   return cherry_test::report("parse-types");
 }
 
+int test_struct_expr() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::vector<common::lexing::token> held;
+  common::io::source_info info;
+
+  auto has_tag = [](const pit::parse::parse_result &res,
+                    pit::ast::node_tag tag) {
+    for (std::uint32_t i = 0; i < res->node_count(); ++i) {
+      if (res->tag(static_cast<pit::ast::node_id>(i)) == tag)
+        return true;
+    }
+    return false;
+  };
+
+  auto acc = parse_text("fn f(Point p): i32 { return p.x; }", held, info);
+  CHERRY_CHECK(acc.has_value());
+  if (acc)
+    CHERRY_CHECK(has_tag(acc, pit::ast::node_tag::field_access));
+
+  auto nest =
+      parse_text("fn f(A a): i32 { return a.b.c; }", held, info);
+  CHERRY_CHECK(nest.has_value());
+
+  auto lit = parse_text(
+      "fn f(): i32 { Point p = Point { x: 1, y: 2 }; return p.x; }", held,
+      info);
+  CHERRY_CHECK(lit.has_value());
+  if (lit)
+    CHERRY_CHECK(has_tag(lit, pit::ast::node_tag::struct_literal));
+
+  CHERRY_CHECK(parse_text("fn f(Point p): void { p.x = 1; }", held, info)
+                   .has_value());
+  CHERRY_CHECK(parse_text("fn f(Point p): void { p.x += 1; }", held, info)
+                   .has_value());
+  // Trailing commas are allowed.
+  CHERRY_CHECK(parse_text("fn f(): void { Point p = Point { x: 1, }; }", held,
+                          info)
+                   .has_value());
+  // Generic base with arguments.
+  CHERRY_CHECK(parse_text("struct B<T> { v: T; }\n"
+                          "fn f(): void { B<i32> b = B<i32> { v: 1 }; }",
+                          held, info)
+                   .has_value());
+
+  // A bare condition is not a struct literal.
+  auto cond = parse_text("fn f(): void { if a { return; } }", held, info);
+  CHERRY_CHECK(cond.has_value());
+  if (cond)
+    CHERRY_CHECK(!has_tag(cond, pit::ast::node_tag::struct_literal));
+
+  return cherry_test::report("parse-struct-expr");
+}
+
 } // namespace
 
 int main() {
@@ -256,5 +311,6 @@ int main() {
   failures += test_for_and_literals();
   failures += test_struct_decl();
   failures += test_extended_types();
+  failures += test_struct_expr();
   return failures == 0 ? 0 : 1;
 }
