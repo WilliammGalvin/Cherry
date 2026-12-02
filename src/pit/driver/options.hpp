@@ -27,6 +27,10 @@ struct compile_options {
 
   std::optional<stage> stop_after;
 
+  // Root directory searched for `@import` modules after the
+  // importing file's own directory.
+  std::optional<file_path> std_root;
+
   bool dump_tokens{false};
   bool dump_ast{false};
   bool dump_ir{false};

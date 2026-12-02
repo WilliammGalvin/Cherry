@@ -95,6 +95,16 @@ private:
       for (node_id g : _tree.range<node_id>(ie.generic_params))
         _generic_param_names.push_back(intern_token(_tree.main_token(g)));
     }
+    // Free functions and generic methods declare their own params
+    // (`fn f<T>`); these shadow nothing and append after impl params.
+    {
+      const node_id fdecl = _cx.defs.get(fn).decl;
+      if (_tree.tag(fdecl) == node_tag::fn_decl) {
+        const auto fe = layout::fn_ext(_tree, fdecl);
+        for (node_id g : _tree.range<node_id>(fe.generic_params))
+          _generic_param_names.push_back(intern_token(_tree.main_token(g)));
+      }
+    }
 
     for (const def &p :
          _cx.defs.slice(d.first_child, d.child_count)) {
@@ -177,7 +187,7 @@ private:
         return;
       }
       if (_tree.tag(value) == node_tag::none_literal) {
-        if (!is_error(ret) && !_cx.types.is_optional(ret))
+        if (!accepts_none(ret))
           error(_tree.main_token(stmt), "cannot return none from " +
                                              _cx.type_name(ret) + " function");
         return;
@@ -185,7 +195,7 @@ private:
       if (_tree.tag(value) == node_tag::error_value) {
         if (!check_error_value(value))
           return;
-        if (!is_error(ret) && !_cx.types.is_error_union(ret))
+        if (!accepts_error_value(ret))
           error(_tree.main_token(stmt),
                 "cannot return an error from " + _cx.type_name(ret) +
                     " function");
@@ -257,7 +267,7 @@ private:
         const type_id declared_none = resolve_body_type(type_node);
         if (is_error(declared_none))
           return;
-        if (!_cx.types.is_optional(declared_none)) {
+        if (!accepts_none(declared_none)) {
           error(name_tok, "cannot initialize " +
                               _cx.type_name(declared_none) + " with none");
           return;
@@ -290,7 +300,7 @@ private:
           _tree.tag(target) == node_tag::deref) {
         const type_id want = lvalue_type(target);
         if (_tree.tag(value) == node_tag::none_literal) {
-          if (!is_error(want) && !_cx.types.is_optional(want)) {
+          if (!accepts_none(want)) {
             error(_tree.main_token(stmt),
                   "cannot assign none to field of type " +
                       _cx.type_name(want));
@@ -300,7 +310,7 @@ private:
         if (_tree.tag(value) == node_tag::error_value) {
           if (!check_error_value(value))
             return;
-          if (!is_error(want) && !_cx.types.is_error_union(want)) {
+          if (!accepts_error_value(want)) {
             error(_tree.main_token(stmt),
                   "cannot assign an error to field of type " +
                       _cx.type_name(want));
@@ -318,6 +328,23 @@ private:
       const token_id target_tok = _tree.main_token(target);
       const name_id name = intern_token(target_tok);
       const type_id *slot = lookup_local(name);
+      type_id global_storage = type_id::error;
+      if (slot == nullptr) {
+        const auto found = _scope.lookup(name);
+        if (found) {
+          const def &gd = _cx.defs.get(*found);
+          if (gd.kind == def_kind::const_) {
+            error(target_tok, "cannot assign to constant '" +
+                                  std::string(_text(target_tok)) + "'");
+            (void)infer(value);
+            return;
+          }
+          if (gd.kind == def_kind::static_) {
+            global_storage = gd.type;
+            slot = &global_storage;
+          }
+        }
+      }
       if (slot == nullptr) {
         error(target_tok, "assignment to unknown variable '" +
                               std::string(_text(target_tok)) + "'");
@@ -325,7 +352,7 @@ private:
         return;
       }
       if (_tree.tag(value) == node_tag::none_literal) {
-        if (!is_error(*slot) && !_cx.types.is_optional(*slot)) {
+        if (!accepts_none(*slot)) {
           error(_tree.main_token(stmt), "cannot assign none to " +
                                             _cx.type_name(*slot));
         }
@@ -334,7 +361,7 @@ private:
       if (_tree.tag(value) == node_tag::error_value) {
         if (!check_error_value(value))
           return;
-        if (!is_error(*slot) && !_cx.types.is_error_union(*slot)) {
+        if (!accepts_error_value(*slot)) {
           error(_tree.main_token(stmt), "cannot assign an error to " +
                                             _cx.type_name(*slot));
         }
@@ -505,6 +532,14 @@ private:
         }
         return _cx.types.struct_type(*found, {});
       }
+      if (found && _cx.defs.get(*found).kind == def_kind::type_alias) {
+        const type_id at = _cx.defs.get(*found).type;
+        if (at == type_id::invalid || is_error(at)) {
+          error(tok, "unknown type '" + std::string(_text(tok)) + "'");
+          return type_id::error;
+        }
+        return at;
+      }
       if (found) {
         error(tok, "'" + std::string(_text(tok)) + "' is not a type");
         return type_id::error;
@@ -600,6 +635,13 @@ private:
   bool literal_compatible(node_id init, type_id want) {
     if (is_error(want))
       return true;
+    // Unwrap optional/error-union: `return 1` from `!usize` checks against `usize`.
+    if (_cx.types.is_compound(want)) {
+      const type_info &ti = _cx.types.info(want);
+      if (ti.kind == type_kind::optional ||
+          ti.kind == type_kind::error_union)
+        return literal_compatible(init, ti.elem);
+    }
     switch (_tree.tag(init)) {
     case node_tag::int_literal:
       return is_integer(want);
@@ -612,6 +654,25 @@ private:
     default:
       return false;
     }
+  }
+
+  bool accepts_error_value(type_id want) {
+    return is_error(want) || _cx.types.is_error_union(want) ||
+           is_error_value(want);
+  }
+
+  bool accepts_none(type_id want) {
+    if (is_error(want) || _cx.types.is_optional(want))
+      return true;
+    if (!_cx.types.is_compound(want))
+      return false;
+    const type_info &ti = _cx.types.info(want);
+    // `!?T` is an error union whose payload is optional.
+    if (ti.kind == type_kind::error_union &&
+        _cx.types.is_compound(ti.elem) &&
+        _cx.types.info(ti.elem).kind == type_kind::optional)
+      return true;
+    return false;
   }
 
   bool check_error_value(node_id n) {
@@ -706,6 +767,14 @@ private:
                                _cx.type_name(*local));
         return *local;
       }
+      if (const auto found = _scope.lookup(name)) {
+        const def &gd = _cx.defs.get(*found);
+        if (gd.kind == def_kind::const_ || gd.kind == def_kind::static_) {
+          note_use(name_tok, "global " + std::string(_text(name_tok)) + ": " +
+                                 _cx.type_name(gd.type));
+          return gd.type;
+        }
+      }
       error(name_tok,
             "unknown variable '" + std::string(_text(name_tok)) + "'");
       return type_id::error;
@@ -715,6 +784,11 @@ private:
       const type_id to = resolve_body_type(_tree.rhs(n));
       if (is_error(from) || is_error(to))
         return type_id::error;
+      // Casts to/from a generic placeholder (e.g. `0 as T`) check out at
+      // monomorphization time.
+      if (_cx.types.is_generic_param(from) ||
+          _cx.types.is_generic_param(to))
+        return to;
       const bool numeric = is_numeric(from) && is_numeric(to);
       const bool ptr = _cx.types.is_pointer(from) && _cx.types.is_pointer(to);
       const bool to_ptr =
@@ -769,7 +843,8 @@ private:
     }
     case node_tag::neg: {
       const type_id inner = infer(_tree.lhs(n));
-      if (!is_numeric(inner) && inner != type_id::error)
+      if (!is_numeric(inner) && inner != type_id::error &&
+          !_cx.types.is_generic_param(inner))
         error(_tree.main_token(n), "unary '-' needs a number");
       return inner;
     }
@@ -806,6 +881,12 @@ private:
         return lhs_ptr ? lhs : rhs;
       }
       if (!is_numeric(lhs) || !is_numeric(rhs)) {
+        // Generic placeholders (e.g. `T` in `fn min<T>`) are assumed
+        // numeric; monomorphization will check concrete types.
+        if (_cx.types.is_generic_param(lhs))
+          return lhs;
+        if (_cx.types.is_generic_param(rhs))
+          return rhs;
         error(_tree.main_token(n), "arithmetic needs numbers");
         return type_id::error;
       }
@@ -821,6 +902,17 @@ private:
     case node_tag::ge: {
       const type_id lhs = infer(_tree.lhs(n));
       const type_id rhs = infer(_tree.rhs(n));
+      if (is_error_value(lhs) && is_error_value(rhs) &&
+          (_tree.tag(n) == node_tag::eq || _tree.tag(n) == node_tag::ne))
+        return type_id::bool_;
+      // Pointer equality: `p == 0 as u8*`, `a == b` for same pointee.
+      if ((_tree.tag(n) == node_tag::eq || _tree.tag(n) == node_tag::ne) &&
+          _cx.types.is_pointer(lhs) && _cx.types.is_pointer(rhs))
+        return type_id::bool_;
+      // Generic placeholders compare like their concrete types will.
+      if (_cx.types.is_generic_param(lhs) ||
+          _cx.types.is_generic_param(rhs))
+        return type_id::bool_;
       if ((!is_numeric(lhs) || !is_numeric(rhs)) &&
           lhs != type_id::error && rhs != type_id::error)
         error(_tree.main_token(n), "comparisons need numbers");
@@ -839,20 +931,25 @@ private:
       error(_tree.main_token(n), "cannot infer the type of 'none' here");
       return type_id::error;
     case node_tag::error_value:
-      error(_tree.main_token(n), "error values need an error-union context");
-      return type_id::error;
+      if (!check_error_value(n))
+        return type_id::error;
+      return type_id::error_value;
+    case node_tag::size_of: {
+      const type_id inner = resolve_body_type(_tree.lhs(n));
+      if (is_error(inner))
+        return type_id::error;
+      return _cx.builtin_type(_cx.names.intern("usize"));
+    }
     case node_tag::try_expr: {
       const node_id operand = _tree.lhs(n);
       if (_tree.tag(operand) == node_tag::error_value) {
         if (!check_error_value(operand))
           return type_id::error;
-        if (!is_error(_fn_ret) && !_cx.types.is_error_union(_fn_ret)) {
+        if (is_error(_fn_ret) || !_cx.types.is_error_union(_fn_ret)) {
           error(_tree.main_token(n),
                 "cannot propagate an error from a non-error-union function");
           return type_id::error;
         }
-        if (is_error(_fn_ret))
-          return type_id::error;
         return _cx.types.info(_fn_ret).elem;
       }
       const type_id inner = infer(operand);
@@ -862,7 +959,7 @@ private:
         error(_tree.main_token(n), "try needs an error union");
         return type_id::error;
       }
-      if (!is_error(_fn_ret) && !_cx.types.is_error_union(_fn_ret)) {
+      if (is_error(_fn_ret) || !_cx.types.is_error_union(_fn_ret)) {
         error(_tree.main_token(n),
               "cannot propagate an error from a non-error-union function");
         return type_id::error;
@@ -927,7 +1024,35 @@ private:
     }
     case node_tag::call:
       return infer_call(n);
+    case node_tag::generic_call:
+      return infer_generic_call(n);
     case node_tag::field_access: {
+      // Module qualifier fallback: `libc.STDERR` where `libc` is a module
+      // resolves to the global `STDERR`. Check before inferring the base
+      // so we don't emit a spurious "unknown variable" for the module.
+      if (_tree.tag(_tree.lhs(n)) == node_tag::identifier) {
+        const name_id base_name =
+            intern_token(_tree.main_token(_tree.lhs(n)));
+        const name_id field_name = intern_token(_tree.main_token(n));
+        if (lookup_local(base_name) == nullptr) {
+          const auto bfound = _scope.lookup(base_name);
+          const bool base_is_value =
+              bfound && (_cx.defs.get(*bfound).kind == def_kind::struct_ ||
+                         _cx.defs.get(*bfound).kind == def_kind::fn ||
+                         _cx.defs.get(*bfound).kind == def_kind::extern_fn);
+          if (!base_is_value) {
+            const auto gfound = _scope.lookup(field_name);
+            if (gfound) {
+              const def &gd = _cx.defs.get(*gfound);
+              if (gd.kind == def_kind::const_ ||
+                  gd.kind == def_kind::static_) {
+                note_use(_tree.main_token(n), fn_signature(*gfound));
+                return gd.type;
+              }
+            }
+          }
+        }
+      }
       const type_id base = infer(_tree.lhs(n));
       if (is_error(base))
         return type_id::error;
@@ -954,7 +1079,7 @@ private:
          i < static_cast<std::uint32_t>(_cx.defs.end_id()); ++i) {
       const def_id id = static_cast<def_id>(i);
       const def &d = _cx.defs.get(id);
-      if (d.kind != def_kind::impl_ || d.file != _file)
+      if (d.kind != def_kind::impl_)
         continue;
       const type_info &iti = _cx.types.info(d.type);
       if (iti.def != struct_def)
@@ -968,12 +1093,7 @@ private:
   }
 
   bool method_takes_receiver(const def *method) {
-    if (method->child_count == 0)
-      return false;
-    const def &first = _cx.defs.get(method->first_child);
-    if (_tree.tag(first.decl) == node_tag::self_param)
-      return true;
-    return _cx.names.text(first.name) == "self";
+    return method->takes_receiver;
   }
 
   type_id infer_static_call(node_id n, node_id type_node) {
@@ -1043,7 +1163,7 @@ private:
     std::size_t i = 0;
     for (node_id a : args) {
       if (_tree.tag(a) == node_tag::none_literal) {
-        if (!is_error(expected[i]) && !_cx.types.is_optional(expected[i]))
+        if (!accepts_none(expected[i]))
           error(_tree.main_token(a), "none is not a valid argument");
         ++i;
         continue;
@@ -1053,7 +1173,7 @@ private:
           ++i;
           continue;
         }
-        if (!is_error(expected[i]) && !_cx.types.is_error_union(expected[i]))
+        if (!accepts_error_value(expected[i]))
           error(_tree.main_token(a), "an error is not a valid argument");
         ++i;
         continue;
@@ -1093,6 +1213,66 @@ private:
             return type_id::error;
           }
           return infer_static_call_on(n, *found, {});
+        }
+        // Module qualifier fallback: `libc.malloc(x)` where `libc` is a
+        // module (not a value) resolves to global `malloc`. Locals and
+        // structs take precedence above; anything else with an unknown
+        // base falls through to a global function lookup.
+        const bool base_known =
+            found || _cx.builtin_type(base_name) != type_id::invalid;
+        if (!base_known) {
+          const auto gfound = _scope.lookup(method_name);
+          if (gfound) {
+            const def &gt = _cx.defs.get(*gfound);
+            if (gt.kind == def_kind::fn ||
+                gt.kind == def_kind::extern_fn) {
+              // Reinterpret as a plain call to the global function.
+              // Build expected/args from the outer call node `n`.
+              note_use(method_tok, fn_signature(*gfound));
+              if (!_cx.types.is_compound(gt.type) ||
+                  !_cx.types.is_fn(gt.type)) {
+                error(_tree.main_token(n), "call target is not a function");
+                return type_id::error;
+              }
+              const auto expected = _cx.types.args(gt.type);
+              const auto arg_range =
+                  _tree.extra<ast::call_extra>(_tree.rhs_extra(n)).args;
+              const auto args = _tree.range<node_id>(arg_range);
+              if (args.size() != expected.size()) {
+                error(_tree.main_token(n),
+                      "wrong number of arguments in call");
+                return _cx.types.info(gt.type).elem;
+              }
+              std::size_t i = 0;
+              for (node_id a : args) {
+                if (_tree.tag(a) == node_tag::none_literal) {
+                  if (!accepts_none(expected[i]))
+                    error(_tree.main_token(a), "none is not a valid argument");
+                  ++i;
+                  continue;
+                }
+                if (_tree.tag(a) == node_tag::error_value) {
+                  if (!check_error_value(a)) {
+                    ++i;
+                    continue;
+                  }
+                  if (!accepts_error_value(expected[i]))
+                    error(_tree.main_token(a),
+                          "an error is not a valid argument");
+                  ++i;
+                  continue;
+                }
+                const type_id got = infer(a);
+                if (!assignable(got, expected[i]) &&
+                    !literal_compatible(a, expected[i])) {
+                  error(_tree.main_token(a),
+                        "argument type mismatch in call");
+                }
+                ++i;
+              }
+              return _cx.types.info(gt.type).elem;
+            }
+          }
         }
       }
     }
@@ -1174,8 +1354,7 @@ private:
     std::size_t i = 0;
     for (node_id a : args) {
       if (_tree.tag(a) == node_tag::none_literal) {
-        if (!is_error(expected[i + 1]) &&
-            !_cx.types.is_optional(expected[i + 1]))
+        if (!accepts_none(expected[i + 1]))
           error(_tree.main_token(a), "none is not a valid argument");
         ++i;
         continue;
@@ -1247,7 +1426,7 @@ private:
       if (ti.args_count != 0)
         want = subst_type(want, _cx.types.args(st));
       if (_tree.tag(_tree.lhs(init)) == node_tag::none_literal) {
-        if (!is_error(want) && !_cx.types.is_optional(want))
+        if (!accepts_none(want))
           error(ftok, "cannot initialize field '" + std::string(_text(ftok)) +
                           "' with none");
         note_use(ftok, "field " + std::string(_text(ftok)) + ": " +
@@ -1260,7 +1439,7 @@ private:
                              _cx.type_name(want));
           continue;
         }
-        if (!is_error(want) && !_cx.types.is_error_union(want))
+        if (!accepts_error_value(want))
           error(ftok, "cannot initialize field '" + std::string(_text(ftok)) +
                           "' with an error");
         note_use(ftok, "field " + std::string(_text(ftok)) + ": " +
@@ -1286,6 +1465,83 @@ private:
     }
 
     return st;
+  }
+
+  type_id infer_generic_call(node_id n) {
+    const auto callee_node = _tree.lhs(n);
+    const auto extra =
+        _tree.extra<ast::generic_call_extra>(_tree.rhs_extra(n));
+    std::vector<type_id> type_args;
+    for (node_id tn : _tree.range<node_id>(extra.type_args)) {
+      const type_id t = resolve_body_type(tn);
+      if (is_error(t))
+        return type_id::error;
+      type_args.push_back(t);
+    }
+
+    // Callee may be `f` or `mod.f` (module prefix stripped to global `f`).
+    token_id fn_tok = _tree.main_token(callee_node);
+    if (_tree.tag(callee_node) == node_tag::field_access)
+      fn_tok = _tree.main_token(callee_node);
+    const name_id name = intern_token(fn_tok);
+    const auto found = _scope.lookup(name);
+    if (!found) {
+      error(_tree.main_token(n), "call to unknown function");
+      return type_id::error;
+    }
+    const def &target = _cx.defs.get(*found);
+    if (target.kind != def_kind::fn &&
+        target.kind != def_kind::extern_fn) {
+      error(_tree.main_token(n), "call target is not a function");
+      return type_id::error;
+    }
+    if (target.generic_count != type_args.size()) {
+      error(_tree.main_token(n), "wrong number of generic arguments in call");
+      return type_id::error;
+    }
+    note_use(fn_tok, fn_signature(*found));
+    if (!_cx.types.is_compound(target.type) ||
+        !_cx.types.is_fn(target.type)) {
+      error(_tree.main_token(n), "call target is not a function");
+      return type_id::error;
+    }
+    const auto expected_all = _cx.types.args(target.type);
+    std::vector<type_id> expected;
+    expected.reserve(expected_all.size());
+    for (type_id e : expected_all)
+      expected.push_back(subst_type(e, type_args));
+    type_id ret = subst_type(_cx.types.info(target.type).elem, type_args);
+
+    const auto args = _tree.range<node_id>(extra.args);
+    if (args.size() != expected.size()) {
+      error(_tree.main_token(n), "wrong number of arguments in call");
+      return ret;
+    }
+    std::size_t i = 0;
+    for (node_id a : args) {
+      if (_tree.tag(a) == node_tag::none_literal) {
+        if (!accepts_none(expected[i]))
+          error(_tree.main_token(a), "none is not a valid argument");
+        ++i;
+        continue;
+      }
+      if (_tree.tag(a) == node_tag::error_value) {
+        if (!check_error_value(a)) {
+          ++i;
+          continue;
+        }
+        if (!accepts_error_value(expected[i]))
+          error(_tree.main_token(a), "an error is not a valid argument");
+        ++i;
+        continue;
+      }
+      const type_id got = infer(a);
+      if (!assignable(got, expected[i]) && !literal_compatible(a, expected[i])) {
+        error(_tree.main_token(a), "argument type mismatch in call");
+      }
+      ++i;
+    }
+    return ret;
   }
 
   type_id infer_call(node_id n) {
@@ -1322,7 +1578,7 @@ private:
     std::size_t i = 0;
     for (node_id a : args) {
       if (_tree.tag(a) == node_tag::none_literal) {
-        if (!is_error(expected[i]) && !_cx.types.is_optional(expected[i]))
+        if (!accepts_none(expected[i]))
           error(_tree.main_token(a), "none is not a valid argument");
         ++i;
         continue;
@@ -1332,7 +1588,7 @@ private:
           ++i;
           continue;
         }
-        if (!is_error(expected[i]) && !_cx.types.is_error_union(expected[i]))
+        if (!accepts_error_value(expected[i]))
           error(_tree.main_token(a), "an error is not a valid argument");
         ++i;
         continue;

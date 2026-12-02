@@ -72,5 +72,7 @@ public {
   const DT_REG: u8 = 8;
 
   fn errno(): i32 {
-    return *__errno_location();
+    let p: i32* = __errno_location();
+    return *p;
   }
+}

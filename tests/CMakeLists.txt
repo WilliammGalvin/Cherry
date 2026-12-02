@@ -44,5 +44,7 @@ cherry_add_test(test_lsp test_lsp.cpp)
 target_link_libraries(test_lsp PRIVATE pit::lsp)
 
 cherry_add_test(test_stdlib test_stdlib.cpp)
+target_link_libraries(test_stdlib PRIVATE common::io pit::lex pit::ast
+                                             pit::parse)
 target_compile_definitions(test_stdlib PRIVATE
   CHERRY_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib/pit/std")

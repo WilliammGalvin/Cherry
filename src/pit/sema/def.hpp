@@ -54,6 +54,10 @@ struct def {
   std::uint32_t child_count{0};
   def_id first_generic{def_id::none};
   std::uint32_t generic_count{0};
+
+  // Set for impl methods at resolve time (needs the defining file's tree).
+  // True when the first parameter is a receiver (`self` / `self: T*`).
+  bool takes_receiver{false};
 };
 
 class def_table {

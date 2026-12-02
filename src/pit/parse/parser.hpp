@@ -60,10 +60,16 @@ private:
 
   // --- declarations -------------------------------------------------------
   ast::node_id parse_decl();
+  ast::node_id parse_top_level();
   ast::node_id parse_fn_decl();
   ast::node_id parse_extern_decl();
+  ast::node_id parse_extern_fn();
   ast::node_id parse_struct_decl();
   ast::node_id parse_error_decl();
+  ast::node_id parse_import();
+  ast::node_id parse_type_alias();
+  ast::node_id parse_const_or_static();
+  ast::node_id parse_sizeof();
   ast::sub_range parse_generic_params();
   ast::node_id parse_field();
   ast::node_id parse_impl_decl();
@@ -79,12 +85,14 @@ private:
 
   // --- statements ---------------------------------------------------------
   ast::node_id parse_block();
+  ast::node_id parse_body_or_stmt(ast::token_id tok);
   ast::node_id parse_stmt();
   ast::node_id parse_local_decl();
   ast::node_id parse_assign_or_expr_stmt();
   ast::node_id parse_cast();
   ast::node_id parse_jump_operand();
   ast::node_id parse_if();
+  ast::node_id parse_condition();
   ast::node_id parse_while();
   ast::node_id parse_for();
   ast::node_id parse_return();

@@ -4,7 +4,7 @@ public {
   const SUCCESS: i32 = 0;
   const FAILURE: i32 = 1;
 
-  fn exit(code: i32): void {
+  fn exit_process(code: i32): void {
     libc.exit(code);
   }
 }

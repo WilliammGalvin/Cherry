@@ -72,6 +72,8 @@ std::string_view node_tag_name(pit::ast::node_tag tag) {
     return "identifier";
   case node_tag::call:
     return "call";
+  case node_tag::generic_call:
+    return "generic_call";
   case node_tag::neg:
     return "neg";
   case node_tag::logical_not:
@@ -102,6 +104,70 @@ std::string_view node_tag_name(pit::ast::node_tag tag) {
     return "logical_and";
   case node_tag::logical_or:
     return "logical_or";
+  case node_tag::self_param:
+    return "self_param";
+  case node_tag::generic_param:
+    return "generic_param";
+  case node_tag::struct_decl:
+    return "struct_decl";
+  case node_tag::field_decl:
+    return "field_decl";
+  case node_tag::impl_decl:
+    return "impl_decl";
+  case node_tag::static_decl:
+    return "static_decl";
+  case node_tag::type_alias:
+    return "type_alias";
+  case node_tag::error_decl:
+    return "error_decl";
+  case node_tag::import:
+    return "import";
+  case node_tag::type_path:
+    return "type_path";
+  case node_tag::type_generic:
+    return "type_generic";
+  case node_tag::type_array:
+    return "type_array";
+  case node_tag::type_optional:
+    return "type_optional";
+  case node_tag::type_error_union:
+    return "type_error_union";
+  case node_tag::defer_stmt:
+    return "defer_stmt";
+  case node_tag::errdefer_stmt:
+    return "errdefer_stmt";
+  case node_tag::none_literal:
+    return "none_literal";
+  case node_tag::error_value:
+    return "error_value";
+  case node_tag::type_args:
+    return "type_args";
+  case node_tag::field_access:
+    return "field_access";
+  case node_tag::index:
+    return "index";
+  case node_tag::struct_literal:
+    return "struct_literal";
+  case node_tag::field_init:
+    return "field_init";
+  case node_tag::cast:
+    return "cast";
+  case node_tag::size_of:
+    return "size_of";
+  case node_tag::directive:
+    return "directive";
+  case node_tag::address_of:
+    return "address_of";
+  case node_tag::deref:
+    return "deref";
+  case node_tag::try_expr:
+    return "try_expr";
+  case node_tag::unwrap:
+    return "unwrap";
+  case node_tag::coalesce:
+    return "coalesce";
+  case node_tag::catch_expr:
+    return "catch_expr";
   default:
     return "unknown";
   }

@@ -8,7 +8,7 @@ namespace pit::sema {
 
 sema_context::sema_context(std::size_t arena_block_bytes)
     : memory(arena_block_bytes), names(memory), diags(memory) {
-  static constexpr std::array<std::pair<std::string_view, type_id>, 16>
+  static constexpr std::array<std::pair<std::string_view, type_id>, 17>
       builtins{{
           {"void", type_id::void_},
           {"bool", type_id::bool_},
@@ -26,6 +26,7 @@ sema_context::sema_context(std::size_t arena_block_bytes)
           {"usize", type_id::usize},
           {"f32", type_id::f32},
           {"f64", type_id::f64},
+          {"error", type_id::error_value},
       }};
 
   _builtin_types.reserve(builtins.size());

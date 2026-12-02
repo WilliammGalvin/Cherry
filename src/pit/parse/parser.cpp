@@ -143,12 +143,48 @@ void parser::fail(std::string message) const {
 
 parse_result parser::parse() {
   try {
-    while (!at_end())
-      tree_.add_root(parse_decl());
+    while (!at_end()) {
+      const auto node = parse_top_level();
+      if (node != ast::node_id::none)
+        tree_.add_root(node);
+    }
     return std::move(tree_);
   } catch (const error_signal &signal) {
     return std::unexpected{signal.error};
   }
+}
+
+ast::node_id parser::parse_top_level() {
+  // `public { ... }` groups declarations without introducing a scope.
+  if (check(token_type::kw_public) && peek_type(1) == token_type::left_brace) {
+    advance();
+    advance(); // '{'
+    while (!check(token_type::right_brace) && !at_end()) {
+      const auto inner = parse_top_level();
+      if (inner != ast::node_id::none)
+        tree_.add_root(inner);
+    }
+    expect(token_type::right_brace, "'}' to close public block");
+    return ast::node_id::none;
+  }
+  if (check(token_type::kw_public)) {
+    advance(); // lone `public`: visibility is not enforced yet
+    return parse_top_level();
+  }
+  if (check(token_type::kw_extern) &&
+      peek_type(1) == token_type::left_brace) {
+    advance(); // 'extern'
+    advance(); // '{'
+    while (!check(token_type::right_brace) && !at_end()) {
+      const auto inner = parse_extern_fn();
+      tree_.add_root(inner);
+    }
+    expect(token_type::right_brace, "'}' to close extern block");
+    return ast::node_id::none;
+  }
+  if (check(token_type::directive_import))
+    return parse_import();
+  return parse_decl();
 }
 
 // --- declarations -----------------------------------------------------------
@@ -164,8 +200,39 @@ ast::node_id parser::parse_decl() {
     return parse_impl_decl();
   if (check(token_type::kw_error))
     return parse_error_decl();
+  if (check(token_type::kw_type))
+    return parse_type_alias();
+  if (check(token_type::kw_const) || check(token_type::kw_static))
+    return parse_const_or_static();
+  if (check(token_type::directive_import))
+    return parse_import();
 
   fail("expected a top-level declaration");
+}
+
+ast::node_id parser::parse_type_alias() {
+  expect(token_type::kw_type, "'type'");
+  const auto name = expect(token_type::identifier, "type alias name");
+  expect(token_type::equal, "'=' after type alias name");
+  const auto target = parse_type();
+  expect(token_type::semi_colon, "';' after type alias");
+  return tree_.add(ast::node_tag::type_alias, name, target);
+}
+
+ast::node_id parser::parse_const_or_static() {
+  const bool is_const = check(token_type::kw_const);
+  advance();
+  const auto name = expect(token_type::identifier, "name");
+  ast::node_id type = ast::node_id::none;
+  if (match(token_type::colon))
+    type = parse_type();
+  ast::node_id init = ast::node_id::none;
+  if (match(token_type::equal))
+    init = parse_expr();
+  expect(token_type::semi_colon, "';' after declaration");
+  return tree_.add(is_const ? ast::node_tag::const_decl
+                            : ast::node_tag::static_decl,
+                   name, type, init);
 }
 
 ast::node_id parser::parse_error_decl() {
@@ -197,6 +264,59 @@ ast::node_id parser::parse_error_value() {
   expect(token_type::dot, "'.' after 'error'");
   const auto name = expect(token_type::identifier, "error name after '.'");
   return tree_.add(ast::node_tag::error_value, name);
+}
+
+ast::node_id parser::parse_import() {
+  const auto tok = expect(token_type::directive_import, "'@import'");
+  // `error` is a keyword (for `error.X`), but modules may be named `error`.
+  auto path_segment = [this]() {
+    if (check(token_type::kw_error))
+      return tree_.add(ast::node_tag::identifier, advance());
+    return tree_.add(ast::node_tag::identifier,
+                     expect(token_type::identifier, "module name"));
+  };
+  const auto mark = scratch_.size();
+  scratch_.push_back(path_segment());
+  while (check(token_type::dot) && peek_type(1) != token_type::left_brace) {
+    advance(); // '.'
+    scratch_.push_back(path_segment());
+  }
+  const auto path = tree_.add_range(std::span{scratch_}.subspan(mark));
+
+  auto selected = tree_.add_range(
+      std::span{scratch_}.subspan(scratch_.size()));
+  if (match(token_type::dot)) {
+    expect(token_type::left_brace, "'{' after '.' for an import list");
+    const auto smark = scratch_.size();
+    while (!check(token_type::right_brace) && !at_end()) {
+      const auto item = expect(token_type::identifier, "imported name");
+      scratch_.push_back(tree_.add(ast::node_tag::identifier, item));
+      if (match(token_type::comma)) {
+        if (check(token_type::right_brace))
+          break;
+        continue;
+      }
+      break;
+    }
+    expect(token_type::right_brace, "'}' to close import list");
+    selected = tree_.add_range(std::span{scratch_}.subspan(smark));
+    scratch_.resize(smark);
+  }
+  scratch_.resize(mark);
+
+  const auto extra = tree_.add_extra(ast::import_extra{path, selected});
+  // Semicolons are idiomatic but several std modules omit them; accept both.
+  match(token_type::semi_colon);
+  return tree_.add(ast::node_tag::import, tok,
+                   static_cast<ast::node_id>(extra), ast::node_id::none);
+}
+
+ast::node_id parser::parse_sizeof() {
+  const auto tok = expect(token_type::directive_sizeof, "'@size_of'");
+  expect(token_type::left_paren, "'(' after '@size_of'");
+  const auto type = parse_type();
+  expect(token_type::right_paren, "')' after '@size_of' argument");
+  return tree_.add(ast::node_tag::size_of, tok, type);
 }
 
 ast::sub_range parser::parse_param_list() {
@@ -233,9 +353,8 @@ ast::node_id parser::parse_fn_decl() {
                    static_cast<ast::node_id>(extra), body);
 }
 
-ast::node_id parser::parse_extern_decl() {
-  expect(token_type::kw_extern, "'extern'");
-  expect(token_type::kw_func, "'fn' after 'extern'");
+ast::node_id parser::parse_extern_fn() {
+  expect(token_type::kw_func, "'fn'");
   const auto name = expect(token_type::identifier, "function name");
   const auto params = parse_param_list();
 
@@ -248,6 +367,11 @@ ast::node_id parser::parse_extern_decl() {
       {params.end, params.end}});
   return tree_.add(ast::node_tag::extern_fn, name,
                    static_cast<ast::node_id>(extra), ast::node_id::none);
+}
+
+ast::node_id parser::parse_extern_decl() {
+  expect(token_type::kw_extern, "'extern'");
+  return parse_extern_fn();
 }
 
 ast::node_id parser::parse_struct_decl() {
@@ -407,7 +531,9 @@ ast::node_id parser::parse_type() {
     return tree_.add(ast::node_tag::type_pointer, star, inner);
   }
 
-  const auto name = expect(token_type::identifier, "a type name");
+  const auto name = check(token_type::kw_error)
+                          ? advance()
+                          : expect(token_type::identifier, "a type name");
   ast::node_id base = tree_.add(ast::node_tag::type_name, name);
 
   if (check(token_type::less)) {
@@ -462,6 +588,15 @@ ast::node_id parser::parse_block() {
   scratch_.resize(mark);
 
   return tree_.add(ast::node_tag::block, brace, start, end);
+}
+
+ast::node_id parser::parse_body_or_stmt(ast::token_id tok) {
+  if (check(token_type::left_brace))
+    return parse_block();
+  // Braceless single-statement body, wrapped in a synthetic block.
+  const auto stmt = parse_stmt();
+  const auto range = tree_.add_range(std::span{&stmt, 1});
+  return tree_.add(ast::node_tag::block, tok, range.start, range.end);
 }
 
 bool parser::starts_declaration() const noexcept {
@@ -589,6 +724,7 @@ parser::scan_generic_end(std::uint32_t i) const noexcept {
         return i + 1;
       break;
     case token_type::identifier:
+    case token_type::kw_error:
     case token_type::comma:
     case token_type::star:
     case token_type::question:
@@ -619,7 +755,9 @@ bool parser::starts_struct_literal() const noexcept {
 }
 
 ast::node_id parser::parse_struct_literal() {
-  const auto name = expect(token_type::identifier, "a type name");
+  const auto name = check(token_type::kw_error)
+                          ? advance()
+                          : expect(token_type::identifier, "a type name");
   ast::node_id base = tree_.add(ast::node_tag::type_name, name);
 
   if (check(token_type::less)) {
@@ -722,9 +860,23 @@ ast::node_id parser::parse_assign_or_expr_stmt() {
   return tree_.add(ast::node_tag::assign, op, target, combined);
 }
 
+ast::node_id parser::parse_condition() {
+  // A leading '(' opens a delimited condition: `if (a && b) ...`.
+  // Without this, `if (a) *p = 1;` parses `(a) * p` as multiplication
+  // and leaves `= 1` dangling. Conditions that start with '(' must
+  // parenthesize the whole condition (use `if ((a) * b)` for `(a)*b`).
+  if (check(token_type::left_paren)) {
+    advance(); // '('
+    const auto inner = parse_expr();
+    expect(token_type::right_paren, "')' after condition");
+    return inner;
+  }
+  return parse_expr();
+}
+
 ast::node_id parser::parse_if() {
   const auto tok = expect(token_type::kw_if, "'if'");
-  const auto condition = parse_expr();
+  const auto condition = parse_condition();
 
   ast::token_id capture = ast::token_id::none;
   if (check(token_type::pipe)) {
@@ -735,7 +887,7 @@ ast::node_id parser::parse_if() {
     expect(token_type::pipe, "'|' to close capture");
   }
 
-  const auto then_block = parse_block();
+  const auto then_block = parse_body_or_stmt(tok);
 
   if (!match(token_type::kw_else)) {
     if (capture == ast::token_id::none)
@@ -747,7 +899,7 @@ ast::node_id parser::parse_if() {
   }
 
   const auto else_branch =
-      check(token_type::kw_if) ? parse_if() : parse_block();
+      check(token_type::kw_if) ? parse_if() : parse_body_or_stmt(tok);
 
   const auto extra =
       tree_.add_extra(ast::if_extra{capture, then_block, else_branch});
@@ -757,8 +909,8 @@ ast::node_id parser::parse_if() {
 
 ast::node_id parser::parse_while() {
   const auto tok = expect(token_type::kw_while, "'while'");
-  const auto condition = parse_expr();
-  const auto body = parse_block();
+  const auto condition = parse_condition();
+  const auto body = parse_body_or_stmt(tok);
   return tree_.add(ast::node_tag::while_stmt, tok, condition, body);
 }
 
@@ -778,7 +930,7 @@ ast::node_id parser::parse_for() {
   expect(token_type::semi_colon, "';' after for-loop condition");
 
   const auto step = parse_assign_or_expr_stmt();
-  const auto body = parse_block();
+  const auto body = parse_body_or_stmt(tok);
 
   const auto extra =
       tree_.add_extra(ast::for_extra{condition, step, body});
@@ -890,6 +1042,43 @@ ast::node_id parser::parse_postfix() {
       fresh_ident = false;
       continue;
     }
+    // Generic call: `f<T>(...)` or `mod.f<T>(...)`. The `<...>` must be
+    // valid type arguments followed by '(' so `a < b > (c)` as a comparison
+    // does not misparse when the angle holds non-type tokens.
+    if ((fresh_ident || tree_.tag(expr) == ast::node_tag::field_access) &&
+        check(token_type::less)) {
+      if (const auto after = scan_generic_end(0);
+          after.has_value() && peek_type(*after) == token_type::left_paren) {
+        advance(); // '<'
+        const auto tmark = scratch_.size();
+        while (true) {
+          scratch_.push_back(parse_type());
+          if (match(token_type::comma))
+            continue;
+          break;
+        }
+        expect(token_type::greater, "'>' after generic arguments");
+        const auto targs =
+            tree_.add_range(std::span{scratch_}.subspan(tmark));
+        scratch_.resize(tmark);
+        const auto paren = expect(token_type::left_paren, "'('");
+        const auto amark = scratch_.size();
+        while (!check(token_type::right_paren) && !at_end()) {
+          scratch_.push_back(parse_expr());
+          if (!check(token_type::right_paren))
+            expect(token_type::comma, "',' or ')' in argument list");
+        }
+        expect(token_type::right_paren, "')' after arguments");
+        const auto args = tree_.add_range(std::span{scratch_}.subspan(amark));
+        scratch_.resize(amark);
+        const auto extra = tree_.add_extra(
+            ast::generic_call_extra{targs, args});
+        expr = tree_.add(ast::node_tag::generic_call, paren, expr,
+                         static_cast<ast::node_id>(extra));
+        fresh_ident = false;
+        continue;
+      }
+    }
     // A `Name<...>.` prefix is a static (type) base, not a comparison:
     // `V<T>.new()` must not parse as `V < T`.
     if (fresh_ident && check(token_type::less)) {
@@ -976,6 +1165,8 @@ ast::node_id parser::parse_primary() {
     return tree_.add(ast::node_tag::identifier, advance());
   case token_type::kw_error:
     return parse_error_value();
+  case token_type::directive_sizeof:
+    return parse_sizeof();
   case token_type::left_paren: {
     advance();
     const auto inner = parse_expr();

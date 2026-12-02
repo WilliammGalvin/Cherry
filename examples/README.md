@@ -17,6 +17,7 @@ complete `orchard` project: `orchard build examples/<name>` produces
 | `chars` | Char literals, `putchar` | `orchard run examples/chars` | `Hi!`, exit 0 |
 | `multi` | Two files, cross-file calls | `orchard run examples/multi` | `42`, `42`, exit 0 |
 | `print_hello` | C interop end to end, native + wasm | see its README | `hello pit`, exit 42 |
+| `hello_std` | Std imports + generic call (`min<i32>`), needs `--std` | `orchard run examples/hello_std --std stdlib/pit/std/src` | `hello std`, exit 40 |
 | `build_sys_test` | Build-system fixture (not a demo) | `orchard check` / `build` | — |
 
 Notes:
@@ -25,9 +26,10 @@ Notes:
   wasm host's `env` import — there is no string formatting yet, so numbers
   are printed digit by digit.
 - Every example keeps its own copy of tiny helpers like `print_num`;
-  there are no imports yet, so nothing is shared between projects.
+  except `hello_std`, which imports `core.math` from the standard library
+  (`--std stdlib/pit/std/src`).
 - `extern fn` must be declared once per program: declaring the same
   external twice (even in different files) is a duplicate definition.
-- `examples/pit/` holds future-syntax sketches (`@import`, `?u64` and
-  `!T` types, `let`) that do not compile yet — do not use them as
-  references for what parses today.
+- `examples/pit/` holds future-syntax sketches; `@import`, `?T`/`!T`,
+  and `let` now parse — do not use `examples/pit/` as a reference without
+  checking it builds.

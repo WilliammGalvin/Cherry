@@ -13,6 +13,8 @@ enum class token_type : common::lexing::base_token_type {
   // literals
   identifier,
   directive,
+  directive_import,
+  directive_sizeof,
   integer_literal,
   float_literal,
   string_literal,
@@ -43,6 +45,7 @@ enum class token_type : common::lexing::base_token_type {
   kw_defer,
   kw_error,
   kw_as,
+  kw_type,
 
   // punctuation
   semi_colon,
@@ -117,6 +120,7 @@ inline constexpr std::array keyword_table = {
     keyword_entry{"defer", token_type::kw_defer},
     keyword_entry{"error", token_type::kw_error},
     keyword_entry{"as", token_type::kw_as},
+    keyword_entry{"type", token_type::kw_type},
     keyword_entry{"none", token_type::none_literal},
     keyword_entry{"true", token_type::boolean_literal_true},
     keyword_entry{"false", token_type::boolean_literal_false}};
@@ -136,6 +140,10 @@ constexpr std::string_view token_type_to_str(token_type type) noexcept {
     return "identifier";
   case token_type::directive:
     return "directive";
+  case token_type::directive_import:
+    return "directive_import";
+  case token_type::directive_sizeof:
+    return "directive_sizeof";
   case token_type::integer_literal:
     return "integer_literal";
   case token_type::float_literal:
@@ -192,6 +200,8 @@ constexpr std::string_view token_type_to_str(token_type type) noexcept {
     return "kw_error";
   case token_type::kw_as:
     return "kw_as";
+  case token_type::kw_type:
+    return "kw_type";
   case token_type::semi_colon:
     return "semi_colon";
   case token_type::colon:

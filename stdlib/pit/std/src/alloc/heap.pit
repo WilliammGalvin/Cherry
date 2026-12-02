@@ -35,7 +35,7 @@ public {
     return p as T*;
   }
 
-  fn free<T>(ptr: T*): void {
+  fn heap_free<T>(ptr: T*): void {
     libc.free(ptr as u8*);
   }
 }

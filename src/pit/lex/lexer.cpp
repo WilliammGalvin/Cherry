@@ -109,7 +109,14 @@ lexer::lex_result lexer::_lex_directive() {
 
   const auto start = static_cast<std::uint32_t>(_cursor.offset());
   _cursor.advance_while(is_ident_continue);
-  _push_token(token_type::directive, start);
+  const auto word = _cursor.slice(start, _cursor.offset());
+  if (word == "import") {
+    _push_token(token_type::directive_import, start);
+  } else if (word == "size_of") {
+    _push_token(token_type::directive_sizeof, start);
+  } else {
+    _push_token(token_type::directive, start);
+  }
   return {};
 }
 

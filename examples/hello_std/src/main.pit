@@ -1,0 +1,7 @@
+@import core.math.{ min };
+extern fn puts(*u8 s): i32;
+fn main(): i32 {
+  let m: i32 = min<i32>(40, 42);
+  puts("hello std");
+  return m;
+}

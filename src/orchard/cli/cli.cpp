@@ -102,6 +102,7 @@ struct build_result {
 
 struct build_request {
   std::filesystem::path root;
+  std::optional<std::filesystem::path> std_root;
   bool force{false};
   pit::driver::build_target target{pit::driver::build_target::native};
   pit::driver::emit_kind emit{pit::driver::emit_kind::exe};
@@ -145,6 +146,7 @@ build_result do_build(const build_request &req) {
       opts.input_paths.push_back(file.path);
   }
   opts.output_path = output;
+  opts.std_root = req.std_root;
   opts.emit = req.emit;
   opts.opt_level = req.opt;
   opts.target = tgt;
@@ -301,6 +303,8 @@ int cmd_build(const petal::command_context &ctx) {
   req.dump_tokens = ctx.flag("dump-tokens");
   req.dump_ast = ctx.flag("dump-ast");
   req.dump_ir = ctx.flag("dump-ir");
+  if (const auto std = ctx.value("std"); std.has_value() && !std->empty())
+    req.std_root = std::filesystem::path(*std);
   const auto res = do_build(req);
   return res.exit_code;
 }
@@ -319,6 +323,8 @@ int cmd_run(const petal::command_context &ctx) {  const auto tgt = parse_target(
   req.root = project_dir(ctx);
   req.force = force_rebuild(ctx);
   req.target = *tgt;
+  if (const auto std = ctx.value("std"); std.has_value() && !std->empty())
+    req.std_root = std::filesystem::path(*std);
   const auto built = do_build(req);
   if (built.exit_code != 0)
     return built.exit_code;

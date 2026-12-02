@@ -91,7 +91,16 @@ inline constexpr petal::option dump_ir_option{
     .flags = petal::option_flag::none,
 };
 
-inline constexpr std::array<petal::option, 7> build_options{{
+inline constexpr petal::option std_option{
+    .long_name = "std",
+    .short_name = '\0',
+    .description = "Standard library root searched for @import modules",
+    .value_name = "DIR",
+    .default_value = {},
+    .flags = petal::option_flag::takes_value,
+};
+
+inline constexpr std::array<petal::option, 8> build_options{{
     force_option,
     target_option,
     emit_option,
@@ -99,11 +108,13 @@ inline constexpr std::array<petal::option, 7> build_options{{
     dump_tokens_option,
     dump_ast_option,
     dump_ir_option,
+    std_option,
 }};
 
-inline constexpr std::array<petal::option, 2> run_options{{
+inline constexpr std::array<petal::option, 3> run_options{{
     force_option,
     target_option,
+    std_option,
 }};
 
 } // namespace detail

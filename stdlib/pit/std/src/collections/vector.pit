@@ -173,7 +173,7 @@ impl<T> vector<T> {
     }
 
     fn free(self: vector<T>*): void {
-      heap.free<T>(self.data);
+      heap_free<T>(self.data);
       self.data = 0 as T*;
       self.length = 0;
       self.capacity = 0;

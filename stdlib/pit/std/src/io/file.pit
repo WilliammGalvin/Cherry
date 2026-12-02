@@ -6,7 +6,7 @@
 
 fn to_cstr(path: slice<u8>): !u8* {
   let buf: u8* = try heap.alloc<u8>(path.length + 1);
-  errdefer heap.free<u8>(buf);
+  errdefer heap_free<u8>(buf);
   if (path.length != 0) {
     let dst: slice<u8> = slice<u8>{ data: buf, length: path.length };
     memory.copy<u8>(dst, path);
@@ -24,9 +24,9 @@ impl file {
   public {
     fn open(path: slice<u8>, flags: i32): !file {
       let c: u8* = try to_cstr(path);
-      errdefer heap.free<u8>(c);
+      errdefer heap_free<u8>(c);
       let fd: i32 = libc.open(c, flags, 420);
-      heap.free<u8>(c);
+      heap_free<u8>(c);
 
       if (fd < 0)
         return error.not_found;

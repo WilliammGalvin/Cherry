@@ -93,6 +93,8 @@ const char *primitive_name(type_id t) {
     return "f32";
   case type_id::f64:
     return "f64";
+  case type_id::error_value:
+    return "error";
 
   default:
     return "<?>";
@@ -261,6 +263,10 @@ bool type_table::coerces(type_id from, type_id to) const {
   }
 
   if (from == type_id::f32 && to == type_id::f64)
+    return true;
+
+  if (from == type_id::error_value && is_compound(to) &&
+      info(to).kind == type_kind::error_union)
     return true;
 
   if (is_compound(to)) {

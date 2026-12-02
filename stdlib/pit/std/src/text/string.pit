@@ -78,7 +78,7 @@ impl string {
 
     fn c_str(self): u8* {
       if (self.bytes.capacity == 0)
-        return "".data;
+        return "";
 
       return self.bytes.data;
     }
@@ -242,7 +242,7 @@ public {
 
     let s: string = string.new();
     errdefer s.free();
-    try s.append(slice<u8>{ data: &buf[i], length: 20 - i });
+    try s.append(slice<u8>{ data: &buf[i], length: (20 as usize) - i });
     return s;
   }
 
@@ -250,9 +250,7 @@ public {
     if (n < 0) {
       let mag: u64 = ((-(n + 1)) as u64) + 1;
       let tail: string = try from_uint(mag);
-      errdefer tail.free();
       let out: string = string.new();
-      errdefer out.free();
       try out.push('-');
       try out.append(tail.as_view());
       tail.free();

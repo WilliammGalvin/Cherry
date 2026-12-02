@@ -176,8 +176,23 @@ int test_symbols_comments_directives() {
   CHERRY_CHECK(!types.empty() && types.back() == token_type::eof);
   bool saw_directive = false;
   for (auto t : types)
-    saw_directive = saw_directive || (t == token_type::directive);
+    saw_directive = saw_directive || (t == token_type::directive) ||
+                    (t == token_type::directive_import);
   CHERRY_CHECK(saw_directive);
+  {
+    const auto imp = lex_types("@import x");
+    CHERRY_CHECK(imp.size() == 3);
+    if (imp.size() == 3) {
+      CHERRY_CHECK(imp[0] == token_type::directive_import);
+      CHERRY_CHECK(imp[1] == token_type::identifier);
+    }
+  }
+  {
+    const auto sz = lex_types("@size_of(T)");
+    CHERRY_CHECK(sz.size() == 5);
+    if (sz.size() == 5)
+      CHERRY_CHECK(sz[0] == token_type::directive_sizeof);
+  }
 
   // Unterminated block comment is an error.
   {

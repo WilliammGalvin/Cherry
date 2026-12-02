@@ -36,6 +36,8 @@ enum class type_id : std::uint32_t {
   f32,
   f64,
 
+  error_value,
+
   first_compound,
 };
 
@@ -64,6 +66,8 @@ constexpr bool is_numeric(type_id t) { return is_integer(t) || is_float(t); }
 constexpr bool is_primitive(type_id t) { return t < type_id::first_compound; }
 
 constexpr bool is_error(type_id t) { return t == type_id::error; }
+
+constexpr bool is_error_value(type_id t) { return t == type_id::error_value; }
 
 enum class type_kind : std::uint8_t {
   pointer,

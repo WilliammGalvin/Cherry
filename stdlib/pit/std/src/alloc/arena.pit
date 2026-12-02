@@ -76,7 +76,7 @@ impl arena {
     }
 
     fn free(self: arena*): void {
-      heap.free<u8>(self.buf);
+      heap_free<u8>(self.buf);
       self.buf = 0 as u8*;
       self.length = 0;
       self.capacity = 0;

@@ -51,6 +51,11 @@ struct call_extra {
   sub_range args;
 };
 
+struct generic_call_extra {
+  sub_range type_args;
+  sub_range args;
+};
+
 static_assert(std::is_trivially_copyable_v<fn_extra> &&
               sizeof(fn_extra) % 4 == 0);
 static_assert(std::is_trivially_copyable_v<struct_extra> &&
@@ -67,5 +72,7 @@ static_assert(std::is_trivially_copyable_v<for_extra> &&
               sizeof(for_extra) % 4 == 0);
 static_assert(std::is_trivially_copyable_v<call_extra> &&
               sizeof(call_extra) % 4 == 0);
+static_assert(std::is_trivially_copyable_v<generic_call_extra> &&
+              sizeof(generic_call_extra) % 4 == 0);
 
 } // namespace pit::ast

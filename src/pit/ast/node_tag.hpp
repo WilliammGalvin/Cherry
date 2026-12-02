@@ -62,12 +62,14 @@ enum class node_tag : tag_type {
   error_value,
 
   call,
+  generic_call,
   type_args,
   field_access,
   index,
   struct_literal,
   field_init,
   cast,
+  size_of,
   directive,
 
   neg,

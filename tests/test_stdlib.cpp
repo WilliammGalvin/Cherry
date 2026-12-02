@@ -1,9 +1,13 @@
-// Stdlib inventory gate: passes now, becomes the parse gate once the
-// language supports struct/impl/generics/?T/!T/try (see AGENTS.md).
-// Lists every src/**/*.pit under the canonical std and checks it exists
-// and is non-empty, so future parse work has a red-to-green target.
+// Stdlib parse gate: every src/**/*.pit under the canonical std must lex
+// and parse. Sema/codegen for the full std is exercised via
+// `orchard build stdlib/pit/std --emit ir` (see examples/hello_std for a
+// runtime proof using imports + generics).
 
 #include "support/test.hpp"
+
+#include <common/io/source_manager.hpp>
+#include <pit/lex/lexer.hpp>
+#include <pit/parse/parser.hpp>
 
 #include <filesystem>
 #include <fstream>
@@ -47,6 +51,22 @@ int test_stdlib_inventory() {
     std::error_code ec;
     const auto n = std::filesystem::file_size(p, ec);
     CHERRY_CHECK_MSG(!ec && n > 0, p.string().c_str());
+  }
+
+  // Parse gate: every std file must lex + parse cleanly.
+  for (const auto &p : pits) {
+    common::io::source_manager sm;
+    const auto id = sm.add_source(p);
+    CHERRY_CHECK_MSG(id.has_value(), p.string().c_str());
+    if (!id)
+      continue;
+    const auto info = sm.get_source(*id);
+    pit::lex::lexer lx(*id, info);
+    CHERRY_CHECK_MSG(static_cast<bool>(lx.lex()), p.string().c_str());
+    pit::parse::parser pr(std::span<const common::lexing::token>(
+        lx.tokens().data(), lx.tokens().size()));
+    auto parsed = pr.parse();
+    CHERRY_CHECK_MSG(parsed.has_value(), p.string().c_str());
   }
 
   return cherry_test::report("stdlib-inventory");

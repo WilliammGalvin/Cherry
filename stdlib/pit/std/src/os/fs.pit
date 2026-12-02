@@ -4,18 +4,7 @@
 @import core.memory;
 @import text.string.{ string, string_view };
 @import collections.vector.{ vector };
-@import io.file.{ file };
-
-fn to_cstr(path: slice<u8>): !u8* {
-  let buf: u8* = try heap.alloc<u8>(path.length + 1);
-  if (path.length != 0) {
-    let dst: slice<u8> = slice<u8>{ data: buf, length: path.length };
-    memory.copy<u8>(dst, path);
-  }
-
-  *(buf + path.length) = 0;
-  return buf;
-}
+@import io.file.{ file, to_cstr };
 
 fn map_errno(): error {
   let e: i32 = libc.errno();
@@ -45,11 +34,11 @@ fn free_names(names: vector<string>*): void {
 }
 
 public {
-  fn mkdir(path: slice<u8>): !void {
+  fn create_dir(path: slice<u8>): !void {
     let c: u8* = try to_cstr(path);
     let rc: i32 = libc.mkdir(c, 493);
     let e: error = map_errno();
-    heap.free<u8>(c);
+    heap_free<u8>(c);
 
     if (rc != 0)
       return e;
@@ -59,32 +48,32 @@ public {
     let c: u8* = try to_cstr(path);
     let rc: i32 = libc.unlink(c);
     let e: error = map_errno();
-    heap.free<u8>(c);
+    heap_free<u8>(c);
 
     if (rc != 0)
       return e;
   }
 
-  fn rmdir(path: slice<u8>): !void {
+  fn remove_dir(path: slice<u8>): !void {
     let c: u8* = try to_cstr(path);
     let rc: i32 = libc.rmdir(c);
     let e: error = map_errno();
-    heap.free<u8>(c);
+    heap_free<u8>(c);
 
     if (rc != 0)
       return e;
   }
 
-  fn rename(oldpath: slice<u8>, newpath: slice<u8>): !void {
+  fn rename_path(oldpath: slice<u8>, newpath: slice<u8>): !void {
     let a: u8* = try to_cstr(oldpath);
-    errdefer heap.free<u8>(a);
+    errdefer heap_free<u8>(a);
     let b: u8* = try to_cstr(newpath);
-    errdefer heap.free<u8>(b);
+    errdefer heap_free<u8>(b);
 
     let rc: i32 = libc.rename(a, b);
     let e: error = map_errno();
-    heap.free<u8>(a);
-    heap.free<u8>(b);
+    heap_free<u8>(a);
+    heap_free<u8>(b);
 
     if (rc != 0)
       return e;
@@ -94,7 +83,7 @@ public {
     let c: u8* = try to_cstr(path);
     let fd: i32 = libc.open(c, libc.O_RDONLY, 0);
     let e: i32 = libc.errno();
-    heap.free<u8>(c);
+    heap_free<u8>(c);
 
     if (fd >= 0) {
       libc.close(fd);
@@ -121,12 +110,12 @@ public {
       if (p != 0 as u8*) {
         let len: usize = libc.strlen(buf);
         let out: string = try string.from(slice<u8>{ data: buf, length: len });
-        heap.free<u8>(buf);
+        heap_free<u8>(buf);
         return out;
       }
 
       let e: i32 = libc.errno();
-      heap.free<u8>(buf);
+      heap_free<u8>(buf);
       if (e != libc.ERANGE)
         return map_errno();
 
@@ -134,6 +123,8 @@ public {
       if (n > 65536)
         return error.out_of_memory;
     }
+
+    return error.out_of_memory;
   }
 
   fn file_size(path: slice<u8>): !u64 {
@@ -149,7 +140,7 @@ public {
     let fd: i32 = libc.open(c, libc.O_RDONLY, 0);
     let open_err: i32 = libc.errno();
     if (fd < 0) {
-      heap.free<u8>(c);
+      heap_free<u8>(c);
       if (open_err == libc.ENOENT)
         return error.not_found;
 
@@ -159,7 +150,7 @@ public {
       return error.invalid_arg;
     }
 
-    heap.free<u8>(c);
+    heap_free<u8>(c);
     let b: u8 = 0;
     let n: isize = libc.read(fd, &b, 1);
     let read_err: i32 = libc.errno();
@@ -176,15 +167,15 @@ public {
     // then the vector: `while (out.pop()) |s| { s.free(); }` + `out.free()`.
     // dirent layout (Linux x86_64): d_type u8 @18, d_name NUL @19.
     let c: u8* = try to_cstr(path);
-    errdefer heap.free<u8>(c);
+    errdefer heap_free<u8>(c);
     let dir: u8* = libc.opendir(c);
     if (dir == 0 as u8*) {
       let e: error = map_errno();
-      heap.free<u8>(c);
+      heap_free<u8>(c);
       return e;
     }
 
-    heap.free<u8>(c);
+    heap_free<u8>(c);
     let out: vector<string> = vector<string>.new();
     errdefer free_names(&out);
 
@@ -200,7 +191,6 @@ public {
       let is_dotdot: bool = memory.equal(name, "..");
       if (!is_dot && !is_dotdot) {
         let owned: string = try string.from(name);
-        errdefer owned.free();
         try out.push(owned);
       }
     }

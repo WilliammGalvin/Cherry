@@ -20,15 +20,16 @@ public {
     return saved_argc;
   }
 
-  fn get(i: usize): ?slice<u8> {
+  fn get_arg(i: usize): ?slice<u8> {
     if (i >= saved_argc)
       return none;
 
-    let p: u8* = *(saved_argv + i);
+    let argv: u8** = saved_argv;
+    let p: u8* = *(argv + i);
     return slice<u8>{ data: p, length: libc.strlen(p) };
   }
 
   fn program(): ?slice<u8> {
-    return get(0);
+    return get_arg(0);
   }
 }

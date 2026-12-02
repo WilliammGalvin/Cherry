@@ -500,10 +500,9 @@ int test_method_sema() {
                    "impl C { fn get(self): i32 { return self.n; } }\n"
                    "fn f(C c): i32 { return c.get(1); }\n",
                    "wrong number of arguments in method call");
-  expect_sema_fail("m_genmethod.pit",
+  expect_sema_ok("m_genmethod.pit",
                    "struct C { n: i32; }\n"
-                   "impl C { fn f<T>(self): void { } }\n",
-                   "generic methods are not supported yet");
+                   "impl C { fn f<T>(self: C*, v: T): void { self.n = 0; } }\n");
   expect_sema_fail("m_badtarget.pit", "impl i32 { }\n",
                    "impl target must be a struct");
 
@@ -1242,6 +1241,102 @@ int test_extern_print_stdout() {  cherry_test::counter c;
   return cherry_test::report("driver-print");
 }
 
+int test_import_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  // Two files: helper defines `answer`, main imports it via @import.
+  // Uses the module-qualifier fallback (`helper.answer()`).
+  const auto helper_path = dir / "imp_helper.pit";
+  {
+    std::ofstream out(helper_path, std::ios::binary | std::ios::trunc);
+    out << "fn answer(): i32 { return 42; }\n";
+  }
+  const auto main_path = dir / "imp_main.pit";
+  {
+    std::ofstream out(main_path, std::ios::binary | std::ios::trunc);
+    out << "fn main(): i32 { return helper.answer(); }\n";
+  }
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(helper_path);
+  opts.input_paths.push_back(main_path);
+  opts.output_path = dir / "imp_me";
+  CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+
+  const std::string cmd = "'" + (dir / "imp_me").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+
+  return cherry_test::report("driver-import");
+}
+
+int test_generic_fn_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "gen_fn.pit", "fn min<T>(a: T, b: T): T {\n"
+                    "  if (b < a) { return b; }\n"
+                    "  return a;\n"
+                    "}\n"
+                    "fn main(): i32 {\n"
+                    "  return min<i32>(40, 42) + min<i32>(7, 3);\n"
+                    "}"));
+  opts.output_path = dir / "gen_fn";
+  CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+
+  const std::string cmd = "'" + (dir / "gen_fn").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 43);
+
+  return cherry_test::report("driver-generic-fn");
+}
+
+int test_global_alias_sizeof_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(
+      "global_me.pit", "const MAX: i32 = 100;\n"
+                       "type myint = i32;\n"
+                       "static count: i32 = 0;\n"
+                       "fn bump(): void { count = count + 1; }\n"
+                       "fn main(): i32 {\n"
+                       "  bump();\n"
+                       "  bump();\n"
+                       "  let x: myint = 40;\n"
+                       "  let s: usize = @size_of(i32);\n"
+                       "  if (s != 4) { return 1; }\n"
+                       "  return count + x + MAX - 100;\n"
+                       "}"));
+  opts.output_path = dir / "global_me";
+  CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+
+  const std::string cmd = "'" + (dir / "global_me").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+
+  return cherry_test::report("driver-global");
+}
+
 } // namespace
 
 int main() {
@@ -1271,5 +1366,8 @@ int main() {
   failures += test_static_call_runs();
   failures += test_stop_after_stages();
   failures += test_extern_print_stdout();
+  failures += test_import_runs();
+  failures += test_generic_fn_runs();
+  failures += test_global_alias_sizeof_runs();
   return failures == 0 ? 0 : 1;
 }

@@ -79,10 +79,41 @@ analyze_all(std::span<const sema_unit> units) {
         pit::sema::gather_decl_items(*units[ui].tree, cx, text_fns[ui]);
     pit::sema::collect_declarations(cx, file, module, items, scope);
   }
+  // Validate selective imports now that every unit has contributed
+  // its top-level names to the shared module scope.
   for (std::size_t ui = 0; ui < units.size(); ++ui) {
     const auto file = static_cast<pit::sema::file_id>(ui + 1);
-    pit::sema::resolve_signatures(cx, *units[ui].tree, file, module, scope,
-                                  text_fns[ui]);
+    const auto &tree = *units[ui].tree;
+    for (pit::ast::node_id n : tree.items()) {
+      if (tree.tag(n) != pit::ast::node_tag::import)
+        continue;
+      const auto extra =
+          tree.extra<pit::ast::import_extra>(tree.lhs_extra(n));
+      for (pit::ast::node_id s :
+           tree.range<pit::ast::node_id>(extra.selected)) {
+        const auto name =
+            cx.names.intern(text_fns[ui](tree.main_token(s)));
+        if (!pit::sema::is_valid(name) || !scope.lookup(name)) {
+          cx.diags.error(file, tree.main_token(s),
+                         "imported name '{}' was not found",
+                         std::string(text_fns[ui](tree.main_token(s))));
+        }
+      }
+    }
+    if (cx.diags.has_errors())
+      break;
+  }
+  {
+    std::vector<const pit::ast::tree *> trees;
+    std::vector<pit::sema::file_id> files;
+    trees.reserve(units.size());
+    files.reserve(units.size());
+    for (std::size_t ui = 0; ui < units.size(); ++ui) {
+      trees.push_back(units[ui].tree);
+      files.push_back(static_cast<pit::sema::file_id>(ui + 1));
+    }
+    pit::sema::resolve_all_signatures(cx, trees, files, module, scope,
+                                      text_fns);
   }
 
   if (!cx.diags.has_errors()) {

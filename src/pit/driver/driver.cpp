@@ -1,10 +1,12 @@
 #include <common/io/source_manager.hpp>
+#include <pit/ast/extra.hpp>
 #include <pit/codegen/codegen.hpp>
 #include <pit/driver/driver.hpp>
 #include <pit/lex/lexer.hpp>
 #include <pit/parse/parser.hpp>
 
 #include <cstdio>
+#include <set>
 
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
@@ -107,6 +109,71 @@ run_parser(common::io::source_manager &sm, common::io::source_id source) {
   return parse_output{source, std::move(lexed->tokens), std::move(*parsed)};
 }
 
+// Dotted module paths from `@import` directives in a parsed tree.
+std::vector<std::vector<std::string>>
+collect_imports(const ast::tree &tree,
+                std::span<const common::lexing::token> tokens,
+                std::string_view text) {
+  std::vector<std::vector<std::string>> out;
+  for (ast::node_id n : tree.items()) {
+    if (tree.tag(n) != ast::node_tag::import)
+      continue;
+    const auto extra =
+        tree.extra<ast::import_extra>(tree.lhs_extra(n));
+    std::vector<std::string> parts;
+    for (ast::node_id seg : tree.range<ast::node_id>(extra.path)) {
+      const auto tok = tree.main_token(seg);
+      const auto i = static_cast<std::uint32_t>(tok);
+      if (i < tokens.size()) {
+        const auto &t = tokens[i];
+        if (t.offset <= text.size() && t.length <= text.size() - t.offset)
+          parts.emplace_back(text.substr(t.offset, t.length));
+      }
+    }
+    if (!parts.empty())
+      out.push_back(std::move(parts));
+  }
+  return out;
+}
+
+// Resolve `a.b.c` to a file: `<dir>/a/b/c.pit`, else `<dir>/a/b/c/last.pit`.
+// Searches the importing file's directory, then each ancestor (so
+// `src/alloc/alloc.pit` finds `src/alloc/heap.pit` via `src/`), then the
+// explicit std root.
+std::optional<std::filesystem::path>
+resolve_import(const std::filesystem::path &from_file,
+               const std::vector<std::string> &parts,
+               const std::optional<std::filesystem::path> &std_root) {
+  std::vector<std::filesystem::path> bases;
+  auto dir = from_file.parent_path();
+  for (int i = 0; i < 8 && !dir.empty(); ++i) {
+    bases.push_back(dir);
+    if (dir == dir.parent_path())
+      break;
+    dir = dir.parent_path();
+  }
+  if (std_root.has_value())
+    bases.push_back(*std_root);
+  for (const auto &base : bases) {
+    if (base.empty())
+      continue;
+    auto direct = base;
+    for (const auto &part : parts)
+      direct /= part;
+    direct.replace_extension(".pit");
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(direct, ec))
+      return direct;
+    auto nested = direct;
+    nested.replace_extension("");
+    nested /= parts.back();
+    nested.replace_extension(".pit");
+    if (std::filesystem::is_regular_file(nested, ec))
+      return nested;
+  }
+  return std::nullopt;
+}
+
 compile_result compile(const compile_options &options,
                        common::io::source_manager &sm) {
   if (options.input_paths.empty())
@@ -120,7 +187,27 @@ compile_result compile(const compile_options &options,
   };
   std::vector<unit> units;
 
-  for (const auto &input : options.input_paths) {
+  // Worklist so `@import` can pull in more files. Paths are absolutized
+  // once so relative imports resolve stably; canonical paths dedupe.
+  std::vector<std::filesystem::path> pending;
+  pending.reserve(options.input_paths.size());
+  for (const auto &input : options.input_paths)
+    pending.push_back(std::filesystem::absolute(input));
+  std::set<std::filesystem::path> seen;
+  const bool expand_imports =
+      !options.stop_after.has_value() || *options.stop_after != stage::lex;
+
+  for (std::size_t ui = 0; ui < pending.size(); ++ui) {
+    // Copy: resolving imports appends to `pending`, which can reallocate
+    // and would dangle a reference.
+    const auto input = pending[ui];
+    std::error_code ec;
+    const auto canon = std::filesystem::weakly_canonical(input, ec);
+    if (ec)
+      return io_failure();
+    if (!seen.insert(canon).second)
+      continue;
+
     const auto id = sm.add_source(input);
     if (!id)
       return io_failure();
@@ -139,6 +226,27 @@ compile_result compile(const compile_options &options,
     auto parsed = run_parser(sm, *id);
     if (!parsed)
       return user_errors(1);
+
+    if (expand_imports) {
+      const auto info = sm.get_source(*id);
+      for (const auto &parts : collect_imports(parsed->tree, parsed->tokens,
+                                               info.text)) {
+        auto found = resolve_import(input, parts, options.std_root);
+        if (!found) {
+          std::string dotted;
+          for (std::size_t k = 0; k < parts.size(); ++k) {
+            if (k != 0)
+              dotted += ".";
+            dotted += parts[k];
+          }
+          std::fprintf(stderr, "%.*s:1:1: error: cannot find module '%s'\n",
+                       static_cast<int>(info.path.size()), info.path.data(),
+                       dotted.c_str());
+          return user_errors(1);
+        }
+        pending.push_back(std::move(*found));
+      }
+    }
 
     if (options.stop_after.has_value() &&
         *options.stop_after == stage::parse)

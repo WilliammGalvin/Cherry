@@ -62,7 +62,7 @@ public {
     return base.sub(base.length, base.length);
   }
 
-  fn join(a: string_view, b: string_view): !string {
+  fn join_path(a: string_view, b: string_view): !string {
     if (a.length == 0)
       return string.from(b);
 

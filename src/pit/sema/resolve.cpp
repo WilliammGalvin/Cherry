@@ -20,8 +20,19 @@ class resolver {
 public:
   resolver(sema_context &cx, const ast::tree &tree, file_id file, def_id module,
            module_scope &scope, const token_text_fn &text)
-      : _cx(cx), _tree(tree), _file(file), _module(module), _scope(scope),
+      : _cx(cx), _tree(&tree), _file(file), _module(module), _scope(scope),
         _text(text) {}
+
+  // Multi-file resolver: `trees[i]`/`texts[i]` correspond to `files[i]`
+  // (file_id = index+1 in driver usage). Cross-file struct headers/fields
+  // switch to the defining file's tree/text via file_guard.
+  resolver(sema_context &cx, std::span<const ast::tree *const> trees,
+           std::span<const file_id> files, def_id module,
+           module_scope &scope, std::span<const token_text_fn> texts)
+      : _cx(cx), _tree(trees.empty() ? nullptr : trees[0]),
+        _file(files.empty() ? file_id{0} : files[0]), _module(module),
+        _scope(scope), _text(texts.empty() ? token_text_fn{} : texts[0]),
+        _all_trees(trees), _all_texts(texts), _all_files(files) {}
 
   void run() {
     const auto end = static_cast<std::uint32_t>(_cx.defs.end_id());
@@ -45,6 +56,53 @@ public:
         _resolve_alias(id);
         break;
 
+      case def_kind::const_:
+      case def_kind::static_:
+        _resolve_global(id);
+        break;
+
+      case def_kind::impl_:
+        _resolve_impl(id);
+        break;
+
+      default:
+        break;
+      }
+    }
+  }
+
+  void run_all() {
+    const auto end = static_cast<std::uint32_t>(_cx.defs.end_id());
+    for (std::uint32_t i = 1; i < end; ++i) {
+      const auto id = static_cast<def_id>(i);
+      const def &d = _cx.defs.get(id);
+      if (d.parent != _module)
+        continue;
+      // Switch to the defining file so _tree/_text match the decl.
+      file_guard fg(*this, d.file);
+      // If the file is unknown (single-file legacy), fall back to current.
+      if (d.file != _file && !fg.active)
+        continue;
+
+      switch (d.kind) {
+      case def_kind::struct_:
+        _ensure_struct_fields(id);
+        break;
+
+      case def_kind::fn:
+      case def_kind::extern_fn:
+        _resolve_fn(id);
+        break;
+
+      case def_kind::type_alias:
+        _resolve_alias(id);
+        break;
+
+      case def_kind::const_:
+      case def_kind::static_:
+        _resolve_global(id);
+        break;
+
       case def_kind::impl_:
         _resolve_impl(id);
         break;
@@ -57,11 +115,14 @@ public:
 
 private:
   sema_context &_cx;
-  const ast::tree &_tree;
-  file_id _file;
-  def_id _module;
+  const ast::tree *_tree{nullptr};
+  file_id _file{file_id{0}};
+  def_id _module{def_id::none};
   module_scope &_scope;
-  const token_text_fn &_text;
+  token_text_fn _text;
+  std::span<const ast::tree *const> _all_trees{};
+  std::span<const token_text_fn> _all_texts{};
+  std::span<const file_id> _all_files{};
 
   std::vector<std::pair<name_id, def_id>> _generics;
 
@@ -88,6 +149,45 @@ private:
 
   std::string_view _text_of(name_id n) const { return _cx.names.text(n); }
 
+  // Switch _tree/_file/_text to the defining file's context for cross-file
+  // struct headers/fields. Restores on destruction; no-op when same file.
+  struct file_guard {
+    resolver &r;
+    const ast::tree *saved_tree;
+    file_id saved_file;
+    token_text_fn saved_text;
+    bool active{false};
+
+    file_guard(resolver &rr, file_id target) : r(rr) {
+      if (target == r._file)
+        return;
+      for (std::size_t i = 0; i < r._all_files.size(); ++i) {
+        if (r._all_files[i] == target && i < r._all_trees.size() &&
+            i < r._all_texts.size() && r._all_trees[i] != nullptr) {
+          saved_tree = r._tree;
+          saved_file = r._file;
+          saved_text = r._text;
+          r._tree = r._all_trees[i];
+          r._file = target;
+          r._text = r._all_texts[i];
+          active = true;
+          return;
+        }
+      }
+    }
+
+    ~file_guard() {
+      if (!active)
+        return;
+      r._tree = saved_tree;
+      r._file = saved_file;
+      r._text = saved_text;
+    }
+
+    file_guard(const file_guard &) = delete;
+    file_guard &operator=(const file_guard &) = delete;
+  };
+
   type_id _fail(token_id at, std::string_view message) {
     _cx.diags.report(severity::error, _file, at, message);
     return type_id::error;
@@ -112,13 +212,13 @@ private:
 
       def d;
       d.kind = kind;
-      d.name_token = _tree.main_token(n);
+      d.name_token = _tree->main_token(n);
       d.name = _name_of(d.name_token);
       d.file = _file;
       d.decl = n;
       d.parent = parent;
       d.index = count;
-      d.is_public = (_tree.flags(n) & ast::flag::is_public) != 0;
+      d.is_public = (_tree->flags(n) & ast::flag::is_public) != 0;
 
       const def_id id = _cx.defs.add(d);
       if (count == 0)
@@ -150,8 +250,8 @@ private:
     def_id first;
     std::uint32_t count;
     _make_children(
-        owner, def_kind::generic_param, _tree.range<node_id>(range),
-        [&](node_id n) { return _tree.tag(n) == node_tag::generic_param; },
+        owner, def_kind::generic_param, _tree->range<node_id>(range),
+        [&](node_id n) { return _tree->tag(n) == node_tag::generic_param; },
         first, count);
 
     for (std::uint32_t i = 0; i < count; ++i)
@@ -170,11 +270,11 @@ private:
   }
 
   std::optional<std::uint32_t> _array_length(node_id n) {
-    if (_tree.tag(n) != node_tag::int_literal)
+    if (_tree->tag(n) != node_tag::int_literal)
       return std::nullopt;
 
     std::string digits;
-    for (char c : _text(_tree.main_token(n)))
+    for (char c : _text(_tree->main_token(n)))
       if (c != '_')
         digits += c;
 
@@ -197,25 +297,25 @@ private:
   }
 
   type_id _resolve_type(node_id n) {
-    const token_id tok = _tree.main_token(n);
+    const token_id tok = _tree->main_token(n);
 
-    switch (_tree.tag(n)) {
+    switch (_tree->tag(n)) {
     case node_tag::type_name:
       return _resolve_name(tok);
 
     case node_tag::type_pointer:
-      return _cx.types.pointer_to(_resolve_type(layout::inner_type(_tree, n)));
+      return _cx.types.pointer_to(_resolve_type(layout::inner_type(*_tree, n)));
 
     case node_tag::type_optional:
-      return _cx.types.optional_of(_resolve_type(layout::inner_type(_tree, n)));
+      return _cx.types.optional_of(_resolve_type(layout::inner_type(*_tree, n)));
 
     case node_tag::type_error_union:
       return _cx.types.error_union_of(
-          _resolve_type(layout::inner_type(_tree, n)));
+          _resolve_type(layout::inner_type(*_tree, n)));
 
     case node_tag::type_array: {
-      const type_id elem = _resolve_type(layout::array_elem(_tree, n));
-      const auto len = _array_length(layout::array_len(_tree, n));
+      const type_id elem = _resolve_type(layout::array_elem(*_tree, n));
+      const auto len = _array_length(layout::array_len(*_tree, n));
       if (!len)
         return _fail(tok, "array length must be an integer literal");
 
@@ -273,13 +373,13 @@ private:
   }
 
   type_id _resolve_generic(node_id n) {
-    const token_id tok = _tree.main_token(n);
-    const node_id base = layout::generic_base(_tree, n);
+    const token_id tok = _tree->main_token(n);
+    const node_id base = layout::generic_base(*_tree, n);
 
-    if (_tree.tag(base) != node_tag::type_name)
+    if (_tree->tag(base) != node_tag::type_name)
       return _fail(tok, "generic arguments require a named type");
 
-    const token_id base_tok = _tree.main_token(base);
+    const token_id base_tok = _tree->main_token(base);
     const name_id name = _name_of(base_tok);
     const auto found = _lookup(name);
 
@@ -297,7 +397,7 @@ private:
     _struct_header(*found);
 
     std::vector<type_id> args;
-    for (node_id a : layout::generic_args(_tree, n))
+    for (node_id a : layout::generic_args(*_tree, n))
       args.push_back(_resolve_type(a));
 
     const std::uint32_t expected = _cx.defs.get(*found).generic_count;
@@ -312,7 +412,49 @@ private:
     return _cx.types.struct_type(*found, args);
   }
 
+  void _resolve_global(def_id d) {
+    file_guard fg(*this, _cx.defs.get(d).file);
+    if (_cx.defs.get(d).state != def_state::unresolved)
+      return;
+    _cx.defs.get(d).state = def_state::resolving;
+
+    const node_id decl = _cx.defs.get(d).decl;
+    type_id type = type_id::error;
+    if (_tree->tag(decl) == node_tag::const_decl ||
+        _tree->tag(decl) == node_tag::static_decl) {
+      const node_id type_node = _tree->lhs(decl);
+      if (type_node == node_id::none) {
+        _cx.diags.error(_file, _cx.defs.get(d).name_token,
+                        "global needs an annotated type");
+      } else {
+        type = _resolve_type(type_node);
+        _require_complete(type, _tree->main_token(type_node));
+      }
+    }
+    // Initializers must be integer literals; codegen folds them directly.
+    // `0 as T*` is also accepted as a null pointer for globals.
+    const node_id init = _tree->rhs(decl);
+    if (init != node_id::none) {
+      bool ok_init = _tree->tag(init) == node_tag::int_literal;
+      if (!ok_init && _tree->tag(init) == node_tag::cast) {
+        const node_id cast_lhs = _tree->lhs(init);
+        ok_init = cast_lhs != node_id::none &&
+                  _tree->tag(cast_lhs) == node_tag::int_literal;
+      }
+      if (!ok_init) {
+        _cx.diags.error(_file, _tree->main_token(init),
+                        "global initializer must be an integer literal");
+        type = type_id::error;
+      }
+    }
+
+    def &gd = _cx.defs.get(d);
+    gd.type = type;
+    gd.state = def_state::resolved;
+  }
+
   type_id _resolve_alias(def_id d) {
+    file_guard fg(*this, _cx.defs.get(d).file);
     {
       def &df = _cx.defs.get(d);
       if (df.state == def_state::resolved)
@@ -329,7 +471,7 @@ private:
 
     generics_guard guard(*this);
     const node_id decl = _cx.defs.get(d).decl;
-    const type_id target = _resolve_type(layout::alias_target(_tree, decl));
+    const type_id target = _resolve_type(layout::alias_target(*_tree, decl));
 
     def &df = _cx.defs.get(d);
     df.type = target;
@@ -341,8 +483,10 @@ private:
     if (_cx.defs.get(d).type != type_id::invalid)
       return _cx.defs.get(d).type;
 
+    // Cross-file structs use their defining file's tree.
+    file_guard fg(*this, _cx.defs.get(d).file);
     const node_id decl = _cx.defs.get(d).decl;
-    _make_generics(d, layout::struct_ext(_tree, decl).generic_params);
+    _make_generics(d, layout::struct_ext(*_tree, decl).generic_params);
 
     std::vector<type_id> params;
     const def &df = _cx.defs.get(d);
@@ -355,6 +499,8 @@ private:
   }
 
   void _ensure_struct_fields(def_id d) {
+    // Resolve with the defining file's tree/text, not the current file's.
+    file_guard fg(*this, _cx.defs.get(d).file);
     _struct_header(d);
     if (_cx.defs.get(d).state != def_state::unresolved)
       return;
@@ -365,13 +511,13 @@ private:
     _enter_generics(d);
 
     const node_id decl = _cx.defs.get(d).decl;
-    const ast::struct_extra se = layout::struct_ext(_tree, decl);
+    const ast::struct_extra se = layout::struct_ext(*_tree, decl);
 
     def_id first;
     std::uint32_t count;
     _make_children(
-        d, def_kind::field, _tree.range<node_id>(se.fields),
-        [&](node_id n) { return _tree.tag(n) == node_tag::field_decl; }, first,
+        d, def_kind::field, _tree->range<node_id>(se.fields),
+        [&](node_id n) { return _tree->tag(n) == node_tag::field_decl; }, first,
         count);
     {
       def &sd = _cx.defs.get(d);
@@ -383,7 +529,7 @@ private:
     for (std::uint32_t i = 0; i < count; ++i) {
       const def_id fid = _nth(first, i);
       const node_id fnode = _cx.defs.get(fid).decl;
-      const type_id t = _resolve_type(layout::member_type(_tree, fnode));
+      const type_id t = _resolve_type(layout::member_type(*_tree, fnode));
       const token_id at = _cx.defs.get(fid).name_token;
 
       _cx.defs.get(fid).type = t;
@@ -430,6 +576,7 @@ private:
   }
 
   void _resolve_impl(def_id d) {
+    file_guard fg(*this, _cx.defs.get(d).file);
     if (_cx.defs.get(d).state != def_state::unresolved)
       return;
 
@@ -438,15 +585,15 @@ private:
     generics_guard guard(*this);
 
     const node_id decl = _cx.defs.get(d).decl;
-    const ast::impl_extra ie = layout::impl_ext(_tree, decl);
+    const ast::impl_extra ie = layout::impl_ext(*_tree, decl);
 
     _make_generics(d, ie.generic_params);
     _enter_generics(d);
 
     type_id target = type_id::error;
     const node_id tnode = ie.target_type;
-    if (_tree.tag(tnode) == node_tag::type_name) {
-      const token_id tok = _tree.main_token(tnode);
+    if (_tree->tag(tnode) == node_tag::type_name) {
+      const token_id tok = _tree->main_token(tnode);
       const name_id name = _name_of(tok);
       const auto found = _lookup(name);
       if (!found || _cx.defs.get(*found).kind != def_kind::struct_) {
@@ -461,12 +608,12 @@ private:
         return;
       }
       target = _cx.types.struct_type(*found, {});
-    } else if (_tree.tag(tnode) == node_tag::type_generic) {
+    } else if (_tree->tag(tnode) == node_tag::type_generic) {
       target = _resolve_type(tnode);
       if (is_error(target))
         return;
     } else {
-      _cx.diags.error(_file, _tree.main_token(tnode),
+      _cx.diags.error(_file, _tree->main_token(tnode),
                       "impl target must be a struct");
       return;
     }
@@ -476,8 +623,8 @@ private:
     def_id first;
     std::uint32_t count;
     _make_children(
-        d, def_kind::fn, _tree.range<node_id>(ie.methods),
-        [&](node_id n) { return _tree.tag(n) == node_tag::fn_decl; }, first,
+        d, def_kind::fn, _tree->range<node_id>(ie.methods),
+        [&](node_id n) { return _tree->tag(n) == node_tag::fn_decl; }, first,
         count);
     {
       def &id = _cx.defs.get(d);
@@ -502,23 +649,18 @@ private:
     _enter_generics(impl);
 
     const node_id decl = _cx.defs.get(d).decl;
-    const ast::fn_extra fe = layout::fn_ext(_tree, decl);
+    const ast::fn_extra fe = layout::fn_ext(*_tree, decl);
 
     _make_generics(d, fe.generic_params);
-    if (_cx.defs.get(d).generic_count != 0) {
-      _cx.diags.error(_file, _cx.defs.get(d).name_token,
-                      "generic methods are not supported yet");
-      return;
-    }
     _enter_generics(d);
 
     def_id first;
     std::uint32_t count;
     _make_children(
-        d, def_kind::param, _tree.range<node_id>(fe.params),
+        d, def_kind::param, _tree->range<node_id>(fe.params),
         [&](node_id n) {
-          return _tree.tag(n) == node_tag::param ||
-                 _tree.tag(n) == node_tag::self_param;
+          return _tree->tag(n) == node_tag::param ||
+                 _tree->tag(n) == node_tag::self_param;
         },
         first, count);
     {
@@ -535,7 +677,7 @@ private:
       const node_id pnode = _cx.defs.get(pid).decl;
       const token_id at = _cx.defs.get(pid).name_token;
 
-      if (_tree.tag(pnode) == node_tag::self_param) {
+      if (_tree->tag(pnode) == node_tag::self_param) {
         if (i != 0)
           _cx.diags.error(_file, at, "'self' must be the first parameter");
         if (_cx.defs.get(pid).name != self_name)
@@ -549,7 +691,7 @@ private:
         continue;
       }
 
-      const type_id t = _resolve_type(layout::member_type(_tree, pnode));
+      const type_id t = _resolve_type(layout::member_type(*_tree, pnode));
       _cx.defs.get(pid).type = t;
       _cx.defs.get(pid).state = def_state::resolved;
       _require_complete(t, at);
@@ -559,15 +701,25 @@ private:
     type_id ret = type_id::void_;
     if (fe.return_type != node_id::none) {
       ret = _resolve_type(fe.return_type);
-      _require_complete(ret, _tree.main_token(fe.return_type));
+      _require_complete(ret, _tree->main_token(fe.return_type));
     }
 
     def &fd = _cx.defs.get(d);
     fd.type = _cx.types.fn_type(param_types, ret);
+    // Record receiver-ness while the defining tree is active so later
+    // cross-file callers don't need to re-read the declaration.
+    if (count > 0) {
+      const node_id first_node = _cx.defs.get(_nth(first, 0)).decl;
+      fd.takes_receiver =
+          _tree->tag(first_node) == node_tag::self_param ||
+          _cx.defs.get(_nth(first, 0)).name ==
+              _cx.names.intern("self");
+    }
     fd.state = def_state::resolved;
   }
 
   void _resolve_fn(def_id d) {
+    file_guard fg(*this, _cx.defs.get(d).file);
     if (_cx.defs.get(d).state != def_state::unresolved)
       return;
 
@@ -576,22 +728,22 @@ private:
     generics_guard guard(*this);
 
     const node_id decl = _cx.defs.get(d).decl;
-    const ast::fn_extra fe = layout::fn_ext(_tree, decl);
+    const ast::fn_extra fe = layout::fn_ext(*_tree, decl);
 
     _make_generics(d, fe.generic_params);
     _enter_generics(d);
 
-    for (node_id p : _tree.range<node_id>(fe.params)) {
-      if (_tree.tag(p) == node_tag::self_param)
-        _cx.diags.error(_file, _tree.main_token(p),
+    for (node_id p : _tree->range<node_id>(fe.params)) {
+      if (_tree->tag(p) == node_tag::self_param)
+        _cx.diags.error(_file, _tree->main_token(p),
                         "'self' parameter outside of an impl");
     }
 
     def_id first;
     std::uint32_t count;
     _make_children(
-        d, def_kind::param, _tree.range<node_id>(fe.params),
-        [&](node_id n) { return _tree.tag(n) == node_tag::param; }, first,
+        d, def_kind::param, _tree->range<node_id>(fe.params),
+        [&](node_id n) { return _tree->tag(n) == node_tag::param; }, first,
         count);
     {
       def &fd = _cx.defs.get(d);
@@ -604,7 +756,7 @@ private:
     for (std::uint32_t i = 0; i < count; ++i) {
       const def_id pid = _nth(first, i);
       const node_id pnode = _cx.defs.get(pid).decl;
-      const type_id t = _resolve_type(layout::member_type(_tree, pnode));
+      const type_id t = _resolve_type(layout::member_type(*_tree, pnode));
       const token_id at = _cx.defs.get(pid).name_token;
 
       _cx.defs.get(pid).type = t;
@@ -616,7 +768,7 @@ private:
     type_id ret = type_id::void_;
     if (fe.return_type != node_id::none) {
       ret = _resolve_type(fe.return_type);
-      _require_complete(ret, _tree.main_token(fe.return_type));
+      _require_complete(ret, _tree->main_token(fe.return_type));
     }
 
     def &fd = _cx.defs.get(d);
@@ -631,6 +783,13 @@ void resolve_signatures(sema_context &cx, const ast::tree &tree, file_id file,
                         def_id module, module_scope &scope,
                         const token_text_fn &token_text) {
   resolver(cx, tree, file, module, scope, token_text).run();
+}
+
+void resolve_all_signatures(
+    sema_context &cx, std::span<const ast::tree *const> trees,
+    std::span<const file_id> files, def_id module, module_scope &scope,
+    std::span<const token_text_fn> texts) {
+  resolver(cx, trees, files, module, scope, texts).run_all();
 }
 
 } // namespace pit::sema

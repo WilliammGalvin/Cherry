@@ -21,7 +21,7 @@ fn write_uint(out: stream, n: u64): !void {
       break;
   }
 
-  try out.write_all(slice<u8>{ data: &buf[i], length: 20 - i });
+  try out.write_all(slice<u8>{ data: &buf[i], length: (20 as usize) - i });
 }
 
 fn write_int(out: stream, n: i64): !void {
@@ -58,6 +58,14 @@ public {
   }
 
   fn println_to(out: stream, s: slice<u8>): !void {
+    try write_line(out, s);
+  }
+
+  fn eprint_to(out: stream, s: slice<u8>): !void {
+    try out.write_all(s);
+  }
+
+  fn eprintln_to(out: stream, s: slice<u8>): !void {
     try write_line(out, s);
   }
 
