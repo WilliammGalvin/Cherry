@@ -1,133 +1,135 @@
 @import core.error.{ panic };
 
-struct slice<T> {
-  data: T*;
-  length: usize;
-}
+public {
+  struct slice<T> {
+    data: T*;
+    length: usize;
+  }
 
-impl<T> slice<T> {
-  public {
-    fn size(self): usize {
-      return self.length;
-    }
+  impl<T> slice<T> {
+    public {
+      fn size(self): usize {
+        return self.length;
+      }
 
-    fn is_empty(self): bool {
-      return self.length == 0;
-    }
+      fn is_empty(self): bool {
+        return self.length == 0;
+      }
 
-    fn get(self, i: usize): ?T {
-      if (i >= self.length)
-        return none;
+      fn get(self, i: usize): ?T {
+        if (i >= self.length)
+          return none;
 
-      return *(self.data + i);
-    }
+        return *(self.data + i);
+      }
 
-    fn require(self, i: usize): T {
-      if (i >= self.length)
-        panic("slice index is out of bounds");
+      fn require(self, i: usize): T {
+        if (i >= self.length)
+          panic("slice index is out of bounds");
 
-      return *(self.data + i);
-    }
+        return *(self.data + i);
+      }
 
-    fn get_or(self, i: usize, fallback: T): T {
-      return self.get(i) ?? fallback;
-    }
+      fn get_or(self, i: usize, fallback: T): T {
+        return self.get(i) ?? fallback;
+      }
 
-    fn set(self, i: usize, value: T): void {
-      if (i >= self.length)
-        panic("slice index is out of bounds");
+      fn set(self, i: usize, value: T): void {
+        if (i >= self.length)
+          panic("slice index is out of bounds");
       
-      *(self.data + i) = value;
-    }
-
-    fn sub(self, start: usize, end: usize): slice<T> {
-      if (start > end || end > self.length)
-        panic("slice range out of bounds");
-
-      return slice<T>{ data: self.data + start, length: end - start };
-    }
-
-    fn first(self): ?T {
-      return self.get(0);
-    }
-
-    fn last(self): ?T {
-      if (self.length == 0)
-        return none;
-
-      return *(self.data + (self.length - 1));
-    }
-
-    fn reverse(self): void {
-      if (self.length < 2)
-        return;
-
-      let i: usize = 0;
-      let j: usize = self.length - 1;
-      while (i < j) {
-        let tmp: T = *(self.data + i);
-        *(self.data + i) = *(self.data + j);
-        *(self.data + j) = tmp;
-        i += 1;
-        j -= 1;
-      }
-    }
-
-    fn contains(self, value: T): bool {
-      let i: usize = 0;
-      while (i < self.length) {
-        if (*(self.data + i) == value)
-          return true;
-
-        i += 1;
+        *(self.data + i) = value;
       }
 
-      return false;
-    }
+      fn sub(self, start: usize, end: usize): slice<T> {
+        if (start > end || end > self.length)
+          panic("slice range out of bounds");
 
-    fn index_of(self, value: T): ?usize {
-      let i: usize = 0;
-      while (i < self.length) {
-        if (*(self.data + i) == value)
-          return i;
-
-        i += 1;
+        return slice<T>{ data: self.data + start, length: end - start };
       }
 
-      return none;
-    }
+      fn first(self): ?T {
+        return self.get(0);
+      }
 
-    fn sort(self): void {
-      let i: usize = 1;
-      while (i < self.length) {
-        let v: T = *(self.data + i);
-        let j: usize = i;
-        while (j > 0 && v < *(self.data + (j - 1))) {
-          *(self.data + j) = *(self.data + (j - 1));
+      fn last(self): ?T {
+        if (self.length == 0)
+          return none;
+
+        return *(self.data + (self.length - 1));
+      }
+
+      fn reverse(self): void {
+        if (self.length < 2)
+          return;
+
+        let i: usize = 0;
+        let j: usize = self.length - 1;
+        while (i < j) {
+          let tmp: T = *(self.data + i);
+          *(self.data + i) = *(self.data + j);
+          *(self.data + j) = tmp;
+          i += 1;
           j -= 1;
         }
-
-        *(self.data + j) = v;
-        i += 1;
-      }
-    }
-
-    fn binary_search(self, value: T): ?usize {
-      let lo: usize = 0;
-      let hi: usize = self.length;
-      while (lo < hi) {
-        let mid: usize = lo + (hi - lo) / 2;
-        let v: T = *(self.data + mid);
-        if (v == value)
-          return mid;
-
-        if (v < value)
-          lo = mid + 1;
-        else
-          hi = mid;
       }
 
-      return none;
+      fn contains(self, value: T): bool {
+        let i: usize = 0;
+        while (i < self.length) {
+          if (*(self.data + i) == value)
+            return true;
+
+          i += 1;
+        }
+
+        return false;
+      }
+
+      fn index_of(self, value: T): ?usize {
+        let i: usize = 0;
+        while (i < self.length) {
+          if (*(self.data + i) == value)
+            return i;
+
+          i += 1;
+        }
+
+        return none;
+      }
+
+      fn sort(self): void {
+        let i: usize = 1;
+        while (i < self.length) {
+          let v: T = *(self.data + i);
+          let j: usize = i;
+          while (j > 0 && v < *(self.data + (j - 1))) {
+            *(self.data + j) = *(self.data + (j - 1));
+            j -= 1;
+          }
+
+          *(self.data + j) = v;
+          i += 1;
+        }
+      }
+
+      fn binary_search(self, value: T): ?usize {
+        let lo: usize = 0;
+        let hi: usize = self.length;
+        while (lo < hi) {
+          let mid: usize = lo + (hi - lo) / 2;
+          let v: T = *(self.data + mid);
+          if (v == value)
+            return mid;
+
+          if (v < value)
+            lo = mid + 1;
+          else
+            hi = mid;
+        }
+
+        return none;
+      }
     }
   }
 }

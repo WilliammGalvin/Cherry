@@ -156,7 +156,12 @@ parse_result parser::parse() {
 
 ast::node_id parser::parse_top_level() {
   // `public { ... }` groups declarations without introducing a scope.
-  if (check(token_type::kw_public) && peek_type(1) == token_type::left_brace) {
+  // `private { ... }` is the explicit spelling of the default: without a
+  // scope the declarations are file-private. Visibility is not enforced
+  // yet, so both flatten identically; the blocks are documentation.
+  if ((check(token_type::kw_public) || check(token_type::kw_private)) &&
+      peek_type(1) == token_type::left_brace) {
+    const bool is_public = check(token_type::kw_public);
     advance();
     advance(); // '{'
     while (!check(token_type::right_brace) && !at_end()) {
@@ -164,11 +169,17 @@ ast::node_id parser::parse_top_level() {
       if (inner != ast::node_id::none)
         tree_.add_root(inner);
     }
-    expect(token_type::right_brace, "'}' to close public block");
+    expect(token_type::right_brace,
+           is_public ? "'}' to close public block"
+                     : "'}' to close private block");
     return ast::node_id::none;
   }
   if (check(token_type::kw_public)) {
     advance(); // lone `public`: visibility is not enforced yet
+    return parse_top_level();
+  }
+  if (check(token_type::kw_private)) {
+    advance(); // lone `private`: the default, not enforced yet
     return parse_top_level();
   }
   if (check(token_type::kw_extern) &&
@@ -431,15 +442,17 @@ ast::node_id parser::parse_impl_decl() {
 
   const auto mark = scratch_.size();
   while (!check(token_type::right_brace) && !at_end()) {
-    // Std methods group under `public { ... }`; visibility is accepted
-    // and ignored for now.
-    if (check(token_type::kw_public) &&
+    // Std methods group under `public { ... }` (or `private { ... }`);
+    // visibility is accepted and ignored for now.
+    if ((check(token_type::kw_public) || check(token_type::kw_private)) &&
         peek_type(1) == token_type::left_brace) {
-      advance(); // 'public'
+      const bool is_public = check(token_type::kw_public);
+      advance(); // 'public' / 'private'
       advance(); // '{'
       while (!check(token_type::right_brace) && !at_end())
         scratch_.push_back(parse_method_decl());
-      expect(token_type::right_brace, "'}' to close public block");
+      expect(token_type::right_brace, is_public ? "'}' to close public block"
+                                                : "'}' to close private block");
       continue;
     }
     scratch_.push_back(parse_method_decl());

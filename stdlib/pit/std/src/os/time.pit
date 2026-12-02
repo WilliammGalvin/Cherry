@@ -1,14 +1,16 @@
 @import sys.libc;
 
-fn write_ts(buf: u8*, sec: i64, nsec: i64): void {
-  *(buf as i64*) = sec;
-  *((buf + 8) as i64*) = nsec;
-}
+private {
+  fn write_ts(buf: u8*, sec: i64, nsec: i64): void {
+    *(buf as i64*) = sec;
+    *((buf + 8) as i64*) = nsec;
+  }
 
-fn read_ts(buf: u8*): u64 {
-  let sec: i64 = *(buf as i64*);
-  let nsec: i64 = *((buf + 8) as i64*);
-  return (sec as u64) * 1000000000 + (nsec as u64);
+  fn read_ts(buf: u8*): u64 {
+    let sec: i64 = *(buf as i64*);
+    let nsec: i64 = *((buf + 8) as i64*);
+    return (sec as u64) * 1000000000 + (nsec as u64);
+  }
 }
 
 public {

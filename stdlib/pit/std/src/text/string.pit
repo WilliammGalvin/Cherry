@@ -7,354 +7,356 @@ public {
   type string_view = slice<u8>;
 }
 
-struct string {
-  bytes: vector<u8>;
-}
+public {
+  struct string {
+    bytes: vector<u8>;
+  }
 
-impl string {
-  fn ensure(self: string*, extra: usize): !void {
-    let needed: usize = self.bytes.length + extra;
-    if (needed < self.bytes.length)
-      return error.out_of_memory;
+  impl string {
+    fn ensure(self: string*, extra: usize): !void {
+      let needed: usize = self.bytes.length + extra;
+      if (needed < self.bytes.length)
+        return error.out_of_memory;
 
-    needed += 1;
-    if (needed == 0)
-      return error.out_of_memory;
+      needed += 1;
+      if (needed == 0)
+        return error.out_of_memory;
 
-    if (needed <= self.bytes.capacity)
-      return;
+      if (needed <= self.bytes.capacity)
+        return;
 
-    let target: usize = needed;
-    let doubled: usize = self.bytes.capacity * 2;
-    if (doubled >= self.bytes.capacity && doubled > needed)
-      target = doubled;
+      let target: usize = needed;
+      let doubled: usize = self.bytes.capacity * 2;
+      if (doubled >= self.bytes.capacity && doubled > needed)
+        target = doubled;
 
-    try self.bytes.reserve(target);
-    *(self.bytes.data + self.bytes.length) = 0;
+      try self.bytes.reserve(target);
+      *(self.bytes.data + self.bytes.length) = 0;
+    }
+
+    public {
+      fn new(): string {
+        return string{ bytes: vector<u8>.new() };
+      }
+
+      fn with_capacity(n: usize): !string {
+        let s: string = string.new();
+        errdefer s.free();
+        try s.ensure(n);
+        return s;
+      }
+
+      fn from(view: string_view): !string {
+        let s: string = string.new();
+        errdefer s.free();
+        try s.append(view);
+        return s;
+      }
+
+      fn size(self): usize {
+        return self.bytes.length;
+      }
+
+      fn is_empty(self): bool {
+        return self.bytes.length == 0;
+      }
+
+      fn get(self, i: usize): ?u8 {
+        return self.as_view().get(i);
+      }
+
+      fn require(self, i: usize): u8 {
+        return self.as_view().require(i);
+      }
+
+      fn at(self, i: usize): ?u8 {
+        return self.get(i);
+      }
+
+      fn as_view(self): string_view {
+        return slice<u8>{ data: self.bytes.data, length: self.bytes.length };
+      }
+
+      fn c_str(self): u8* {
+        if (self.bytes.capacity == 0)
+          return "";
+
+        return self.bytes.data;
+      }
+
+      fn equals(self, other: string_view): bool {
+        return memory.equal(self.as_view(), other);
+      }
+
+      fn push(self: string*, c: u8): !void {
+        try self.ensure(1);
+        *(self.bytes.data + self.bytes.length) = c;
+        self.bytes.length += 1;
+        *(self.bytes.data + self.bytes.length) = 0;
+      }
+
+      fn append(self: string*, s: string_view): !void {
+        if (s.length == 0)
+          return;
+
+        try self.ensure(s.length);
+
+        let dst: slice<u8> = slice<u8>{ data: self.bytes.data + self.bytes.length, length: s.length };
+        memory.copy<u8>(dst, s);
+        self.bytes.length += s.length;
+        *(self.bytes.data + self.bytes.length) = 0;
+      }
+
+      fn clear(self: string*): void {
+        self.bytes.length = 0;
+        if (self.bytes.capacity > 0)
+          *(self.bytes.data) = 0;
+      }
+
+      fn truncate(self: string*, n: usize): void {
+        if (n >= self.bytes.length)
+          return;
+
+        self.bytes.length = n;
+        *(self.bytes.data + n) = 0;
+      }
+
+      fn free(self: string*): void {
+        self.bytes.free();
+      }
+
+      fn clone(self): !string {
+        return string.from(self.as_view());
+      }
+    }
   }
 
   public {
-    fn new(): string {
-      return string{ bytes: vector<u8>.new() };
+    fn equals(a: string_view, b: string_view): bool {
+      return memory.equal(a, b);
     }
 
-    fn with_capacity(n: usize): !string {
-      let s: string = string.new();
-      errdefer s.free();
-      try s.ensure(n);
-      return s;
+    fn starts_with(s: string_view, prefix: string_view): bool {
+      if (prefix.length > s.length)
+        return false;
+
+      return memory.equal(s.sub(0, prefix.length), prefix);
     }
 
-    fn from(view: string_view): !string {
-      let s: string = string.new();
-      errdefer s.free();
-      try s.append(view);
-      return s;
+    fn ends_with(s: string_view, suffix: string_view): bool {
+      if (suffix.length > s.length)
+        return false;
+
+      return memory.equal(s.sub(s.length - suffix.length, s.length), suffix);
     }
 
-    fn size(self): usize {
-      return self.bytes.length;
-    }
+    fn find_byte(s: string_view, b: u8): ?usize {
+      let i: usize = 0;
+      while (i < s.length) {
+        if (*(s.data + i) == b)
+          return i;
 
-    fn is_empty(self): bool {
-      return self.bytes.length == 0;
-    }
-
-    fn get(self, i: usize): ?u8 {
-      return self.as_view().get(i);
-    }
-
-    fn require(self, i: usize): u8 {
-      return self.as_view().require(i);
-    }
-
-    fn at(self, i: usize): ?u8 {
-      return self.get(i);
-    }
-
-    fn as_view(self): string_view {
-      return slice<u8>{ data: self.bytes.data, length: self.bytes.length };
-    }
-
-    fn c_str(self): u8* {
-      if (self.bytes.capacity == 0)
-        return "";
-
-      return self.bytes.data;
-    }
-
-    fn equals(self, other: string_view): bool {
-      return memory.equal(self.as_view(), other);
-    }
-
-    fn push(self: string*, c: u8): !void {
-      try self.ensure(1);
-      *(self.bytes.data + self.bytes.length) = c;
-      self.bytes.length += 1;
-      *(self.bytes.data + self.bytes.length) = 0;
-    }
-
-    fn append(self: string*, s: string_view): !void {
-      if (s.length == 0)
-        return;
-
-      try self.ensure(s.length);
-
-      let dst: slice<u8> = slice<u8>{ data: self.bytes.data + self.bytes.length, length: s.length };
-      memory.copy<u8>(dst, s);
-      self.bytes.length += s.length;
-      *(self.bytes.data + self.bytes.length) = 0;
-    }
-
-    fn clear(self: string*): void {
-      self.bytes.length = 0;
-      if (self.bytes.capacity > 0)
-        *(self.bytes.data) = 0;
-    }
-
-    fn truncate(self: string*, n: usize): void {
-      if (n >= self.bytes.length)
-        return;
-
-      self.bytes.length = n;
-      *(self.bytes.data + n) = 0;
-    }
-
-    fn free(self: string*): void {
-      self.bytes.free();
-    }
-
-    fn clone(self): !string {
-      return string.from(self.as_view());
-    }
-  }
-}
-
-public {
-  fn equals(a: string_view, b: string_view): bool {
-    return memory.equal(a, b);
-  }
-
-  fn starts_with(s: string_view, prefix: string_view): bool {
-    if (prefix.length > s.length)
-      return false;
-
-    return memory.equal(s.sub(0, prefix.length), prefix);
-  }
-
-  fn ends_with(s: string_view, suffix: string_view): bool {
-    if (suffix.length > s.length)
-      return false;
-
-    return memory.equal(s.sub(s.length - suffix.length, s.length), suffix);
-  }
-
-  fn find_byte(s: string_view, b: u8): ?usize {
-    let i: usize = 0;
-    while (i < s.length) {
-      if (*(s.data + i) == b)
-        return i;
-
-      i += 1;
-    }
-
-    return none;
-  }
-
-  fn find(s: string_view, needle: string_view): ?usize {
-    if (needle.length > s.length)
-      return none;
-
-    let last: usize = s.length - needle.length;
-    let i: usize = 0;
-    while (i <= last) {
-      if (memory.equal(s.sub(i, i + needle.length), needle))
-        return i;
-      i += 1;
-    }
-
-    return none;
-  }
-
-  fn clone(s: string_view): !string {
-    return string.from(s);
-  }
-
-  fn parse_int(s: string_view): ?i64 {
-    if (s.length == 0)
-      return none;
-
-    let i: usize = 0;
-    let neg: bool = false;
-    let first: u8 = *(s.data);
-    if (first == '+') {
-      i = 1;
-    } else if (first == '-') {
-      neg = true;
-      i = 1;
-    }
-
-    if (i >= s.length)
-      return none;
-
-    let out: i64 = 0;
-    while (i < s.length) {
-      let d: ?u8 = char.digit_value(*(s.data + i), 10);
-      if (d) |v| {
-        let limit: i64 = 9223372036854775807;
-        let max_digit: i64 = 7;
-        if (neg) {
-          max_digit = 8;
-        }
-
-        if (out > limit / 10)
-          return none;
-
-        if (out == limit / 10 && (v as i64) > max_digit)
-          return none;
-
-        out = out * 10 + (v as i64);
-      } else {
-        return none;
+        i += 1;
       }
 
-      i += 1;
+      return none;
     }
 
-    if (neg)
-      return -out;
+    fn find(s: string_view, needle: string_view): ?usize {
+      if (needle.length > s.length)
+        return none;
 
-    return out;
-  }
+      let last: usize = s.length - needle.length;
+      let i: usize = 0;
+      while (i <= last) {
+        if (memory.equal(s.sub(i, i + needle.length), needle))
+          return i;
+        i += 1;
+      }
 
-  fn from_uint(n: u64): !string {
-    let buf: u8[20];
-    let i: usize = 20;
-    let v: u64 = n;
-    while (true) {
-      i -= 1;
-      buf[i] = (48 + (v % 10)) as u8;
-      v /= 10;
-
-      if (v == 0)
-        break;
+      return none;
     }
 
-    let s: string = string.new();
-    errdefer s.free();
-    try s.append(slice<u8>{ data: &buf[i], length: (20 as usize) - i });
-    return s;
-  }
+    fn clone(s: string_view): !string {
+      return string.from(s);
+    }
 
-  fn from_int(n: i64): !string {
-    if (n < 0) {
-      let mag: u64 = ((-(n + 1)) as u64) + 1;
-      let tail: string = try from_uint(mag);
-      let out: string = string.new();
-      try out.push('-');
-      try out.append(tail.as_view());
-      tail.free();
+    fn parse_int(s: string_view): ?i64 {
+      if (s.length == 0)
+        return none;
+
+      let i: usize = 0;
+      let neg: bool = false;
+      let first: u8 = *(s.data);
+      if (first == '+') {
+        i = 1;
+      } else if (first == '-') {
+        neg = true;
+        i = 1;
+      }
+
+      if (i >= s.length)
+        return none;
+
+      let out: i64 = 0;
+      while (i < s.length) {
+        let d: ?u8 = char.digit_value(*(s.data + i), 10);
+        if (d) |v| {
+          let limit: i64 = 9223372036854775807;
+          let max_digit: i64 = 7;
+          if (neg) {
+            max_digit = 8;
+          }
+
+          if (out > limit / 10)
+            return none;
+
+          if (out == limit / 10 && (v as i64) > max_digit)
+            return none;
+
+          out = out * 10 + (v as i64);
+        } else {
+          return none;
+        }
+
+        i += 1;
+      }
+
+      if (neg)
+        return -out;
+
       return out;
     }
 
-    return from_uint(n as u64);
-  }
+    fn from_uint(n: u64): !string {
+      let buf: u8[20];
+      let i: usize = 20;
+      let v: u64 = n;
+      while (true) {
+        i -= 1;
+        buf[i] = (48 + (v % 10)) as u8;
+        v /= 10;
 
-  fn trim_start(s: string_view): string_view {
-    let i: usize = 0;
-    while (i < s.length && char.is_space(*(s.data + i)))
-      i += 1;
-
-    return s.sub(i, s.length);
-  }
-
-  fn trim_end(s: string_view): string_view {
-    let n: usize = s.length;
-    while (n > 0 && char.is_space(*(s.data + (n - 1))))
-      n -= 1;
-
-    return s.sub(0, n);
-  }
-
-  fn trim(s: string_view): string_view {
-    return trim_end(trim_start(s));
-  }
-
-  fn to_upper_copy(s: string_view): !string {
-    let out: string = string.new();
-    errdefer out.free();
-    let i: usize = 0;
-    while (i < s.length) {
-      try out.push(char.to_upper(*(s.data + i)));
-      i += 1;
-    }
-
-    return out;
-  }
-
-  fn to_lower_copy(s: string_view): !string {
-    let out: string = string.new();
-    errdefer out.free();
-    let i: usize = 0;
-    while (i < s.length) {
-      try out.push(char.to_lower(*(s.data + i)));
-      i += 1;
-    }
-
-    return out;
-  }
-
-  fn split_byte(s: string_view, delim: u8): !vector<string_view> {
-    // Views borrow `s`; keep `s` alive while the result is used.
-    let out: vector<string_view> = vector<string_view>.new();
-    errdefer out.free();
-    let start: usize = 0;
-    let i: usize = 0;
-    while (i < s.length) {
-      if (*(s.data + i) == delim) {
-        try out.push(s.sub(start, i));
-        start = i + 1;
+        if (v == 0)
+          break;
       }
 
-      i += 1;
+      let s: string = string.new();
+      errdefer s.free();
+      try s.append(slice<u8>{ data: &buf[i], length: (20 as usize) - i });
+      return s;
     }
 
-    try out.push(s.sub(start, s.length));
-    return out;
-  }
+    fn from_int(n: i64): !string {
+      if (n < 0) {
+        let mag: u64 = ((-(n + 1)) as u64) + 1;
+        let tail: string = try from_uint(mag);
+        let out: string = string.new();
+        try out.push('-');
+        try out.append(tail.as_view());
+        tail.free();
+        return out;
+      }
 
-  fn join(parts: slice<string_view>, sep: string_view): !string {
-    let out: string = string.new();
-    errdefer out.free();
-    let i: usize = 0;
-    while (i < parts.length) {
-      if (i != 0)
-        try out.append(sep);
-
-      try out.append(*(parts.data + i));
-      i += 1;
+      return from_uint(n as u64);
     }
 
-    return out;
-  }
+    fn trim_start(s: string_view): string_view {
+      let i: usize = 0;
+      while (i < s.length && char.is_space(*(s.data + i)))
+        i += 1;
 
-  fn replace(s: string_view, from: string_view, to: string_view): !string {
-    if (from.length == 0)
-      return string.from(s);
+      return s.sub(i, s.length);
+    }
 
-    let out: string = string.new();
-    errdefer out.free();
-    let i: usize = 0;
-    while (i < s.length) {
-      if (i + from.length <= s.length && memory.equal(s.sub(i, i + from.length), from)) {
-        try out.append(to);
-        i += from.length;
-      } else {
-        try out.push(*(s.data + i));
+    fn trim_end(s: string_view): string_view {
+      let n: usize = s.length;
+      while (n > 0 && char.is_space(*(s.data + (n - 1))))
+        n -= 1;
+
+      return s.sub(0, n);
+    }
+
+    fn trim(s: string_view): string_view {
+      return trim_end(trim_start(s));
+    }
+
+    fn to_upper_copy(s: string_view): !string {
+      let out: string = string.new();
+      errdefer out.free();
+      let i: usize = 0;
+      while (i < s.length) {
+        try out.push(char.to_upper(*(s.data + i)));
         i += 1;
       }
+
+      return out;
     }
 
-    return out;
+    fn to_lower_copy(s: string_view): !string {
+      let out: string = string.new();
+      errdefer out.free();
+      let i: usize = 0;
+      while (i < s.length) {
+        try out.push(char.to_lower(*(s.data + i)));
+        i += 1;
+      }
+
+      return out;
+    }
+
+    fn split_byte(s: string_view, delim: u8): !vector<string_view> {
+      // Views borrow `s`; keep `s` alive while the result is used.
+      let out: vector<string_view> = vector<string_view>.new();
+      errdefer out.free();
+      let start: usize = 0;
+      let i: usize = 0;
+      while (i < s.length) {
+        if (*(s.data + i) == delim) {
+          try out.push(s.sub(start, i));
+          start = i + 1;
+        }
+
+        i += 1;
+      }
+
+      try out.push(s.sub(start, s.length));
+      return out;
+    }
+
+    fn join(parts: slice<string_view>, sep: string_view): !string {
+      let out: string = string.new();
+      errdefer out.free();
+      let i: usize = 0;
+      while (i < parts.length) {
+        if (i != 0)
+          try out.append(sep);
+
+        try out.append(*(parts.data + i));
+        i += 1;
+      }
+
+      return out;
+    }
+
+    fn replace(s: string_view, from: string_view, to: string_view): !string {
+      if (from.length == 0)
+        return string.from(s);
+
+      let out: string = string.new();
+      errdefer out.free();
+      let i: usize = 0;
+      while (i < s.length) {
+        if (i + from.length <= s.length && memory.equal(s.sub(i, i + from.length), from)) {
+          try out.append(to);
+          i += from.length;
+        } else {
+          try out.push(*(s.data + i));
+          i += 1;
+        }
+      }
+
+      return out;
+    }
   }
 }

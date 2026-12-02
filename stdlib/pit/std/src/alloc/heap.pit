@@ -1,23 +1,25 @@
 @import sys.libc;
 @import core.error;
 
-fn max_usize(): usize {
-  // i64max, not u64max: codegen uses signed comparisons (documented
-  // limitation), so u64max (which is -1 signed) breaks `count > max/size`.
-  // 9EB is plenty for 1.0.
-  return 9223372036854775807 as usize;
-}
+private {
+  fn max_usize(): usize {
+    // i64max, not u64max: codegen uses signed comparisons (documented
+    // limitation), so u64max (which is -1 signed) breaks `count > max/size`.
+    // 9EB is plenty for 1.0.
+    return 9223372036854775807 as usize;
+  }
 
-fn byte_count<T>(count: usize): !usize {
-  let size: usize = @size_of(T);
-  if (size != 0 && count > max_usize() / size)
-    return error.out_of_memory;
+  fn byte_count<T>(count: usize): !usize {
+    let size: usize = @size_of(T);
+    if (size != 0 && count > max_usize() / size)
+      return error.out_of_memory;
 
-  let bytes: usize = count * size;
-  if (bytes == 0)
-    return 1;
+    let bytes: usize = count * size;
+    if (bytes == 0)
+      return 1;
 
-  return bytes;
+    return bytes;
+  }
 }
 
 public {

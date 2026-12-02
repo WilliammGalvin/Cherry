@@ -1,58 +1,60 @@
 @import collections.map.{ map };
 
-struct set<T> {
-  inner: map<T, bool>;
-}
+public {
+  struct set<T> {
+    inner: map<T, bool>;
+  }
 
-impl<T> set<T> {
-  public {
-    fn new(): set<T> {
-      return set<T>{ inner: map<T, bool>.new() };
-    }
-
-    fn with_capacity(n: usize): !set<T> {
-      let s: set<T> = set<T>.new();
-      try s.inner.entries.reserve(n);
-      return s;
-    }
-
-    fn size(self): usize {
-      return self.inner.size();
-    }
-
-    fn is_empty(self): bool {
-      return self.inner.is_empty();
-    }
-
-    fn contains(self, value: T): bool {
-      return self.inner.contains(value);
-    }
-
-    fn insert(self: set<T>*, value: T): !bool {
-      // Returns true if the value was newly added.
-      if (self.inner.contains(value))
-        return false;
-
-      try self.inner.put(value, true);
-      return true;
-    }
-
-    fn remove(self: set<T>*, value: T): bool {
-      // Returns true if something was removed.
-      let old: ?bool = self.inner.remove(value);
-      if (old) |b| {
-        return b;
+  impl<T> set<T> {
+    public {
+      fn new(): set<T> {
+        return set<T>{ inner: map<T, bool>.new() };
       }
 
-      return false;
-    }
+      fn with_capacity(n: usize): !set<T> {
+        let s: set<T> = set<T>.new();
+        try s.inner.entries.reserve(n);
+        return s;
+      }
 
-    fn clear(self: set<T>*): void {
-      self.inner.clear();
-    }
+      fn size(self): usize {
+        return self.inner.size();
+      }
 
-    fn free(self: set<T>*): void {
-      self.inner.free();
+      fn is_empty(self): bool {
+        return self.inner.is_empty();
+      }
+
+      fn contains(self, value: T): bool {
+        return self.inner.contains(value);
+      }
+
+      fn insert(self: set<T>*, value: T): !bool {
+        // Returns true if the value was newly added.
+        if (self.inner.contains(value))
+          return false;
+
+        try self.inner.put(value, true);
+        return true;
+      }
+
+      fn remove(self: set<T>*, value: T): bool {
+        // Returns true if something was removed.
+        let old: ?bool = self.inner.remove(value);
+        if (old) |b| {
+          return b;
+        }
+
+        return false;
+      }
+
+      fn clear(self: set<T>*): void {
+        self.inner.clear();
+      }
+
+      fn free(self: set<T>*): void {
+        self.inner.free();
+      }
     }
   }
 }

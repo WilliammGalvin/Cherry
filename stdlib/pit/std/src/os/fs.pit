@@ -6,31 +6,33 @@
 @import collections.vector.{ vector };
 @import io.file.{ file, to_cstr };
 
-fn map_errno(): error {
-  let e: i32 = libc.errno();
-  if (e == libc.EEXIST)
-    return error.already_exists;
+private {
+  fn map_errno(): error {
+    let e: i32 = libc.errno();
+    if (e == libc.EEXIST)
+      return error.already_exists;
 
-  if (e == libc.ENOENT)
-    return error.not_found;
+    if (e == libc.ENOENT)
+      return error.not_found;
 
-  if (e == libc.EACCES)
-    return error.permission_denied;
+    if (e == libc.EACCES)
+      return error.permission_denied;
 
-  return error.invalid_arg;
-}
-
-fn free_names(names: vector<string>*): void {
-  while (true) {
-    let s: ?string = names.pop();
-    if (s) |v| {
-      v.free();
-    } else {
-      break;
-    }
+    return error.invalid_arg;
   }
 
-  names.free();
+  fn free_names(names: vector<string>*): void {
+    while (true) {
+      let s: ?string = names.pop();
+      if (s) |v| {
+        v.free();
+      } else {
+        break;
+      }
+    }
+
+    names.free();
+  }
 }
 
 public {

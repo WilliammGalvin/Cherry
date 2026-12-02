@@ -1,98 +1,102 @@
 @import collections.vector.{ vector };
 
-struct entry<K, V> {
-  key: K;
-  value: V;
+private {
+  struct entry<K, V> {
+    key: K;
+    value: V;
+  }
 }
 
-struct map<K, V> {
-  entries: vector<entry<K, V>>;
-}
+public {
+  struct map<K, V> {
+    entries: vector<entry<K, V>>;
+  }
 
-impl<K, V> map<K, V> {
-  public {
-    fn new(): map<K, V> {
-      return map<K, V>{ entries: vector<entry<K, V>>.new() };
-    }
-
-    fn with_capacity(n: usize): !map<K, V> {
-      let m: map<K, V> = map<K, V>.new();
-      try m.entries.reserve(n);
-      return m;
-    }
-
-    fn size(self): usize {
-      return self.entries.length;
-    }
-
-    fn is_empty(self): bool {
-      return self.entries.length == 0;
-    }
-
-    fn contains(self, key: K): bool {
-      let i: usize = 0;
-      while (i < self.entries.length) {
-        if ((*(self.entries.data + i)).key == key)
-          return true;
-
-        i += 1;
+  impl<K, V> map<K, V> {
+    public {
+      fn new(): map<K, V> {
+        return map<K, V>{ entries: vector<entry<K, V>>.new() };
       }
 
-      return false;
-    }
-
-    fn get(self, key: K): ?V {
-      let i: usize = 0;
-      while (i < self.entries.length) {
-        let e: entry<K, V> = *(self.entries.data + i);
-        if (e.key == key)
-          return e.value;
-
-        i += 1;
+      fn with_capacity(n: usize): !map<K, V> {
+        let m: map<K, V> = map<K, V>.new();
+        try m.entries.reserve(n);
+        return m;
       }
 
-      return none;
-    }
+      fn size(self): usize {
+        return self.entries.length;
+      }
 
-    fn put(self: map<K, V>*, key: K, value: V): !void {
-      let i: usize = 0;
-      while (i < self.entries.length) {
-        if ((*(self.entries.data + i)).key == key) {
-          (*(self.entries.data + i)).value = value;
-          return;
+      fn is_empty(self): bool {
+        return self.entries.length == 0;
+      }
+
+      fn contains(self, key: K): bool {
+        let i: usize = 0;
+        while (i < self.entries.length) {
+          if ((*(self.entries.data + i)).key == key)
+            return true;
+
+          i += 1;
         }
 
-        i += 1;
+        return false;
       }
 
-      try self.entries.push(entry<K, V>{ key: key, value: value });
-    }
+      fn get(self, key: K): ?V {
+        let i: usize = 0;
+        while (i < self.entries.length) {
+          let e: entry<K, V> = *(self.entries.data + i);
+          if (e.key == key)
+            return e.value;
 
-    fn remove(self: map<K, V>*, key: K): ?V {
-      let i: usize = 0;
-      while (i < self.entries.length) {
-        if ((*(self.entries.data + i)).key == key) {
-          let old: V = (*(self.entries.data + i)).value;
-          let last: usize = self.entries.length - 1;
-          if (i != last)
-            *(self.entries.data + i) = *(self.entries.data + last);
-
-          self.entries.length -= 1;
-          return old;
+          i += 1;
         }
 
-        i += 1;
+        return none;
       }
 
-      return none;
-    }
+      fn put(self: map<K, V>*, key: K, value: V): !void {
+        let i: usize = 0;
+        while (i < self.entries.length) {
+          if ((*(self.entries.data + i)).key == key) {
+            (*(self.entries.data + i)).value = value;
+            return;
+          }
 
-    fn clear(self: map<K, V>*): void {
-      self.entries.clear();
-    }
+          i += 1;
+        }
 
-    fn free(self: map<K, V>*): void {
-      self.entries.free();
+        try self.entries.push(entry<K, V>{ key: key, value: value });
+      }
+
+      fn remove(self: map<K, V>*, key: K): ?V {
+        let i: usize = 0;
+        while (i < self.entries.length) {
+          if ((*(self.entries.data + i)).key == key) {
+            let old: V = (*(self.entries.data + i)).value;
+            let last: usize = self.entries.length - 1;
+            if (i != last)
+              *(self.entries.data + i) = *(self.entries.data + last);
+
+            self.entries.length -= 1;
+            return old;
+          }
+
+          i += 1;
+        }
+
+        return none;
+      }
+
+      fn clear(self: map<K, V>*): void {
+        self.entries.clear();
+      }
+
+      fn free(self: map<K, V>*): void {
+        self.entries.free();
+      }
     }
   }
 }

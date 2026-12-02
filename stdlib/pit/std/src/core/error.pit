@@ -56,6 +56,8 @@ public {
   }
 }
 
-fn write_err(s: slice<u8>): void {
-  libc.write(libc.STDERR, s.data, s.length);
+private {
+  fn write_err(s: slice<u8>): void {
+    libc.write(libc.STDERR, s.data, s.length);
+  }
 }

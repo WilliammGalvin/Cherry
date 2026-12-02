@@ -1,77 +1,79 @@
 @import collections.vector.{ vector };
 
-struct queue<T> {
-  items: vector<T>;
-  head: usize;
-}
-
-impl<T> queue<T> {
-  fn compact(self: queue<T>*): !void {
-    if (self.head == 0)
-      return;
-
-    let n: usize = self.items.length - self.head;
-    let i: usize = 0;
-    while (i < n) {
-      *(self.items.data + i) = *(self.items.data + (self.head + i));
-      i += 1;
-    }
-
-    self.items.length = n;
-    self.head = 0;
+public {
+  struct queue<T> {
+    items: vector<T>;
+    head: usize;
   }
 
-  public {
-    fn new(): queue<T> {
-      return queue<T>{ items: vector<T>.new(), head: 0 };
+  impl<T> queue<T> {
+    fn compact(self: queue<T>*): !void {
+      if (self.head == 0)
+        return;
+
+      let n: usize = self.items.length - self.head;
+      let i: usize = 0;
+      while (i < n) {
+        *(self.items.data + i) = *(self.items.data + (self.head + i));
+        i += 1;
+      }
+
+      self.items.length = n;
+      self.head = 0;
     }
 
-    fn size(self): usize {
-      return self.items.length - self.head;
-    }
+    public {
+      fn new(): queue<T> {
+        return queue<T>{ items: vector<T>.new(), head: 0 };
+      }
 
-    fn is_empty(self): bool {
-      return self.size() == 0;
-    }
+      fn size(self): usize {
+        return self.items.length - self.head;
+      }
 
-    fn push(self: queue<T>*, value: T): !void {
-      // Compact when the tombstone prefix grows too large.
-      if (self.head > 64 && self.head * 2 > self.items.length)
-        try self.compact();
+      fn is_empty(self): bool {
+        return self.size() == 0;
+      }
 
-      try self.items.push(value);
-    }
+      fn push(self: queue<T>*, value: T): !void {
+        // Compact when the tombstone prefix grows too large.
+        if (self.head > 64 && self.head * 2 > self.items.length)
+          try self.compact();
 
-    fn pop(self: queue<T>*): ?T {
-      if (self.head >= self.items.length)
-        return none;
+        try self.items.push(value);
+      }
 
-      let out: T = *(self.items.data + self.head);
-      self.head += 1;
+      fn pop(self: queue<T>*): ?T {
+        if (self.head >= self.items.length)
+          return none;
 
-      if (self.head >= self.items.length) {
-        self.items.length = 0;
+        let out: T = *(self.items.data + self.head);
+        self.head += 1;
+
+        if (self.head >= self.items.length) {
+          self.items.length = 0;
+          self.head = 0;
+        }
+
+        return out;
+      }
+
+      fn peek(self): ?T {
+        if (self.head >= self.items.length)
+          return none;
+
+        return *(self.items.data + self.head);
+      }
+
+      fn clear(self: queue<T>*): void {
+        self.items.clear();
         self.head = 0;
       }
 
-      return out;
-    }
-
-    fn peek(self): ?T {
-      if (self.head >= self.items.length)
-        return none;
-
-      return *(self.items.data + self.head);
-    }
-
-    fn clear(self: queue<T>*): void {
-      self.items.clear();
-      self.head = 0;
-    }
-
-    fn free(self: queue<T>*): void {
-      self.items.free();
-      self.head = 0;
+      fn free(self: queue<T>*): void {
+        self.items.free();
+        self.head = 0;
+      }
     }
   }
 }

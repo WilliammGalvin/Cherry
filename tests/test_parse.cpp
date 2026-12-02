@@ -549,6 +549,13 @@ int test_cast_and_ptr_expr() {
   if (wlet.has_value())
     CHERRY_CHECK(has_tag(wlet, pit::ast::node_tag::while_let));
 
+  // Explicit visibility blocks flatten to top-level declarations.
+  auto priv = parse_text(
+      "private { fn f(): i32 { return 1; } }", held, info);
+  CHERRY_CHECK(priv.has_value());
+  if (priv.has_value())
+    CHERRY_CHECK(has_tag(priv, pit::ast::node_tag::fn_decl));
+
   // New-style `name: Type` parameters alongside legacy `Type name`.
   auto np = parse_text("fn f(a: i32, b: T): void { }", held, info);
   CHERRY_CHECK(np.has_value());

@@ -1,5 +1,7 @@
-fn in_range(c: u8, low: u8, high: u8): bool {
-  return c >= low && c <= high;
+private {
+  fn in_range(c: u8, low: u8, high: u8): bool {
+    return c >= low && c <= high;
+  }
 }
 
 public {

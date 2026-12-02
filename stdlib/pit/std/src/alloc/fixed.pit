@@ -1,45 +1,49 @@
 @import core.slice.{ slice };
 
-fn align_up_fixed(n: usize, a: usize): usize {
-  return (n + a - 1) / a * a;
+private {
+  fn align_up_fixed(n: usize, a: usize): usize {
+    return (n + a - 1) / a * a;
+  }
 }
 
-struct fixed_buffer {
-  buf: slice<u8>;
-  length: usize;
-}
+public {
+  struct fixed_buffer {
+    buf: slice<u8>;
+    length: usize;
+  }
 
-impl fixed_buffer {
-  public {
-    fn init(backing: slice<u8>): fixed_buffer {
-      return fixed_buffer{ buf: backing, length: 0 };
-    }
+  impl fixed_buffer {
+    public {
+      fn init(backing: slice<u8>): fixed_buffer {
+        return fixed_buffer{ buf: backing, length: 0 };
+      }
 
-    fn size(self): usize {
-      return self.length;
-    }
+      fn size(self): usize {
+        return self.length;
+      }
 
-    fn reset(self: fixed_buffer*): void {
-      self.length = 0;
-    }
+      fn reset(self: fixed_buffer*): void {
+        self.length = 0;
+      }
 
-    fn alloc<T>(self: fixed_buffer*, count: usize): !T* {
-      let size: usize = @size_of(T);
-      let bytes: usize = count * size;
-      if (size != 0 && count != 0 && bytes / size != count)
-        return error.out_of_memory;
+      fn alloc<T>(self: fixed_buffer*, count: usize): !T* {
+        let size: usize = @size_of(T);
+        let bytes: usize = count * size;
+        if (size != 0 && count != 0 && bytes / size != count)
+          return error.out_of_memory;
 
-      if (bytes == 0)
-        bytes = 1;
+        if (bytes == 0)
+          bytes = 1;
 
-      let start: usize = align_up_fixed(self.length, 8);
-      let end: usize = start + bytes;
-      if (end < start || end > self.buf.length)
-        return error.out_of_memory;
+        let start: usize = align_up_fixed(self.length, 8);
+        let end: usize = start + bytes;
+        if (end < start || end > self.buf.length)
+          return error.out_of_memory;
 
-      let p: u8* = self.buf.data + start;
-      self.length = end;
-      return p as T*;
+        let p: u8* = self.buf.data + start;
+        self.length = end;
+        return p as T*;
+      }
     }
   }
 }
