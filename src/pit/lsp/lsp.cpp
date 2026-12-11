@@ -14,6 +14,7 @@
 #include <pit/sema/resolve.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -660,6 +661,658 @@ value document_symbols_json(const unit &u) {
   return value(std::move(out));
 }
 
+// --- doc rendering (hover docs + completion documentation) ---
+//
+// Doc ranges come from fn_extra/struct_extra (parser-attached preceding
+// doc-comment byte ranges into the unit text). Rendering strips the
+// comment markers: line docs lose their leading `///` plus one
+// following space per line; block docs lose `/**`/`*/` and a leading
+// `*` plus one optional space per interior line. Blank lines at both
+// ends are dropped (the trailing trim is the specified behavior; the
+// leading one just removes the empty first line of `/**\n * ...` docs).
+
+bool is_space_tab(char c) { return c == ' ' || c == '\t'; }
+
+bool is_word_char(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+         (c >= '0' && c <= '9') || c == '_';
+}
+
+std::string_view trim_left(std::string_view s) {
+  while (!s.empty() && is_space_tab(s.front()))
+    s.remove_prefix(1);
+  return s;
+}
+
+std::string_view trim_right(std::string_view s) {
+  while (!s.empty() && (is_space_tab(s.back()) || s.back() == '\r'))
+    s.remove_suffix(1);
+  return s;
+}
+
+std::vector<std::string_view> split_lines(std::string_view s) {
+  std::vector<std::string_view> out;
+  std::size_t start = 0;
+  while (start <= s.size()) {
+    const std::size_t nl = s.find('\n', start);
+    if (nl == std::string_view::npos) {
+      out.push_back(s.substr(start));
+      break;
+    }
+    out.push_back(s.substr(start, nl - start));
+    start = nl + 1;
+  }
+  return out;
+}
+
+std::string render_doc_range(std::string_view text, std::uint32_t begin,
+                             std::uint32_t end) {
+  if (begin == 0 && end == 0)
+    return {};
+  if (begin >= end || end > text.size())
+    return {};
+  const std::string_view raw = text.substr(begin, end - begin);
+  std::vector<std::string> lines;
+  if (raw.starts_with("/**")) {
+    std::string_view content = raw.substr(3);
+    if (content.ends_with("*/"))
+      content.remove_suffix(2);
+    const auto raw_lines = split_lines(content);
+    for (std::size_t i = 0; i < raw_lines.size(); ++i) {
+      std::string_view line = raw_lines[i];
+      if (i == 0) {
+        if (line.starts_with(" "))
+          line.remove_prefix(1);
+      } else {
+        line = trim_left(line);
+        if (line.starts_with("*")) {
+          line.remove_prefix(1);
+          if (line.starts_with(" "))
+            line.remove_prefix(1);
+        }
+      }
+      lines.emplace_back(trim_right(line));
+    }
+  } else {
+    for (const std::string_view raw_line : split_lines(raw)) {
+      std::string_view line = trim_left(raw_line);
+      if (line.starts_with("///")) {
+        line.remove_prefix(3);
+        if (line.starts_with(" "))
+          line.remove_prefix(1);
+        lines.emplace_back(trim_right(line));
+      } else if (trim_right(line).empty()) {
+        lines.emplace_back();
+      }
+      // Non-doc lines inside the range are gap trivia between separate
+      // doc comments (blank lines and plain comments); skip them.
+    }
+  }
+  std::size_t first = 0;
+  std::size_t last = lines.size();
+  while (first < last && lines[first].empty())
+    ++first;
+  while (last > first && lines[last - 1].empty())
+    --last;
+  std::string out;
+  for (std::size_t i = first; i < last; ++i) {
+    if (i > first)
+      out += '\n';
+    out += lines[i];
+  }
+  return out;
+}
+
+// Rendered doc for the fn/struct declaration node whose name token is
+// `def_token` in this unit (impl methods are fn_decl nodes too, so a
+// flat node scan finds them). Locals/params/fields have no fn/struct
+// extra and render empty.
+std::string rendered_doc_for_token(const unit &u,
+                                   ast::token_id def_token) {
+  if (def_token == ast::token_id::none || !u.parsed)
+    return {};
+  const ast::tree &tree = u.tree;
+  for (std::uint32_t i = 0; i < tree.node_count(); ++i) {
+    const ast::node_id id = static_cast<ast::node_id>(i);
+    if (tree.main_token(id) != def_token)
+      continue;
+    const ast::node_tag tag = tree.tag(id);
+    if (tag == ast::node_tag::fn_decl || tag == ast::node_tag::extern_fn) {
+      const ast::fn_extra fe =
+          tree.extra<ast::fn_extra>(tree.lhs_extra(id));
+      return render_doc_range(u.text, fe.doc_begin, fe.doc_end);
+    }
+    if (tag == ast::node_tag::struct_decl) {
+      const ast::struct_extra se =
+          tree.extra<ast::struct_extra>(tree.lhs_extra(id));
+      return render_doc_range(u.text, se.doc_begin, se.doc_end);
+    }
+  }
+  return {};
+}
+
+const unit *unit_at_file(const program_analysis &prog,
+                         pit::sema::file_id file) {
+  const auto idx = static_cast<std::uint32_t>(file);
+  if (idx == 0 || idx > prog.units.size())
+    return nullptr;
+  return &prog.units[idx - 1];
+}
+
+std::string doc_for_def(const program_analysis &prog,
+                        pit::sema::def_id def) {
+  if (prog.cx == nullptr || !prog.cx->defs.valid(def))
+    return {};
+  const pit::sema::def &d = prog.cx->defs.get(def);
+  const unit *u = unit_at_file(prog, d.file);
+  if (u == nullptr)
+    return {};
+  return rendered_doc_for_token(*u, d.name_token);
+}
+
+std::string doc_for_resolution(const program_analysis &prog,
+                               const resolution &res) {
+  pit::sema::file_id file = res.def_file;
+  ast::token_id token = res.def_token;
+  if (prog.cx != nullptr && prog.cx->defs.valid(res.def)) {
+    const pit::sema::def &d = prog.cx->defs.get(res.def);
+    if (file == pit::sema::file_id::none)
+      file = d.file;
+    if (token == ast::token_id::none)
+      token = d.name_token;
+  }
+  const unit *u = unit_at_file(prog, file);
+  if (u == nullptr)
+    return {};
+  return rendered_doc_for_token(*u, token);
+}
+
+// --- completion (v1) ---
+//
+// Member completion (`receiver.`): the receiver is an identifier or
+// field chain ending just before the dot, parsed textually. The root
+// segment resolves through the snapshot: a recorded resolution's def
+// (params/globals/fields carry a structured def.type), a struct def
+// directly for bare type names, or — for locals with def == none —
+// the decl node at def_token whose type node names the struct.
+// Field chains then walk field defs. Call results, indexing, and
+// other receiver shapes yield an empty array in v1 (documented
+// limit), as does any receiver that resolves to a non-struct.
+// Instance receivers offer fields + receiver-taking methods; bare
+// type receivers offer associated fns (methods without a receiver).
+//
+// Bare completion offers keywords, visible top-level defs, and the
+// enclosing function's params/locals. Params/locals come from a
+// tree scan of the fn_decl whose body span contains the cursor
+// (matching-brace token scan): params from fn_extra.params, locals
+// from let/var/const decl name tokens before the cursor inside that
+// body. This heuristic ignores block scoping/shadowing and captures
+// (if-let/while-let bindings are not offered), which is the v1 limit.
+// Items are returned unfiltered (no prefix matching); clients filter.
+
+bool def_visible_from(const pit::sema::def &d, pit::sema::file_id current) {
+  return d.is_public || d.file == current ||
+         d.file == pit::sema::file_id::none;
+}
+
+std::string type_detail(const pit::sema::sema_context &cx,
+                        pit::sema::type_id t) {
+  if (t == pit::sema::type_id::invalid || t == pit::sema::type_id::error)
+    return {};
+  return cx.type_name(t);
+}
+
+value make_completion_item(std::string label, long long kind,
+                           std::string detail, std::string doc) {
+  object item{{"label", value(label)}, {"kind", value(kind)}};
+  if (!detail.empty())
+    item["detail"] = value(std::move(detail));
+  if (!doc.empty())
+    item["documentation"] = value(std::move(doc));
+  return value(std::move(item));
+}
+
+pit::sema::type_id unwrap_receiver_type(const pit::sema::sema_context &cx,
+                                        pit::sema::type_id t) {
+  while (cx.types.is_compound(t)) {
+    const pit::sema::type_kind kind = cx.types.info(t).kind;
+    if (kind != pit::sema::type_kind::pointer &&
+        kind != pit::sema::type_kind::optional &&
+        kind != pit::sema::type_kind::error_union)
+      break;
+    t = cx.types.info(t).elem;
+  }
+  return t;
+}
+
+bool receiver_struct_def(const pit::sema::sema_context &cx,
+                         pit::sema::type_id t, pit::sema::def_id &out) {
+  const pit::sema::type_id inner = unwrap_receiver_type(cx, t);
+  if (!cx.types.is_compound(inner) || !cx.types.is_struct(inner))
+    return false;
+  out = cx.types.info(inner).def;
+  return out != pit::sema::def_id::none;
+}
+
+pit::sema::def_id find_struct_def_by_name(const pit::sema::sema_context &cx,
+                                          std::string_view name) {
+  for (std::uint32_t i = 1;
+       i < static_cast<std::uint32_t>(cx.defs.end_id()); ++i) {
+    const pit::sema::def_id id = static_cast<pit::sema::def_id>(i);
+    const pit::sema::def &d = cx.defs.get(id);
+    if (d.kind == pit::sema::def_kind::struct_ &&
+        cx.names.text(d.name) == name)
+      return id;
+  }
+  return pit::sema::def_id::none;
+}
+
+// Struct def named by a type node, by simple name lookup (the
+// sema-internal resolve_body_type is not available here): unwraps
+// pointers/optionals/error unions and generic bases, then matches a
+// `type_name` against struct defs by name. Anything else (inferred
+// let types, aliases, arrays) does not resolve in v1.
+pit::sema::def_id struct_def_from_type_node(
+    const unit &u, const pit::sema::sema_context &cx, ast::node_id node) {
+  if (node == ast::node_id::none)
+    return pit::sema::def_id::none;
+  const ast::node_tag tag = u.tree.tag(node);
+  if (tag == ast::node_tag::type_name) {
+    const auto i = static_cast<std::uint32_t>(u.tree.main_token(node));
+    if (i >= u.tokens.size())
+      return pit::sema::def_id::none;
+    return find_struct_def_by_name(cx, token_text(u.tokens[i], u.text));
+  }
+  if (tag == ast::node_tag::type_pointer ||
+      tag == ast::node_tag::type_optional ||
+      tag == ast::node_tag::type_error_union ||
+      tag == ast::node_tag::type_generic)
+    return struct_def_from_type_node(u, cx, u.tree.lhs(node));
+  return pit::sema::def_id::none;
+}
+
+// Param/local declaration node whose name token is `token` (the
+// def_token recorded for locals with def == none).
+ast::node_id find_local_decl_node(const unit &u, ast::token_id token) {
+  if (token == ast::token_id::none || !u.parsed)
+    return ast::node_id::none;
+  for (std::uint32_t i = 0; i < u.tree.node_count(); ++i) {
+    const ast::node_id id = static_cast<ast::node_id>(i);
+    if (u.tree.main_token(id) != token)
+      continue;
+    switch (u.tree.tag(id)) {
+    case ast::node_tag::param:
+    case ast::node_tag::self_param:
+    case ast::node_tag::let_decl:
+    case ast::node_tag::var_decl:
+    case ast::node_tag::const_decl:
+      return id;
+    default:
+      break;
+    }
+  }
+  return ast::node_id::none;
+}
+
+std::string_view unit_token_text(const unit &u, ast::token_id token) {
+  const auto i = static_cast<std::uint32_t>(token);
+  if (i >= u.tokens.size())
+    return {};
+  return token_text(u.tokens[i], u.text);
+}
+
+struct receiver_segment {
+  std::uint32_t begin{0};
+  std::uint32_t end{0};
+};
+
+// Parse `ident (. ident)*` ending at the dot at `dot` (exclusive end
+// for the last segment). Nullopt for anything else (call results,
+// indexing, numbers, `a..b`). Whitespace around dots is tolerated.
+std::optional<std::vector<receiver_segment>>
+parse_receiver_chain(std::string_view text, std::uint32_t dot) {
+  std::vector<receiver_segment> segments;
+  std::uint32_t pos = dot;
+  while (true) {
+    while (pos > 0 && is_space_tab(text[pos - 1]))
+      --pos;
+    const std::uint32_t end = pos;
+    while (pos > 0 && is_word_char(text[pos - 1]))
+      --pos;
+    if (pos == end)
+      return std::nullopt;
+    const char first = text[pos];
+    if ((first >= '0' && first <= '9'))
+      return std::nullopt;
+    segments.push_back(receiver_segment{pos, end});
+    std::uint32_t before = pos;
+    while (before > 0 && is_space_tab(text[before - 1]))
+      --before;
+    if (before > 0 && text[before - 1] == '.') {
+      pos = before - 1;
+      continue;
+    }
+    break;
+  }
+  std::reverse(segments.begin(), segments.end());
+  return segments;
+}
+
+void append_impl_methods(array &out, const program_analysis &prog,
+                         pit::sema::file_id current,
+                         pit::sema::def_id struct_def, bool want_receiver) {
+  const pit::sema::sema_context &cx = *prog.cx;
+  for (std::uint32_t i = 1;
+       i < static_cast<std::uint32_t>(cx.defs.end_id()); ++i) {
+    const pit::sema::def_id impl_id = static_cast<pit::sema::def_id>(i);
+    const pit::sema::def &impl = cx.defs.get(impl_id);
+    if (impl.kind != pit::sema::def_kind::impl_ ||
+        !cx.types.is_compound(impl.type))
+      continue;
+    const pit::sema::type_info target = cx.types.info(impl.type);
+    if (target.kind != pit::sema::type_kind::struct_ ||
+        target.def != struct_def)
+      continue;
+    const auto methods =
+        cx.defs.slice(impl.first_child, impl.child_count);
+    for (std::size_t mi = 0; mi < methods.size(); ++mi) {
+      const pit::sema::def &method = methods[mi];
+      if (method.kind != pit::sema::def_kind::fn ||
+          method.takes_receiver != want_receiver ||
+          !def_visible_from(method, current))
+        continue;
+      const std::string_view label = cx.names.text(method.name);
+      if (label.empty())
+        continue;
+      const pit::sema::def_id method_id =
+          static_cast<pit::sema::def_id>(
+              static_cast<std::uint32_t>(impl.first_child) +
+              static_cast<std::uint32_t>(mi));
+      out.push_back(make_completion_item(
+          std::string(label), 2, type_detail(cx, method.type),
+          doc_for_def(prog, method_id)));
+    }
+  }
+}
+
+array member_completion_items(const program_analysis &prog, const unit &u,
+                              pit::sema::file_id current,
+                              const receiver_segment &root,
+                              const std::vector<receiver_segment> &chain) {
+  array out;
+  if (prog.cx == nullptr || chain.empty())
+    return out;
+  const pit::sema::sema_context &cx = *prog.cx;
+
+  // Resolution recorded for the root identifier token, if any (last
+  // wins, matching resolve_at).
+  const resolution *root_res = nullptr;
+  for (const auto &res : u.resolutions) {
+    const auto i = static_cast<std::uint32_t>(res.token);
+    if (i < u.tokens.size() && u.tokens[i].offset == root.begin &&
+        u.tokens[i].length == root.end - root.begin)
+      root_res = &res;
+  }
+
+  pit::sema::def_id struct_def{pit::sema::def_id::none};
+  pit::sema::type_id value_type{pit::sema::type_id::invalid};
+  bool is_type_name = false;
+  if (root_res != nullptr && cx.defs.valid(root_res->def)) {
+    const pit::sema::def &d = cx.defs.get(root_res->def);
+    if (d.kind == pit::sema::def_kind::struct_) {
+      struct_def = root_res->def;
+      value_type = d.type;
+      is_type_name = true;
+    } else {
+      value_type = d.type;
+      receiver_struct_def(cx, value_type, struct_def);
+    }
+  } else if (root_res != nullptr &&
+             root_res->def_token != ast::token_id::none) {
+    // Local/param with no def entry: go through its decl node's type.
+    const ast::node_id decl = find_local_decl_node(u, root_res->def_token);
+    if (decl != ast::node_id::none &&
+        u.tree.tag(decl) != ast::node_tag::self_param) {
+      struct_def =
+          struct_def_from_type_node(u, cx, u.tree.lhs(decl));
+      if (struct_def != pit::sema::def_id::none)
+        value_type = cx.defs.get(struct_def).type;
+    }
+  } else if (root_res == nullptr) {
+    // Bare type names record no use at static-call sites (only the
+    // method token does), so fall back to a by-name struct lookup.
+    const std::string_view name =
+        std::string_view(u.text).substr(root.begin, root.end - root.begin);
+    struct_def = find_struct_def_by_name(cx, name);
+    if (struct_def != pit::sema::def_id::none) {
+      value_type = cx.defs.get(struct_def).type;
+      is_type_name = true;
+    }
+  }
+  if (struct_def == pit::sema::def_id::none)
+    return array{};
+
+  if (is_type_name) {
+    if (chain.size() != 1)
+      return array{};
+    append_impl_methods(out, prog, current, struct_def, false);
+    return out;
+  }
+
+  // Walk the field chain after the root.
+  pit::sema::type_id current_type = value_type;
+  for (std::size_t ci = 1; ci < chain.size(); ++ci) {
+    pit::sema::def_id owner{pit::sema::def_id::none};
+    if (!receiver_struct_def(cx, current_type, owner))
+      return array{};
+    const pit::sema::def &owner_def = cx.defs.get(owner);
+    const std::string_view want = std::string_view(u.text).substr(
+        chain[ci].begin, chain[ci].end - chain[ci].begin);
+    bool found = false;
+    for (const pit::sema::def &field : cx.defs.slice(
+             owner_def.first_child, owner_def.child_count)) {
+      if (field.kind == pit::sema::def_kind::field &&
+          cx.names.text(field.name) == want) {
+        current_type = field.type;
+        found = true;
+        break;
+      }
+    }
+    if (!found)
+      return array{};
+  }
+  pit::sema::def_id final_def{pit::sema::def_id::none};
+  if (!receiver_struct_def(cx, current_type, final_def))
+    return array{};
+
+  const pit::sema::def &sd = cx.defs.get(final_def);
+  const auto fields = cx.defs.slice(sd.first_child, sd.child_count);
+  for (std::size_t fi = 0; fi < fields.size(); ++fi) {
+    const pit::sema::def &field = fields[fi];
+    if (field.kind != pit::sema::def_kind::field)
+      continue;
+    const std::string_view label = cx.names.text(field.name);
+    if (label.empty())
+      continue;
+    const pit::sema::def_id field_id =
+        static_cast<pit::sema::def_id>(
+            static_cast<std::uint32_t>(sd.first_child) +
+            static_cast<std::uint32_t>(fi));
+    out.push_back(make_completion_item(
+        std::string(label), 5, type_detail(cx, field.type),
+        doc_for_def(prog, field_id)));
+  }
+  append_impl_methods(out, prog, current, final_def, true);
+  return out;
+}
+
+struct enclosing_fn {
+  ast::node_id fn{ast::node_id::none};
+  std::uint32_t body_begin{0};
+  std::uint32_t body_end{0};
+};
+
+std::optional<enclosing_fn> find_enclosing_fn(const unit &u,
+                                              std::uint32_t cursor_off) {
+  std::optional<enclosing_fn> best;
+  if (!u.parsed)
+    return best;
+  for (std::uint32_t i = 0; i < u.tree.node_count(); ++i) {
+    const ast::node_id id = static_cast<ast::node_id>(i);
+    if (u.tree.tag(id) != ast::node_tag::fn_decl)
+      continue;
+    const ast::node_id body = u.tree.rhs(id);
+    if (body == ast::node_id::none || u.tree.tag(body) != ast::node_tag::block)
+      continue;
+    const auto brace_idx =
+        static_cast<std::uint32_t>(u.tree.main_token(body));
+    if (brace_idx >= u.tokens.size())
+      continue;
+    const std::uint32_t begin = u.tokens[brace_idx].offset;
+    std::uint32_t end = static_cast<std::uint32_t>(u.text.size());
+    int depth = 0;
+    for (std::size_t ti = brace_idx; ti < u.tokens.size(); ++ti) {
+      const auto type = static_cast<pit::lex::token_type>(u.tokens[ti].type);
+      if (type == pit::lex::token_type::left_brace) {
+        ++depth;
+      } else if (type == pit::lex::token_type::right_brace) {
+        if (--depth == 0) {
+          end = u.tokens[ti].offset + u.tokens[ti].length;
+          break;
+        }
+      }
+    }
+    if (cursor_off < begin || cursor_off > end)
+      continue;
+    if (!best.has_value() || begin > best->body_begin)
+      best = enclosing_fn{id, begin, end};
+  }
+  return best;
+}
+
+array bare_completion_items(const program_analysis &prog, const unit &u,
+                            pit::sema::file_id current,
+                            std::uint32_t cursor_off) {
+  array out;
+  std::set<std::pair<std::string, long long>> seen;
+  const auto add = [&](std::string label, long long kind,
+                       std::string detail, std::string doc) {
+    if (label.empty())
+      return;
+    if (!seen.emplace(label, kind).second)
+      return;
+    out.push_back(make_completion_item(std::move(label), kind,
+                                       std::move(detail), std::move(doc)));
+  };
+
+  // Keywords mirroring pit::lex::keyword_table in token_type.hpp
+  // (the `kw_*` entries plus the none/true/false literals that table
+  // also carries). Punctuation/logical spellings are not keywords.
+  static constexpr std::array<std::string_view, 25> keywords{
+      "public",   "private", "const",  "if",       "else",    "while",
+      "for",      "fn",      "extern", "return",   "continue", "break",
+      "struct",   "impl",    "let",    "static",   "try",     "errdefer",
+      "defer",    "error",   "as",     "type",     "none",    "true",
+      "false"};
+  for (const std::string_view kw : keywords)
+    add(std::string(kw), 14, {}, {});
+
+  const pit::sema::sema_context *cx = prog.cx.get();
+  if (cx != nullptr) {
+    pit::sema::def_id module_id{pit::sema::def_id::none};
+    for (std::uint32_t i = 1;
+         i < static_cast<std::uint32_t>(cx->defs.end_id()); ++i) {
+      const pit::sema::def_id id = static_cast<pit::sema::def_id>(i);
+      if (cx->defs.get(id).kind == pit::sema::def_kind::module) {
+        module_id = id;
+        break;
+      }
+    }
+    if (module_id != pit::sema::def_id::none) {
+      for (std::uint32_t i = 1;
+           i < static_cast<std::uint32_t>(cx->defs.end_id()); ++i) {
+        const pit::sema::def_id id = static_cast<pit::sema::def_id>(i);
+        const pit::sema::def &d = cx->defs.get(id);
+        if (d.parent != module_id || !def_visible_from(d, current))
+          continue;
+        long long kind = -1;
+        switch (d.kind) {
+        case pit::sema::def_kind::fn:
+        case pit::sema::def_kind::extern_fn:
+          kind = 3; // Function
+          break;
+        case pit::sema::def_kind::struct_:
+          kind = 23; // Struct
+          break;
+        case pit::sema::def_kind::const_:
+        case pit::sema::def_kind::static_:
+          kind = 21; // Constant
+          break;
+        default:
+          // v1: impls, type aliases, and error names are not offered
+          // in bare context.
+          continue;
+        }
+        add(std::string(cx->names.text(d.name)), kind,
+            type_detail(*cx, d.type), doc_for_def(prog, id));
+      }
+    }
+  }
+
+  // Enclosing-function params/locals (heuristic, see block comment).
+  const auto enclosing = find_enclosing_fn(u, cursor_off);
+  if (enclosing.has_value()) {
+    const ast::fn_extra fe = u.tree.extra<ast::fn_extra>(
+        u.tree.lhs_extra(enclosing->fn));
+    for (const ast::node_id p : u.tree.range<ast::node_id>(fe.params)) {
+      const ast::node_tag tag = u.tree.tag(p);
+      if (tag != ast::node_tag::param && tag != ast::node_tag::self_param)
+        continue;
+      std::string detail;
+      if (cx != nullptr) {
+        const ast::token_id name_tok = u.tree.main_token(p);
+        for (std::uint32_t i = 1;
+             i < static_cast<std::uint32_t>(cx->defs.end_id()); ++i) {
+          const pit::sema::def &pd =
+              cx->defs.get(static_cast<pit::sema::def_id>(i));
+          if (pd.kind == pit::sema::def_kind::param &&
+              pd.file == current && pd.name_token == name_tok) {
+            detail = type_detail(*cx, pd.type);
+            break;
+          }
+        }
+      }
+      add(std::string(unit_token_text(u, u.tree.main_token(p))), 6,
+          std::move(detail), {});
+    }
+    for (std::uint32_t i = 0; i < u.tree.node_count(); ++i) {
+      const ast::node_id id = static_cast<ast::node_id>(i);
+      const ast::node_tag tag = u.tree.tag(id);
+      if (tag != ast::node_tag::let_decl &&
+          tag != ast::node_tag::var_decl &&
+          tag != ast::node_tag::const_decl)
+        continue;
+      const ast::token_id name_tok = u.tree.main_token(id);
+      const auto ti = static_cast<std::uint32_t>(name_tok);
+      if (ti >= u.tokens.size())
+        continue;
+      const std::uint32_t off = u.tokens[ti].offset;
+      if (off < enclosing->body_begin || off > cursor_off ||
+          off > enclosing->body_end)
+        continue;
+      std::string detail;
+      const ast::node_id type_node = u.tree.lhs(id);
+      if (type_node != ast::node_id::none &&
+          u.tree.tag(type_node) == ast::node_tag::type_name)
+        detail = std::string(
+            unit_token_text(u, u.tree.main_token(type_node)));
+      add(std::string(unit_token_text(u, name_tok)), 6, std::move(detail),
+          {});
+    }
+  }
+  return out;
+}
+
 class server {
 public:
   server(std::istream &in, std::ostream &out, std::string_view version)
@@ -1194,6 +1847,10 @@ private:
                                        {"definitionProvider", value(true)},
                                        {"referencesProvider", value(true)},
                                        {"documentSymbolProvider", value(true)},
+                                       {"completionProvider",
+                                        value(object{
+                                            {"triggerCharacters",
+                                             value(array{value(".")})}})},
                                   })},
                                  {"serverInfo",
                                   value(object{{"name", value("pit-lsp")},
@@ -1310,15 +1967,75 @@ private:
           const resolution *res =
               resolve_at(*hovered, position{line_no, col_no});
           if (res != nullptr) {
+            std::string text = res->detail;
+            if (std::string doc = doc_for_resolution(_program, *res);
+                !doc.empty())
+              text += "\n\n" + doc;
             result = value(object{
                 {"contents",
                  value(object{{"kind", value("markdown")},
-                                      {"value", value(res->detail)}})}});
+                                      {"value", value(text)}})}});
           }
         }
       }
       if (is_request)
         send_response(*id, result);
+      return true;
+    }
+    if (name == "textDocument/completion") {
+      // Always an array for requests: malformed params, unknown or
+      // unopened documents, out-of-range positions, and unresolvable
+      // receivers all degrade to empty rather than an error.
+      array result;
+      const value *doc_value = value_find(p, "textDocument");
+      const auto *uri =
+          doc_value != nullptr ? value_find(*doc_value, "uri") : nullptr;
+      const auto *pos = value_find(p, "position");
+      const unit *current_unit = nullptr;
+      std::size_t current_index = 0;
+      if (uri != nullptr && uri->is_string() &&
+          _docs.contains(uri->as_string())) {
+        for (std::size_t ui = 0; ui < _program.units.size(); ++ui) {
+          if (_program.units[ui].uri == uri->as_string()) {
+            current_unit = &_program.units[ui];
+            current_index = ui;
+            break;
+          }
+        }
+      }
+      if (pos != nullptr && pos->is_object() && current_unit != nullptr) {
+        const auto *line = value_find(pos->as_object(), "line");
+        const auto *ch = value_find(pos->as_object(), "character");
+        std::uint32_t line_no = 0;
+        std::uint32_t col_no = 0;
+        if (json_u32(line, line_no) && json_u32(ch, col_no)) {
+          const auto starts = line_starts(current_unit->text);
+          if (line_no < starts.size()) {
+            const std::uint32_t off = position_to_offset(
+                position{line_no, col_no}, current_unit->text, starts);
+            const auto &text = current_unit->text;
+            std::uint32_t prefix_begin = off;
+            while (prefix_begin > 0 &&
+                   is_word_char(text[prefix_begin - 1]))
+              --prefix_begin;
+            const auto current_file =
+                static_cast<pit::sema::file_id>(current_index + 1);
+            if (prefix_begin > 0 && text[prefix_begin - 1] == '.') {
+              if (const auto chain = parse_receiver_chain(
+                      text, prefix_begin - 1);
+                  chain.has_value() && !chain->empty())
+                result = member_completion_items(_program, *current_unit,
+                                                 current_file,
+                                                 chain->front(), *chain);
+            } else {
+              result = bare_completion_items(_program, *current_unit,
+                                             current_file, off);
+            }
+          }
+        }
+      }
+      if (is_request)
+        send_response(*id, value(std::move(result)));
       return true;
     }
 
