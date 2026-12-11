@@ -48,8 +48,24 @@ fn demo(): !void {
   return;
 }
 
-fn main(): i32 {
-  let r: !void = demo();
+static demo_failed: i32 = 0;
+
+fn note_failure(): i32 {
+  demo_failed = 1;
+  return 0;
+}
+
+fn run(): !void {
+  errdefer note_failure();
+  try demo();
   puts("std demo done");
+}
+
+fn main(): i32 {
+  let r: !void = run();
+  if (demo_failed != 0) {
+    puts("std demo failed");
+    return 1;
+  }
   return 42;
 }

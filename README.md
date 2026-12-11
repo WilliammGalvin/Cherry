@@ -33,6 +33,8 @@ $ ./build/tools/orchard build examples/print_hello
 built examples/print_hello/build/print_hello
 $ ./examples/print_hello/build/print_hello
 hello pit
+$ echo $?
+42
 ```
 
 The same source also compiles to WebAssembly, where `extern fn`
@@ -41,20 +43,28 @@ it through an embedded node host (node required):
 
 ```
 $ ./build/tools/orchard run --target wasm32 examples/print_hello
+hello pit
+$ echo $?
+42
 ```
 
-Standard-library modules are opt-in via `--std`. For example:
+`orchard run` forwards the program's exit code (42 above). Standard-library
+modules are opt-in via `--std`. For example:
 
 ```
 $ ./build/tools/orchard run examples/hello_std --std stdlib/pit/std/src
 hello std
+$ echo $?
+40
 ```
 
 ## Requirements
 
 - CMake 3.28+, a C++23 compiler (GCC 13+ or Clang 17+), `clang` on `PATH`
-  (used as the link driver), LLVM 22 dev files, and `node` 18+ (only for
-  running wasm targets).
+  (used as the link driver), LLVM 17–23 dev files (CI tests 22 and 23),
+  and `node` 18+ (only for running wasm targets). Linking wasm32
+  executables additionally requires `lld`/`wasm-ld` on `PATH` — clang
+  alone cannot link wasm32 executables.
 - The `orchard::dot` (`.orchard` files) and `petal::petal` (CLI) libraries
   are picked up from `../dependencies/` when present, otherwise fetched
   from GitHub automatically (needs network on first configure).
@@ -99,7 +109,7 @@ signature or local type under the cursor.
 
 ## Layout
 
-- `src/pit/` — the Pit compiler: `lex` → `parse` → `ast` → `sema` →
+- `src/pit/` — the Pit compiler: `lex` → `parse` (+AST) → `sema` →
   `codegen` (LLVM), plus `driver/` and the `lsp/` language server.
 - `src/orchard/` — project loading (`build.orchard` manifests via
   dotorchard) and the petal-based `orchard` CLI.
@@ -126,9 +136,9 @@ optionals, and error unions (`try`, `defer`, `errdefer`) — compiled to
 native executables and `wasm32-unknown-unknown` modules, with the standard
 library available through `--std`.
 
-Known limits: unsigned comparisons use signed predicates (documented
-limitation), builds are whole-project rather than per-file cached, and the
-standard library is opt-in rather than linked by default. As a v0.1.0
+Known limits: builds are whole-project rebuilds driven by the stamp file
+(stamp-based freshness, no per-file caching), and the standard library is
+opt-in rather than linked by default. As a v0.1.0
 project with no legacy-compatibility constraints, expect the language and
 build surface to keep changing — deliberately, and in the open.
 

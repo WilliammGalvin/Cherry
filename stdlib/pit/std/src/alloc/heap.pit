@@ -3,9 +3,9 @@
 
 private {
   fn max_usize(): usize {
-    // i64max, not u64max: codegen uses signed comparisons (documented
-    // limitation), so u64max (which is -1 signed) breaks `count > max/size`.
-    // 9EB is plenty for 1.0.
+    // Deliberately i64max, not u64max: a cap far beyond any real request,
+    // which keeps the `count > max/size` overflow check straightforward.
+    // ~9EB is plenty for 1.0.
     return 9223372036854775807 as usize;
   }
 
