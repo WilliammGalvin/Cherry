@@ -1687,6 +1687,30 @@ int test_binop_promotion() {
   return cherry_test::report("driver-binop-promo");
 }
 
+int test_float_suffix() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  CHERRY_CHECK(build_run_exit(
+      "float_suffix_f",
+      "fn main(): i32 {\n"
+      "  f32 x = 1.5f;\n"
+      "  if x > 1.0 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  CHERRY_CHECK(build_run_exit(
+      "float_suffix_F",
+      "fn main(): i32 {\n"
+      "  f64 x = 2.5F;\n"
+      "  if x > 2.0 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+
+  return cherry_test::report("driver-float-suffix");
+}
+
 } // namespace
 
 int main() {
@@ -1724,5 +1748,6 @@ int main() {
   failures += test_unsigned_runs();
   failures += test_call_arg_conversions();
   failures += test_binop_promotion();
+  failures += test_float_suffix();
   return failures == 0 ? 0 : 1;
 }

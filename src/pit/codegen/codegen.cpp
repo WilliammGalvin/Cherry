@@ -3547,12 +3547,19 @@ private:
                                 name);
     }
     case node_tag::float_literal: {
-      const auto word = spelling_of(n);
+      // Strip '_' separators and a trailing f/F suffix (the lexer
+      // keeps both in the token); the value is f64 like sema infers.
+      std::string cleaned;
+      for (const char ch : spelling_of(n)) {
+        if (ch != '_')
+          cleaned += ch;
+      }
+      if (!cleaned.empty() && (cleaned.back() == 'f' || cleaned.back() == 'F'))
+        cleaned.pop_back();
       double v = 0;
-      const auto *begin = word.data();
-      const auto r =
-          std::from_chars(begin, begin + word.size(), v);
-      if (r.ec != std::errc{} || r.ptr != begin + word.size()) {
+      const auto *begin = cleaned.data();
+      const auto r = std::from_chars(begin, begin + cleaned.size(), v);
+      if (r.ec != std::errc{} || r.ptr != begin + cleaned.size()) {
         error = "invalid float literal";
         return nullptr;
       }
