@@ -26,6 +26,79 @@ std::filesystem::path write_temp(const char *name, std::string_view text) {
   return path;
 }
 
+// Shared build-and-run helpers for the coherence probes below.
+bool build_run_exit(std::string_view label, std::string_view text,
+                      int expect_exit) {
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+  const std::string file_name = std::string(label) + ".pit";
+  const std::string exe_name = std::string(label);
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(file_name.c_str(), text));
+  opts.output_path = dir / exe_name;
+  if (!pit::driver::compile(opts, sm).ok()) {
+    std::fprintf(stderr, "build_run_exit %s: compile failed\n",
+                 file_name.c_str());
+    return false;
+  }
+  const std::string cmd = "'" + (dir / exe_name).string() + "' 2>&1";
+  FILE *pipe = ::popen(cmd.c_str(), "r");
+  if (pipe == nullptr)
+    return false;
+  char buf[1024];
+  std::string captured;
+  std::size_t n = 0;
+  while ((n = std::fread(buf, 1, sizeof(buf), pipe)) > 0)
+    captured.append(buf, n);
+  const int status = ::pclose(pipe);
+  (void)captured;
+  return WIFEXITED(status) && WEXITSTATUS(status) == expect_exit;
+}
+
+[[maybe_unused]] bool build_run_output(std::string_view label, std::string_view text,
+                        const std::string &expect_stdout, int expect_exit) {
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+  const std::string file_name = std::string(label) + ".pit";
+  const std::string exe_name = std::string(label);
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(file_name.c_str(), text));
+  opts.output_path = dir / exe_name;
+  if (!pit::driver::compile(opts, sm).ok()) {
+    std::fprintf(stderr, "build_run_output %s: compile failed\n",
+                 file_name.c_str());
+    return false;
+  }
+  const std::string cmd = "'" + (dir / exe_name).string() + "' 2>&1";
+  FILE *pipe = ::popen(cmd.c_str(), "r");
+  if (pipe == nullptr)
+    return false;
+  char buf[1024];
+  std::string captured;
+  std::size_t n = 0;
+  while ((n = std::fread(buf, 1, sizeof(buf), pipe)) > 0)
+    captured.append(buf, n);
+  const int status = ::pclose(pipe);
+  return captured == expect_stdout && WIFEXITED(status) &&
+         WEXITSTATUS(status) == expect_exit;
+}
+
+[[maybe_unused]] bool build_fails(std::string_view label, std::string_view text) {
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+  const std::string file_name = std::string(label) + ".pit";
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(file_name.c_str(), text));
+  opts.output_path = dir / std::string(label);
+  return !pit::driver::compile(opts, sm).ok();
+}
+
 int test_lex_parse_ok() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -1539,6 +1612,39 @@ int test_unsigned_runs() {
   return cherry_test::report("driver-unsigned");
 }
 
+int test_call_arg_conversions() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Plain calls convert arguments like method calls do (cast_value):
+  // int -> float.
+  CHERRY_CHECK(build_run_exit(
+      "call_int_float",
+      "fn take_f(x: f64): i32 { if x > 1.5 { return 11; } return 12; }\n"
+      "fn main(): i32 { return take_f(2); }",
+      11));
+  // f32 -> f64 widening.
+  CHERRY_CHECK(build_run_exit(
+      "call_f32_f64",
+      "fn tf(x: f64): i32 { if x > 2.5 { return 11; } return 12; }\n"
+      "fn main(): i32 { f32 f = 3.0; return tf(f); }",
+      11));
+  // Plain value -> optional parameter wraps as `some`.
+  CHERRY_CHECK(build_run_exit(
+      "call_plain_opt",
+      "fn takes_opt(x: ?i32): i32 { if x |v| { return v; } return 3; }\n"
+      "fn main(): i32 { return takes_opt(41); }",
+      41));
+  // Plain value -> error-union parameter wraps as success.
+  CHERRY_CHECK(build_run_exit(
+      "call_plain_errunion",
+      "fn with_err(x: !i32): i32 { return 41; }\n"
+      "fn main(): i32 { return with_err(42); }",
+      41));
+
+  return cherry_test::report("driver-call-conv");
+}
+
 } // namespace
 
 int main() {
@@ -1574,5 +1680,6 @@ int main() {
   failures += test_while_let_runs();
   failures += test_global_alias_sizeof_runs();
   failures += test_unsigned_runs();
+  failures += test_call_arg_conversions();
   return failures == 0 ? 0 : 1;
 }

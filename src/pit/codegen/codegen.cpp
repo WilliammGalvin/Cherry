@@ -4169,62 +4169,15 @@ private:
       error = "wrong number of arguments in call to '" + name + "'";
       return nullptr;
     }
+    // Arguments go through emit_arg_value (the method/static-call
+    // path): none/error/string-slice specials plus full cast_value
+    // conversion (int<->float, f32->f64, T->?T/!T wrapping).
     std::vector<llvm::Value *> args;
     std::uint32_t i = 0;
     for (node_id a : arg_ids) {
-      llvm::Value *v = nullptr;
-      if (_cur.tree->tag(a) == node_tag::none_literal) {
-        v = emit_none(a, callee->getFunctionType()->getParamType(i), builder,
-                      error);
-        if (v == nullptr)
-          return nullptr;
-        args.push_back(v);
-        ++i;
-        continue;
-      }
-      if (_cur.tree->tag(a) == node_tag::error_value) {
-        v = emit_error_value(a, callee->getFunctionType()->getParamType(i),
-                             builder, error);
-        if (v == nullptr)
-          return nullptr;
-        args.push_back(v);
-        ++i;
-        continue;
-      }
-      if (_cur.tree->tag(a) == node_tag::string_literal) {
-        llvm::Type *pty = callee->getFunctionType()->getParamType(i);
-        if (auto *pst = llvm::dyn_cast<llvm::StructType>(pty);
-            pst != nullptr && is_u8_slice(pst)) {
-          v = emit_string_slice(a, pty, builder, error);
-          if (v == nullptr)
-            return nullptr;
-          args.push_back(v);
-          ++i;
-          continue;
-        }
-      }
-      v = emit_value(a, builder, error);
+      llvm::Value *v = emit_arg_value(a, callee, i, name, builder, error);
       if (v == nullptr)
         return nullptr;
-      llvm::Type *param_ty = callee->getFunctionType()->getParamType(i);
-      if (v->getType() != param_ty) {
-        if (is_int_type(v->getType()) && is_int_type(param_ty)) {
-          std::optional<bool> param_u;
-          if (const auto pit = _param_unsigned.find(callee);
-              pit != _param_unsigned.end() && i < pit->second.size())
-            param_u = pit->second[i];
-          v = cast_int(v, param_ty, param_u, node_unsigned(a), error);
-          if (v == nullptr) {
-            error += " in argument " + std::to_string(i) + " of '" + name +
-                     "'";
-            return nullptr;
-          }
-        } else {
-          error = "argument " + std::to_string(i) + " type mismatch in '" +
-                  name + "'";
-          return nullptr;
-        }
-      }
       args.push_back(v);
       ++i;
     }
