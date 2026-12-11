@@ -39,50 +39,62 @@ private {
 }
 
 public {
+  /// Writes `s` to standard output, with no newline.
   fn print(s: slice<u8>): !void {
     try stdout().write_all(s);
   }
 
+  /// Writes `s` to standard output followed by a newline.
   fn println(s: slice<u8>): !void {
     try write_line(stdout(), s);
   }
 
+  /// Writes `s` to standard error, with no newline.
   fn eprint(s: slice<u8>): !void {
     try stderr().write_all(s);
   }
 
+  /// Writes `s` to standard error followed by a newline.
   fn eprintln(s: slice<u8>): !void {
     try write_line(stderr(), s);
   }
 
+  /// Writes `s` to `out`, with no newline.
   fn print_to(out: stream, s: slice<u8>): !void {
     try out.write_all(s);
   }
 
+  /// Writes `s` to `out` followed by a newline.
   fn println_to(out: stream, s: slice<u8>): !void {
     try write_line(out, s);
   }
 
+  /// Writes `s` to `out`, with no newline.
   fn eprint_to(out: stream, s: slice<u8>): !void {
     try out.write_all(s);
   }
 
+  /// Writes `s` to `out` followed by a newline.
   fn eprintln_to(out: stream, s: slice<u8>): !void {
     try write_line(out, s);
   }
 
+  /// Writes `n` in decimal to standard output, with no newline.
   fn print_int(n: i64): !void {
     try write_int(stdout(), n);
   }
 
+  /// Writes `n` in decimal to standard output, with no newline.
   fn print_uint(n: u64): !void {
     try write_uint(stdout(), n);
   }
 
+  /// Writes `n` in decimal to `out`, with no newline.
   fn print_int_to(out: stream, n: i64): !void {
     try write_int(out, n);
   }
 
+  /// Writes `n` in decimal to `out`, with no newline.
   fn print_uint_to(out: stream, n: u64): !void {
     try write_uint(out, n);
   }

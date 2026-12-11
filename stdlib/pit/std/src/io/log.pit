@@ -3,11 +3,17 @@
 @import io.print.{ eprintln_to };
 
 public {
+  /// Severity level for detailed diagnostics.
   const DEBUG: i32 = 0;
+  /// Severity level for normal operational messages.
   const INFO: i32 = 1;
+  /// Severity level for recoverable problems worth attention.
   const WARN: i32 = 2;
+  /// Severity level for serious failures.
   const ERROR: i32 = 3;
 
+  /// Returns the name of a level: "DEBUG" for `DEBUG` or below, then
+  /// "INFO", "WARN", and "ERROR" for `ERROR` or anything above it.
   fn level_name(level: i32): slice<u8> {
     if (level <= DEBUG)
       return "DEBUG";
@@ -21,6 +27,7 @@ public {
     return "ERROR";
   }
 
+  /// Writes "<level>: <msg>" followed by a newline to standard error.
   fn log(level: i32, msg: slice<u8>): !void {
     let out: stream = stderr();
     try out.write_all(level_name(level));
@@ -28,18 +35,22 @@ public {
     try eprintln_to(out, msg);
   }
 
+  /// Logs `msg` at the `DEBUG` level.
   fn debug(msg: slice<u8>): !void {
     try log(DEBUG, msg);
   }
 
+  /// Logs `msg` at the `INFO` level.
   fn info(msg: slice<u8>): !void {
     try log(INFO, msg);
   }
 
+  /// Logs `msg` at the `WARN` level.
   fn warn(msg: slice<u8>): !void {
     try log(WARN, msg);
   }
 
+  /// Logs `msg` at the `ERROR` level.
   fn err(msg: slice<u8>): !void {
     try log(ERROR, msg);
   }
