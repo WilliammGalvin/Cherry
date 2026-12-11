@@ -495,6 +495,48 @@ int test_global_validation() {
   return cherry_test::report("codegen-global-valid");
 }
 
+int test_slice_layout_validation() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  llvm::LLVMContext ctx;
+  const auto expect_fail_msg = [&](std::string_view text,
+                                   std::string_view needle) {
+    auto f = lex_parse(text);
+    if (!f.parsed)
+      return false;
+    const pit::codegen::unit_input unit_vec[] = {{
+        &f.tree,
+        std::span<const common::lexing::token>(f.tokens.data(),
+                                               f.tokens.size()),
+        f.info.text,
+    }};
+    pit::codegen::codegen_input in{unit_vec, "test"};
+    auto mod = pit::codegen::generate(ctx, in);
+    if (mod.has_value())
+      return false;
+    return mod.error().message.find(needle) != std::string::npos;
+  };
+
+  // One-field slice named `slice`: clean user error, never abort.
+  CHERRY_CHECK(expect_fail_msg(
+      "struct slice<T> { data: *T; }\n"
+      "fn main(): i32 { slice<u8> s = \"hi\"; return 11; }",
+      "invalid slice layout"));
+  // Non-integer length field.
+  CHERRY_CHECK(expect_fail_msg(
+      "struct slice<T> { data: *T; len: f64; }\n"
+      "fn main(): i32 { slice<u8> s = \"hi\"; return 11; }",
+      "invalid slice layout"));
+  // Non-pointer data field.
+  CHERRY_CHECK(expect_fail_msg(
+      "struct slice<T> { data: T; len: usize; }\n"
+      "fn main(): i32 { slice<u8> s = \"hi\"; return 11; }",
+      "invalid slice layout"));
+
+  return cherry_test::report("codegen-slice-valid");
+}
+
 int test_native_datalayout_sizeof() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -541,5 +583,6 @@ int main() {
   failures += test_unsigned_codegen();
   failures += test_float_promotion_codegen();
   failures += test_global_validation();
+  failures += test_slice_layout_validation();
   return failures == 0 ? 0 : 1;
 }

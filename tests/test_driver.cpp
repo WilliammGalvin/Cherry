@@ -1780,6 +1780,29 @@ int test_global_validation() {
   return cherry_test::report("driver-global-valid");
 }
 
+int test_slice_layout() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Valid slice layout still lowers string literals.
+  CHERRY_CHECK(build_run_exit(
+      "slice_ok",
+      "struct slice<T> { data: *T; len: usize; }\n"
+      "fn main(): i32 { slice<u8> s = \"hello\"; return s.len as i32; }",
+      5));
+  // Invalid layouts are clean compile failures (never aborts).
+  CHERRY_CHECK(build_fails(
+      "slice_bad1",
+      "struct slice<T> { data: *T; }\n"
+      "fn main(): i32 { slice<u8> s = \"hi\"; return 11; }"));
+  CHERRY_CHECK(build_fails(
+      "slice_bad2",
+      "struct slice<T> { data: *T; len: f64; }\n"
+      "fn main(): i32 { slice<u8> s = \"hi\"; return 11; }"));
+
+  return cherry_test::report("driver-slice-valid");
+}
+
 } // namespace
 
 int main() {
@@ -1821,5 +1844,6 @@ int main() {
   failures += test_bare_block();
   failures += test_try_error_value();
   failures += test_global_validation();
+  failures += test_slice_layout();
   return failures == 0 ? 0 : 1;
 }

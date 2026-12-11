@@ -4161,6 +4161,15 @@ private:
       error = "string literals need a u8 slice type";
       return nullptr;
     }
+    // Slice lowering assumes exactly { *T, integer }; validate the
+    // layout so a user `slice` struct with another shape is a clean
+    // located error instead of an abort or corrupt IR.
+    if (struct_type->getNumElements() != 2 ||
+        !struct_type->getElementType(0)->isPointerTy() ||
+        !struct_type->getElementType(1)->isIntegerTy()) {
+      error = "invalid slice layout: expected { *T, integer }";
+      return nullptr;
+    }
     const auto raw = spelling(_cur.tree->main_token(n));
     std::string cooked;
     cooked.reserve(raw.size() + 1);
