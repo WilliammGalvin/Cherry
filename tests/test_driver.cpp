@@ -15,6 +15,10 @@
 #include <cstdlib>
 #include <sys/wait.h>
 
+#ifndef CHERRY_STDLIB_SRC
+#error "CHERRY_STDLIB_SRC must be defined"
+#endif
+
 namespace {
 
 std::filesystem::path write_temp(const char *name, std::string_view text) {
@@ -1494,6 +1498,36 @@ int test_import_runs() {
   return cherry_test::report("driver-import");
 }
 
+int test_std_import_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  // Real --std resolution (mirrors examples/hello_std): the program
+  // lives outside the stdlib tree, so `core.math` can only be found
+  // through opts.std_root. min<i32>(40, 42) must exit 40.
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.std_root = std::filesystem::path(CHERRY_STDLIB_SRC);
+  opts.input_paths.push_back(write_temp(
+      "std_main.pit", "@import core.math.{ min };\n"
+                      "fn main(): i32 { return min<i32>(40, 42); }\n"));
+  opts.output_path = dir / "std_me";
+  const auto res = pit::driver::compile(opts, sm);
+  CHERRY_CHECK(res.ok());
+  if (!res.ok())
+    return cherry_test::report("driver-std-import");
+
+  const std::string cmd = "'" + (dir / "std_me").string() + "'";
+  const int status = std::system(cmd.c_str());
+  CHERRY_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 40);
+
+  return cherry_test::report("driver-std-import");
+}
+
 int test_generic_fn_runs() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -2295,6 +2329,7 @@ int main() {
   failures += test_stop_after_stages();
   failures += test_extern_print_stdout();
   failures += test_import_runs();
+  failures += test_std_import_runs();
   failures += test_visibility_const_return();
   failures += test_generic_fn_runs();
   failures += test_generic_method_runs();

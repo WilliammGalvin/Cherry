@@ -33,6 +33,7 @@ target_link_libraries(test_sema PRIVATE pit::sema)
 
 cherry_add_test(test_driver test_driver.cpp)
 target_link_libraries(test_driver PRIVATE common::io pit::driver)
+target_compile_definitions(test_driver PRIVATE CHERRY_STDLIB_SRC="${CMAKE_SOURCE_DIR}/stdlib/pit/std/src")
 
 cherry_add_test(test_codegen test_codegen.cpp)
 target_link_libraries(test_codegen PRIVATE common::io pit::lex pit::ast pit::parse pit::codegen)
