@@ -1,9 +1,11 @@
 #include <pit/ast/extra.hpp>
 #include <pit/sema/check.hpp>
+#include <pit/sema/literal.hpp>
 #include <pit/sema/node_layout.hpp>
 
 #include <charconv>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string>
 #include <system_error>
@@ -630,15 +632,12 @@ private:
         return type_id::error;
       }
       const auto word = _text(_tree.main_token(len_node));
-      std::uint32_t len = 0;
-      const char *begin = word.data();
-      const auto res =
-          std::from_chars(begin, begin + word.size(), len);
-      if (res.ec != std::errc{} || res.ptr != begin + word.size()) {
+      const auto parsed = parse_unsigned_literal(word);
+      if (!parsed || *parsed > std::numeric_limits<std::uint32_t>::max()) {
         error(_tree.main_token(n), "array length must be an integer literal");
         return type_id::error;
       }
-      return _cx.types.array_of(elem, len);
+      return _cx.types.array_of(elem, static_cast<std::uint32_t>(*parsed));
     }
     default:
       error(_tree.main_token(n), "expected a type");

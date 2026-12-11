@@ -35,11 +35,23 @@ read_source_file(const std::filesystem::path &path, std::span<char> out) {
   if (!in)
     return std::unexpected(source_read_error::failed_to_open_file);
 
-  in.read(out.data(), static_cast<std::streamsize>(out.size()));
-  if (in.bad())
+  // Fill the whole span: a short read means the file shrank (or could not
+  // be fully read) after sizing, and the caller must not mistake a
+  // truncated prefix for the full source.
+  std::size_t total = 0;
+  while (total < out.size()) {
+    in.read(out.data() + total,
+            static_cast<std::streamsize>(out.size() - total));
+    total += static_cast<std::size_t>(in.gcount());
+    if (in.bad() || (in.fail() && !in.eof()))
+      return std::unexpected(source_read_error::failed_to_read_file);
+    if (in.eof())
+      break;
+  }
+  if (total != out.size())
     return std::unexpected(source_read_error::failed_to_read_file);
 
-  return static_cast<std::size_t>(in.gcount());
+  return total;
 }
 
 } // namespace common::io

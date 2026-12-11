@@ -679,10 +679,16 @@ bool parser::starts_declaration() const noexcept {
     }
   }
 
-  // A trailing `[N]` can only be an array type here: index expressions
-  // do not exist, so `buf[0]` can never start an expression statement.
-  // (`*` is deliberately not skipped: `a * b;` is multiplication.)
+  // Postfix `*` and `[N]` belong to the type here (`i32* p`, `u8[4]* q`).
+  // A `[N]` can only be an array type (index expressions do not exist,
+  // so `buf[0]` can never start an expression statement either way).
+  // Skipping `*` reads a statement-start `a * b;` as a declaration of
+  // `b`; a bare multiplication statement has no effect to preserve.
   while (true) {
+    if (peek_type(i) == token_type::star) {
+      ++i;
+      continue;
+    }
     if (peek_type(i) == token_type::left_bracket) {
       ++i;
       if (peek_type(i) != token_type::integer_literal)
@@ -750,9 +756,48 @@ ast::node_id parser::parse_stmt() {
   return stmt;
 }
 
+bool parser::is_type_start_token(std::uint32_t i) const noexcept {
+  switch (peek_type(i)) {
+  case token_type::star:
+  case token_type::question:
+  case token_type::bang:
+  case token_type::kw_error:
+    return true;
+  case token_type::identifier: {
+    if (source_text_.empty())
+      return true; // no spelling available: preserve legacy acceptance
+    const auto &tok = peek(i);
+    if (tok.offset >= source_text_.size() ||
+        tok.length > source_text_.size() - tok.offset)
+      return true;
+    const std::string_view word =
+        source_text_.substr(tok.offset, tok.length);
+    if (word.empty())
+      return true;
+    const char first = word.front();
+    if (first >= 'A' && first <= 'Z')
+      return true;
+    // Builtin type names are the lowercase type spellings.
+    return word == "void" || word == "bool" || word == "i8" ||
+           word == "i16" || word == "i32" || word == "i64" ||
+           word == "i128" || word == "isize" || word == "u8" ||
+           word == "u16" || word == "u32" || word == "u64" ||
+           word == "u128" || word == "usize" || word == "f32" ||
+           word == "f64";
+  }
+  default:
+    return false;
+  }
+}
+
 std::optional<std::uint32_t>
 parser::scan_generic_end(std::uint32_t i) const noexcept {
   if (peek_type(i) != token_type::less)
+    return std::nullopt;
+  // The first type argument must start like a type: a capitalized or
+  // builtin identifier, or a `*`/`?`/`!` prefix. Anything else makes
+  // the `<...>` a comparison (`a < b > (c)`, not a generic call).
+  if (!is_type_start_token(i + 1))
     return std::nullopt;
   int depth = 0;
   while (true) {
@@ -791,8 +836,12 @@ bool parser::starts_struct_literal() const noexcept {
   const std::uint32_t i = after.value_or(1);
   if (peek_type(i) != token_type::left_brace)
     return false;
-  // A literal body always starts with `field:`; this keeps conditions like
-  // `if ready {` from parsing as struct literals.
+  // An empty literal `E { }` counts everywhere except a bare condition,
+  // where `{ }` is the body (`if ready { }`).
+  if (peek_type(i + 1) == token_type::right_brace)
+    return !in_condition_;
+  // A non-empty literal body always starts with `field:`; this keeps
+  // conditions like `if ready { ... }` from parsing as struct literals.
   return peek_type(i + 1) == token_type::identifier &&
          peek_type(i + 2) == token_type::colon;
 }
@@ -910,11 +959,20 @@ ast::node_id parser::parse_condition() {
   // parenthesize the whole condition (use `if ((a) * b)` for `(a)*b`).
   if (check(token_type::left_paren)) {
     advance(); // '('
+    // Parenthesized, the condition is delimited by ')', so `{ }` inside
+    // cannot be a body: empty struct literals are unambiguous there.
+    const bool saved = in_condition_;
+    in_condition_ = false;
     const auto inner = parse_expr();
+    in_condition_ = saved;
     expect(token_type::right_paren, "')' after condition");
     return inner;
   }
-  return parse_expr();
+  const bool saved = in_condition_;
+  in_condition_ = true;
+  const auto inner = parse_expr();
+  in_condition_ = saved;
+  return inner;
 }
 
 ast::node_id parser::parse_if() {

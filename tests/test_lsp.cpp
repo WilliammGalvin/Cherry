@@ -207,6 +207,35 @@ int test_parse_diagnostic_location() {
   return cherry_test::report("lsp-parse-loc");
 }
 
+int test_hex_array_lengths() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Hex/underscore array lengths agree between resolve (signature) and
+  // check (body): the document is clean, diagnostics publish empty.
+  const std::string_view text =
+      "fn f(u8[0x10] x): void {\n"
+      "  let y = 0 as u8[1_0]*;\n"
+      "  let z = 0 as u8[0x8]*;\n"
+      "}\n";
+
+  std::ostringstream input;
+  input << request(1, "initialize", "{}");
+  input << did_open("file:///arr.pit", text);
+  input << request(2, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const std::string log = out.str();
+  CHERRY_CHECK(log.find("\"diagnostics\":[]") != std::string::npos);
+  CHERRY_CHECK(log.find("array length") == std::string::npos);
+
+  return cherry_test::report("lsp-array-len");
+}
+
 } // namespace
 
 int main() {
@@ -215,5 +244,6 @@ int main() {
   failures += test_session();
   failures += test_hover();
   failures += test_parse_diagnostic_location();
+  failures += test_hex_array_lengths();
   return failures == 0 ? 0 : 1;
 }

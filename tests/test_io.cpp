@@ -61,13 +61,22 @@ int test_read_source_file() {
   CHERRY_CHECK(!missing_size.has_value());
 
   char buf[8] = {};
-  const auto read = read_source_file(file, {buf, 8});
+  const auto read = read_source_file(file, {buf, 3});
   CHERRY_CHECK(read.has_value());
   if (read)
     CHERRY_CHECK(*read == 3);
 
+  // A short read (buffer larger than the file) is an error, never a
+  // silently truncated source.
+  const auto short_read = read_source_file(file, {buf, 8});
+  CHERRY_CHECK(!short_read.has_value());
+
   const auto bad = read_source_file(dir / "missing.txt", {buf, 8});
   CHERRY_CHECK(!bad.has_value());
+
+  // Directories cannot be read as sources.
+  const auto dir_read = read_source_file(dir, {buf, 8});
+  CHERRY_CHECK(!dir_read.has_value());
 
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);

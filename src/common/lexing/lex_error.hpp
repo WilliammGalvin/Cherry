@@ -10,6 +10,7 @@ enum class lex_error_kind {
   unterminated_block_comment,
   invalid_escape_sequence,
   unexpected_character,
+  invalid_number,
 };
 
 constexpr std::string_view to_str(lex_error_kind kind) {
@@ -22,6 +23,8 @@ constexpr std::string_view to_str(lex_error_kind kind) {
     return "invalid escape sequence";
   case lex_error_kind::unexpected_character:
     return "unexpected character";
+  case lex_error_kind::invalid_number:
+    return "invalid number";
   }
   return "unknown lex error";
 }

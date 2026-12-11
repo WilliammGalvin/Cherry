@@ -137,6 +137,56 @@ int test_literals() {
   return cherry_test::report("lex-literals");
 }
 
+int test_number_literals() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto single = [](std::string_view text, token_type want) {
+    common::io::source_info info;
+    auto lx = make_lexer(text, info);
+    if (!lx.lex() || lx.tokens().size() != 2)
+      return false;
+    const auto tok = lx.tokens()[0];
+    return static_cast<token_type>(tok.type) == want && tok.offset == 0 &&
+           tok.length == text.size();
+  };
+
+  CHERRY_CHECK(single("0xFF", token_type::integer_literal));
+  CHERRY_CHECK(single("0X10", token_type::integer_literal));
+  CHERRY_CHECK(single("0xFF_FF", token_type::integer_literal));
+  CHERRY_CHECK(single("1e10", token_type::float_literal));
+  CHERRY_CHECK(single("1E-3", token_type::float_literal));
+  CHERRY_CHECK(single("1_000", token_type::integer_literal));
+  CHERRY_CHECK(single("1_0.5_0e1_0", token_type::float_literal));
+  CHERRY_CHECK(single(".5", token_type::float_literal));
+  CHERRY_CHECK(single(".5e2", token_type::float_literal));
+  CHERRY_CHECK(single("1.5e-3f", token_type::float_literal));
+  CHERRY_CHECK(single("42", token_type::integer_literal));
+  CHERRY_CHECK(single("3.5", token_type::float_literal));
+  CHERRY_CHECK(single("1f", token_type::float_literal));
+  // u64 max exactly is in range.
+  CHERRY_CHECK(single("18446744073709551615", token_type::integer_literal));
+
+  auto lex_fails = [](std::string_view text) {
+    common::io::source_info info;
+    auto lx = make_lexer(text, info);
+    return !lx.lex();
+  };
+  // Integer overflow is a located lex error, not a silent truncation.
+  CHERRY_CHECK(lex_fails("18446744073709551616"));
+  CHERRY_CHECK(lex_fails("99999999999999999999999"));
+  CHERRY_CHECK(lex_fails("0x10000000000000000"));
+  // Float magnitude overflow is an error too.
+  CHERRY_CHECK(lex_fails("1e999"));
+  // Malformed digit runs.
+  CHERRY_CHECK(lex_fails("0x"));
+  CHERRY_CHECK(lex_fails("0x_FF"));
+  CHERRY_CHECK(lex_fails("1_"));
+  CHERRY_CHECK(lex_fails("1__000"));
+
+  return cherry_test::report("lex-numbers");
+}
+
 int test_char_literals() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -273,6 +323,7 @@ int main() {
   int failures = 0;
   failures += test_keywords_identifiers();
   failures += test_literals();
+  failures += test_number_literals();
   failures += test_char_literals();
   failures += test_symbols_comments_directives();
   return failures == 0 ? 0 : 1;

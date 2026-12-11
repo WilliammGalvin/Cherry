@@ -69,6 +69,10 @@ private:
   bool saw_public_block_{false};
   bool saw_private_block_{false};
 
+  // True while parsing a bare (unparenthesized) condition: an empty
+  // `E { }` there is a body block, not a struct literal.
+  bool in_condition_{false};
+
   // --- token access -------------------------------------------------------
   const common::lexing::token &peek(std::uint32_t ahead = 0) const noexcept;
   token_type peek_type(std::uint32_t ahead = 0) const noexcept;
@@ -131,6 +135,7 @@ private:
   ast::node_id parse_error_value();
 
   bool starts_declaration() const noexcept;
+  bool is_type_start_token(std::uint32_t i) const noexcept;
   std::optional<std::uint32_t> scan_generic_end(std::uint32_t i) const noexcept;
 };
 

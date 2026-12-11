@@ -639,6 +639,76 @@ int test_depth_and_locations() {
   return cherry_test::report("parse-depth-loc");
 }
 
+int test_task11_probes() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::vector<common::lexing::token> held;
+  common::io::source_info info;
+
+  auto has_tag = [](const pit::parse::parse_result &res,
+                     pit::ast::node_tag tag) {
+    for (std::uint32_t i = 0; i < res->node_count(); ++i) {
+      if (res->tag(static_cast<pit::ast::node_id>(i)) == tag)
+        return true;
+    }
+    return false;
+  };
+
+  // Postfix-`*` declarations are recognized at statement start.
+  CHERRY_CHECK(
+      parse_text("fn f(): void { i32* p = 0 as i32*; }", held, info)
+          .has_value());
+  {
+    auto ptrdecl =
+        parse_text("fn f(): void { i32** p; u8[4]* q; }", held, info);
+    CHERRY_CHECK(ptrdecl.has_value());
+    if (ptrdecl)
+      CHERRY_CHECK(has_tag(ptrdecl, pit::ast::node_tag::var_decl));
+  }
+
+  // `a < b > (c)` is a comparison chain, not a generic call.
+  auto cmp = parse_text("fn f(): i32 { return a < b > (c); }", held, info);
+  CHERRY_CHECK(cmp.has_value());
+  if (cmp) {
+    CHERRY_CHECK(has_tag(cmp, pit::ast::node_tag::lt));
+    CHERRY_CHECK(has_tag(cmp, pit::ast::node_tag::gt));
+    CHERRY_CHECK(!has_tag(cmp, pit::ast::node_tag::generic_call));
+  }
+  // Real generic calls still parse as generic calls.
+  auto gc = parse_text("fn f(): void { g<u8>(1); }", held, info);
+  CHERRY_CHECK(gc.has_value());
+  if (gc)
+    CHERRY_CHECK(has_tag(gc, pit::ast::node_tag::generic_call));
+  auto gc2 = parse_text("fn f(): void { g<Point>(p); }", held, info);
+  CHERRY_CHECK(gc2.has_value());
+  if (gc2)
+    CHERRY_CHECK(has_tag(gc2, pit::ast::node_tag::generic_call));
+
+  // Empty struct literals parse; an empty if-body is not a literal.
+  auto empty_lit = parse_text(
+      "struct E { } fn f(): void { E e = E { }; }", held, info);
+  CHERRY_CHECK(empty_lit.has_value());
+  if (empty_lit)
+    CHERRY_CHECK(has_tag(empty_lit, pit::ast::node_tag::struct_literal));
+  auto empty_if = parse_text("fn f(): void { if a { } }", held, info);
+  CHERRY_CHECK(empty_if.has_value());
+  if (empty_if)
+    CHERRY_CHECK(!has_tag(empty_if, pit::ast::node_tag::struct_literal));
+
+  // New number spellings parse as literals.
+  CHERRY_CHECK(parse_text("fn f(): i32 { return 0xFF; }", held, info)
+                   .has_value());
+  CHERRY_CHECK(parse_text("fn f(): f64 { return 1e10; }", held, info)
+                   .has_value());
+  CHERRY_CHECK(parse_text("fn f(): i32 { return 1_000; }", held, info)
+                   .has_value());
+  CHERRY_CHECK(parse_text("fn f(): f64 { return .5; }", held, info)
+                   .has_value());
+
+  return cherry_test::report("parse-task11");
+}
+
 } // namespace
 
 int main() {
@@ -656,5 +726,6 @@ int main() {
   failures += test_error_union();
   failures += test_cast_and_ptr_expr();
   failures += test_depth_and_locations();
+  failures += test_task11_probes();
   return failures == 0 ? 0 : 1;
 }
