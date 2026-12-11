@@ -1,9 +1,12 @@
 @import sys.libc;
 
 public {
+  /// Exit code meaning success.
   const SUCCESS: i32 = 0;
+  /// Exit code meaning failure.
   const FAILURE: i32 = 1;
 
+  /// Terminates the process with `code` via libc `exit`.
   fn exit_process(code: i32): void {
     libc.exit(code);
   }

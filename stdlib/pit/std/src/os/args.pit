@@ -7,6 +7,9 @@ private {
 }
 
 public {
+  /// Saves `argc` and `argv` (typically `main`'s arguments) for use
+  /// by this module. A negative `argc` or a null `argv` clears the
+  /// saved arguments.
   fn init(argc: i32, argv: u8**): void {
     if (argc < 0 || argv == 0 as u8**) {
       saved_argc = 0;
@@ -18,10 +21,12 @@ public {
     saved_argv = argv;
   }
 
+  /// Returns the number of saved arguments (0 after an invalid `init`).
   fn count(): usize {
     return saved_argc;
   }
 
+  /// Returns argument `i` as a borrowed view, or none if out of range.
   fn get_arg(i: usize): ?slice<u8> {
     if (i >= saved_argc)
       return none;
@@ -30,6 +35,7 @@ public {
     return slice<u8>{ data: p, length: libc.strlen(p) };
   }
 
+  /// Returns argument 0 (the program name), or none if unavailable.
   fn program(): ?slice<u8> {
     return get_arg(0);
   }
