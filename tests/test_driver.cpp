@@ -57,7 +57,7 @@ bool build_run_exit(std::string_view label, std::string_view text,
   return WIFEXITED(status) && WEXITSTATUS(status) == expect_exit;
 }
 
-[[maybe_unused]] bool build_run_output(std::string_view label, std::string_view text,
+bool build_run_output(std::string_view label, std::string_view text,
                         const std::string &expect_stdout, int expect_exit) {
   const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
   std::filesystem::create_directories(dir);
@@ -87,7 +87,7 @@ bool build_run_exit(std::string_view label, std::string_view text,
          WEXITSTATUS(status) == expect_exit;
 }
 
-[[maybe_unused]] bool build_fails(std::string_view label, std::string_view text) {
+bool build_fails(std::string_view label, std::string_view text) {
   const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
   std::filesystem::create_directories(dir);
   const std::string file_name = std::string(label) + ".pit";
