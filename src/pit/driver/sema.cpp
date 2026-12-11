@@ -9,6 +9,7 @@
 #include <pit/sema/resolve.hpp>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -93,10 +94,23 @@ analyze_all(std::span<const sema_unit> units) {
            tree.range<pit::ast::node_id>(extra.selected)) {
         const auto name =
             cx.names.intern(text_fns[ui](tree.main_token(s)));
-        if (!pit::sema::is_valid(name) || !scope.lookup(name)) {
+        const auto found = pit::sema::is_valid(name)
+                               ? scope.lookup(name)
+                               : std::optional<pit::sema::def_id>{};
+        if (!found) {
           cx.diags.error(file, tree.main_token(s),
                          "imported name '{}' was not found",
                          std::string(text_fns[ui](tree.main_token(s))));
+        } else {
+          // Selective imports obey file visibility like any other
+          // cross-file reference: a private decl cannot be imported.
+          const pit::sema::def &d = cx.defs.get(*found);
+          if (!d.is_public && d.file != file &&
+              d.file != pit::sema::file_id::none) {
+            cx.diags.error(file, tree.main_token(s),
+                           "imported name '{}' is private to another file",
+                           std::string(text_fns[ui](tree.main_token(s))));
+          }
         }
       }
     }

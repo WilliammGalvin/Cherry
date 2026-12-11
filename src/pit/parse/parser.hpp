@@ -29,8 +29,9 @@ class parser {
 public:
   using token_type = lex::token_type;
 
-  explicit parser(std::span<const common::lexing::token> tokens) noexcept
-      : tokens_(tokens) {}
+  explicit parser(std::span<const common::lexing::token> tokens,
+                  std::string_view source_text = {}) noexcept
+      : tokens_(tokens), source_text_(source_text) {}
 
   parse_result parse();
 
@@ -39,9 +40,27 @@ private:
     parse_error error;
   };
 
+  // Recursion budget shared by the expression/type/block parsers: a
+  // single counter keeps deeply nested input a located parse error
+  // instead of a stack overflow.
+  static constexpr std::uint32_t kMaxDepth = 512;
+
+  struct depth_guard {
+    explicit depth_guard(parser &self) : self_(self) {
+      if (++self_.depth_ > kMaxDepth)
+        self_.fail("maximum nesting depth exceeded");
+    }
+    ~depth_guard() { --self_.depth_; }
+    depth_guard(const depth_guard &) = delete;
+    depth_guard &operator=(const depth_guard &) = delete;
+    parser &self_;
+  };
+
   std::span<const common::lexing::token> tokens_;
+  std::string_view source_text_{};
   ast::tree tree_;
   std::uint32_t index_{0};
+  std::uint32_t depth_{0};
 
   std::vector<ast::node_id> scratch_;
 
@@ -49,6 +68,10 @@ private:
   // and one `private {}`; duplicates are a parse error.
   bool saw_public_block_{false};
   bool saw_private_block_{false};
+
+  // True while parsing a bare (unparenthesized) condition: an empty
+  // `E { }` there is a body block, not a struct literal.
+  bool in_condition_{false};
 
   // --- token access -------------------------------------------------------
   const common::lexing::token &peek(std::uint32_t ahead = 0) const noexcept;
@@ -65,7 +88,13 @@ private:
 
   // --- declarations -------------------------------------------------------
   ast::node_id parse_decl();
-  ast::node_id parse_top_level();
+  // Visibility context threaded through top-level parsing: `none` at file
+  // scope, otherwise the enclosing `public {}`/`private {}` block (or a
+  // lone prefix, which behaves like a one-declaration block). A second
+  // visibility marker in a non-`none` context is a parse error.
+  enum class visibility { none, public_, private_ };
+  ast::node_id parse_top_level(visibility ctx = visibility::none,
+                               bool prefixed = false);
   ast::node_id parse_fn_decl();
   ast::node_id parse_extern_decl();
   ast::node_id parse_extern_fn();
@@ -112,7 +141,16 @@ private:
   ast::node_id parse_error_value();
 
   bool starts_declaration() const noexcept;
-  std::optional<std::uint32_t> scan_generic_end(std::uint32_t i) const noexcept;
+  bool is_type_start_token(std::uint32_t i) const noexcept;
+  // Scans a balanced `<...>` starting at token `i`. With
+  // `require_type_start` the first argument must look like a type
+  // (capitalized/builtin identifier or `*`/`?`/`!` prefix) — needed for
+  // generic calls, where `a < b > (c)` is a comparison. Callers whose
+  // following token disambiguates (`.` for static bases, `{` for struct
+  // literals) pass false so lowercase type names (`vector<string_view>`)
+  // scan as generics too.
+  std::optional<std::uint32_t> scan_generic_end(
+      std::uint32_t i, bool require_type_start = true) const noexcept;
 };
 
 } // namespace pit::parse

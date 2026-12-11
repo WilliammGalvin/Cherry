@@ -364,6 +364,239 @@ int test_codegen_errors() {
   return cherry_test::report("codegen-errors");
 }
 
+std::string ir_of(std::string_view text, bool &ok) {
+  auto f = lex_parse(text);
+  ok = f.parsed;
+  if (!ok)
+    return {};
+  llvm::LLVMContext ctx;
+  const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(), f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test"};
+  auto mod = pit::codegen::generate(ctx, in);
+  ok = mod.has_value();
+  if (!mod)
+    return {};
+  return print_module(**mod);
+}
+
+int test_unsigned_codegen() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  bool ok = false;
+  // Unsigned comparison predicates.
+  std::string ir = ir_of("fn f(a: u32, b: u32): bool { return a > b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("icmp ugt") != std::string::npos);
+  ir = ir_of("fn f(a: u64, b: u64): bool { return a <= b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("icmp ule") != std::string::npos);
+  // Unsigned division and remainder.
+  ir = ir_of("fn f(a: u32, b: u32): u32 { return a / b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("udiv") != std::string::npos);
+  ir = ir_of("fn f(a: u32, b: u32): u32 { return a % b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("urem") != std::string::npos);
+  // Signed division stays signed for signed types.
+  ir = ir_of("fn f(a: i32, b: i32): i32 { return a / b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("sdiv") != std::string::npos);
+  // u64 -> f64 uses uitofp; f64 -> u32 uses fptoui.
+  ir = ir_of("fn f(a: u64): f64 { return a as f64; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("uitofp") != std::string::npos);
+  ir = ir_of("fn f(a: f64): u32 { return a as u32; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("fptoui") != std::string::npos);
+  // i32 -> f64 keeps sitofp.
+  ir = ir_of("fn f(a: i32): f64 { return a as f64; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("sitofp") != std::string::npos);
+
+  return cherry_test::report("codegen-unsigned");
+}
+
+int test_float_promotion_codegen() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  bool ok = false;
+  // f32 op f32 stays f32 in IR (no promotion to double).
+  std::string ir =
+      ir_of("fn g(a: f32, b: f32): f32 { return a + b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("fadd float") != std::string::npos);
+  CHERRY_CHECK(ir.find("fadd double") == std::string::npos);
+  // f32 op f64 promotes to double.
+  ir = ir_of("fn g(a: f32, b: f64): f64 { return a + b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("fadd double") != std::string::npos);
+
+  return cherry_test::report("codegen-float-promo");
+}
+
+int test_global_validation() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  llvm::LLVMContext ctx;
+  const auto expect_fail_msg = [&](std::string_view text,
+                                   std::string_view needle) {
+    auto f = lex_parse(text);
+    if (!f.parsed)
+      return false;
+    const pit::codegen::unit_input unit_vec[] = {{
+        &f.tree,
+        std::span<const common::lexing::token>(f.tokens.data(),
+                                               f.tokens.size()),
+        f.info.text,
+    }};
+    pit::codegen::codegen_input in{unit_vec, "test"};
+    auto mod = pit::codegen::generate(ctx, in);
+    if (mod.has_value())
+      return false;
+    return mod.error().message.find(needle) != std::string::npos;
+  };
+
+  // Non-integer/non-pointer globals: clean located user errors, not
+  // invalid-IR dumps or aborts.
+  CHERRY_CHECK(expect_fail_msg(
+      "struct Point { x: i32; y: i32; }\n"
+      "static p: Point = 0;\n"
+      "fn main(): i32 { return p.x; }",
+      "unsupported initializer"));
+  CHERRY_CHECK(expect_fail_msg(
+      "static d: f64 = 1;\nfn main(): i32 { return 11; }",
+      "unsupported initializer"));
+  // Nonzero pointer initializer is rejected (only null is supported).
+  CHERRY_CHECK(expect_fail_msg(
+      "static p: *u8 = 5;\nfn main(): i32 { return 11; }",
+      "pointer global initializer must be 0"));
+  // Out-of-range integer initializer for the declared type.
+  CHERRY_CHECK(expect_fail_msg(
+      "static b: u8 = 300;\nfn main(): i32 { return b as i32; }",
+      "out of range"));
+  CHERRY_CHECK(expect_fail_msg(
+      "static x: i32 = 3000000000;\nfn main(): i32 { return x; }",
+      "out of range"));
+
+  // Globals carry type alignment in IR (i64 -> align 8, not 1).
+  bool ok = false;
+  std::string ir =
+      ir_of("static b: i64 = 5;\nfn main(): i32 { return 11; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("align 8") != std::string::npos);
+
+  return cherry_test::report("codegen-global-valid");
+}
+
+int test_slice_layout_validation() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  llvm::LLVMContext ctx;
+  const auto expect_fail_msg = [&](std::string_view text,
+                                   std::string_view needle) {
+    auto f = lex_parse(text);
+    if (!f.parsed)
+      return false;
+    const pit::codegen::unit_input unit_vec[] = {{
+        &f.tree,
+        std::span<const common::lexing::token>(f.tokens.data(),
+                                               f.tokens.size()),
+        f.info.text,
+    }};
+    pit::codegen::codegen_input in{unit_vec, "test"};
+    auto mod = pit::codegen::generate(ctx, in);
+    if (mod.has_value())
+      return false;
+    return mod.error().message.find(needle) != std::string::npos;
+  };
+
+  // One-field slice named `slice`: clean user error, never abort.
+  CHERRY_CHECK(expect_fail_msg(
+      "struct slice<T> { data: *T; }\n"
+      "fn main(): i32 { slice<u8> s = \"hi\"; return 11; }",
+      "invalid slice layout"));
+  // Non-integer length field.
+  CHERRY_CHECK(expect_fail_msg(
+      "struct slice<T> { data: *T; len: f64; }\n"
+      "fn main(): i32 { slice<u8> s = \"hi\"; return 11; }",
+      "invalid slice layout"));
+  // Non-pointer data field.
+  CHERRY_CHECK(expect_fail_msg(
+      "struct slice<T> { data: T; len: usize; }\n"
+      "fn main(): i32 { slice<u8> s = \"hi\"; return 11; }",
+      "invalid slice layout"));
+
+  return cherry_test::report("codegen-slice-valid");
+}
+
+int test_alloca_hoisting() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  bool ok = false;
+  // A local declared inside a branch has its alloca in the entry
+  // block (before the first conditional branch).
+  std::string ir = ir_of(
+      "fn f(c: bool): i32 {\n"
+      "  i32 r = 0;\n"
+      "  if c { i32 inner = 3; r = inner; }\n"
+      "  return r;\n"
+      "}",
+      ok);
+  CHERRY_CHECK(ok);
+  const std::size_t alloca_pos = ir.find("inner = alloca");
+  const std::size_t br_pos = ir.find("br i1");
+  CHERRY_CHECK(alloca_pos != std::string::npos);
+  CHERRY_CHECK(br_pos != std::string::npos);
+  CHERRY_CHECK(alloca_pos < br_pos);
+  // if-let captures also hoist.
+  ir = ir_of(
+      "fn get(b: bool): ?i32 { if b { return 41; } return none; }\n"
+      "fn f(): i32 { if get(true) |v| { return v; } return 0; }",
+      ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("capture = alloca") != std::string::npos);
+
+  return cherry_test::report("codegen-alloca-hoist");
+}
+
+int test_native_datalayout_sizeof() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Native modules must carry a real target datalayout: with an empty
+  // layout @size_of(P{u8, i64}) computes 12 instead of the padded 16.
+  auto f = lex_parse("struct P { a: u8; b: i64; }\n"
+                     "fn sz(): usize { return @size_of(P); }");
+  CHERRY_CHECK(f.parsed);
+
+  llvm::LLVMContext ctx;
+  const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(),
+                                             f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test"};
+  auto mod = pit::codegen::generate(ctx, in);
+  CHERRY_CHECK(mod.has_value());
+  if (mod) {
+    const std::string ir = print_module(**mod);
+    CHERRY_CHECK(ir.find("target datalayout") != std::string::npos);
+    CHERRY_CHECK(ir.find("ret i64 16") != std::string::npos);
+  }
+
+  return cherry_test::report("codegen-native-dl");
+}
+
 } // namespace
 
 int main() {
@@ -377,5 +610,11 @@ int main() {
   failures += test_bool_logic();
   failures += test_wasm_triple();
   failures += test_codegen_errors();
+  failures += test_native_datalayout_sizeof();
+  failures += test_unsigned_codegen();
+  failures += test_float_promotion_codegen();
+  failures += test_global_validation();
+  failures += test_slice_layout_validation();
+  failures += test_alloca_hoisting();
   return failures == 0 ? 0 : 1;
 }

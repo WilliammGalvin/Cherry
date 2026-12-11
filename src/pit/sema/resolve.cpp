@@ -1,7 +1,9 @@
+#include <pit/sema/literal.hpp>
 #include <pit/sema/node_layout.hpp>
 #include <pit/sema/resolve.hpp>
 
 #include <charconv>
+#include <limits>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -201,6 +203,22 @@ private:
     return _scope.lookup(n);
   }
 
+  // Cross-file visibility for signature resolution: same-file is always
+  // allowed (`_file` is the defining file while resolving, thanks to the
+  // file guards); cross-file needs a public declaration.
+  bool _visible(def_id d) const {
+    const def &def = _cx.defs.get(d);
+    return def.is_public || def.file == _file || def.file == file_id::none;
+  }
+
+  bool _check_visible(def_id d, token_id tok, name_id name) {
+    if (_visible(d))
+      return true;
+    _cx.diags.error(_file, tok, "'{}' is private to another file",
+                    _text_of(name));
+    return false;
+  }
+
   template <typename Accept>
   void _make_children(def_id parent, def_kind kind, ast::id_view<node_id> nodes,
                       Accept accept, def_id &first, std::uint32_t &count) {
@@ -273,27 +291,11 @@ private:
     if (_tree->tag(n) != node_tag::int_literal)
       return std::nullopt;
 
-    std::string digits;
-    for (char c : _text(_tree->main_token(n)))
-      if (c != '_')
-        digits += c;
-
-    int base = 10;
-    const char *begin = digits.data();
-    const char *end = begin + digits.size();
-    if (digits.size() > 2 && digits[0] == '0' &&
-        (digits[1] == 'x' || digits[1] == 'X')) {
-
-      base = 16;
-      begin += 2;
-    }
-
-    std::uint32_t value = 0;
-    const auto r = std::from_chars(begin, end, value, base);
-    if (r.ec != std::errc{} || r.ptr != end)
+    const auto value = parse_unsigned_literal(_text(_tree->main_token(n)));
+    if (!value || *value > std::numeric_limits<std::uint32_t>::max())
       return std::nullopt;
 
-    return value;
+    return static_cast<std::uint32_t>(*value);
   }
 
   type_id _resolve_type(node_id n) {
@@ -351,6 +353,8 @@ private:
       return _cx.defs.get(*found).type;
 
     case def_kind::struct_: {
+      if (!_check_visible(*found, tok, name))
+        return type_id::error;
       const type_id t = _struct_header(*found);
       const std::uint32_t expected = _cx.defs.get(*found).generic_count;
       if (expected != 0) {
@@ -363,8 +367,11 @@ private:
       return t;
     }
 
-    case def_kind::type_alias:
+    case def_kind::type_alias: {
+      if (!_check_visible(*found, tok, name))
+        return type_id::error;
       return _resolve_alias(*found);
+    }
 
     default:
       _cx.diags.error(_file, tok, "'{}' is not a type", _text_of(name));
@@ -393,6 +400,8 @@ private:
                       _text_of(name));
       return type_id::error;
     }
+    if (!_check_visible(*found, base_tok, name))
+      return type_id::error;
 
     _struct_header(*found);
 
@@ -600,6 +609,8 @@ private:
         _cx.diags.error(_file, tok, "impl target must be a struct");
         return;
       }
+      if (!_check_visible(*found, tok, name))
+        return;
       _struct_header(*found);
       if (_cx.defs.get(*found).generic_count != 0) {
         _cx.diags.error(_file, tok,

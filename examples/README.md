@@ -3,8 +3,10 @@
 Small, runnable programs — one language feature each. Every example is a
 complete `orchard` project: `orchard build examples/<name>` produces
 `examples/<name>/build/<name>`, and `orchard run examples/<name>` builds
-(if stale) and runs it. Append `--target wasm32` and run the result with
-`node examples/print_hello/run-wasm.mjs` for the WebAssembly build.
+(if stale) and runs it. `orchard run --target wasm32 examples/<name>`
+runs a WebAssembly build through orchard's embedded node host; the
+`node examples/print_hello/run-wasm.mjs examples/print_hello/build/print_hello.wasm`
+form works too (it exits 42, like the program).
 
 | Example | Shows | Run | Prints / exits |
 |---|---|---|---|
@@ -27,9 +29,12 @@ Notes:
 - Programs print with `puts`/`putchar` from libc (native) or from the
   wasm host's `env` import — there is no string formatting yet, so numbers
   are printed digit by digit.
-- Every example keeps its own copy of tiny helpers like `print_num`;
-  except `hello_std`, which imports `core.math` from the standard library
-  (`--std stdlib/pit/std/src`).
+- Every example except `hello_std`, `std_demo`, and `std_modules` is
+  self-contained (tiny helpers like `print_num` are copied per example).
+  Those three import from the standard library and need
+  `--std stdlib/pit/std/src` (stdlib discovery is CLI-only; there is no
+  default std root). Thirteen projects are indexed above;
+  `examples/pit/` holds future-syntax sketches, not projects.
 - `extern fn` must be declared once per program: declaring the same
   external twice (even in different files) is a duplicate definition.
 - `examples/pit/` holds future-syntax sketches; `@import`, `?T`/`!T`,

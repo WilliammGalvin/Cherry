@@ -2,6 +2,9 @@
 #include <pit/lex/lexer.hpp>
 #include <pit/lex/token_type.hpp>
 
+#include <charconv>
+#include <string>
+
 namespace pit::lex {
 
 using common::cursor::is_digit;
@@ -59,6 +62,16 @@ std::expected<void, lex_error> lexer::lex() {
       continue;
     }
 
+    if (c == '.') {
+      const auto *next = _cursor.try_peek(1);
+      if (next != nullptr && is_digit(*next)) {
+        const auto result = _lex_number();
+        if (!result)
+          return std::unexpected{result.error()};
+        continue;
+      }
+    }
+
     const auto result = _lex_symbol();
     if (!result)
       return std::unexpected{result.error()};
@@ -80,22 +93,120 @@ lexer::lex_result lexer::_lex_identifier_or_keyword() {
 }
 
 lexer::lex_result lexer::_lex_number() {
-  bool is_float = false;
   const auto start = static_cast<std::uint32_t>(_cursor.offset());
-  _cursor.advance_while(is_digit);
+  const auto start_line = static_cast<std::uint32_t>(_cursor.line());
+  const auto start_column = static_cast<std::uint32_t>(_cursor.column());
+  const auto invalid = [&]() -> lex_result {
+    return std::unexpected(lex_error{lex_error_kind::invalid_number, start,
+                                     start_line, start_column});
+  };
 
-  const auto *dot = _cursor.try_peek();
-  if (dot != nullptr && *dot == '.' &&
-      _cursor.is_peek(is_digit, 1)) {
-    is_float = true;
-    _cursor.advance(); // decimal point
-    _cursor.advance_while(is_digit);
+  bool is_float = false;
+  bool is_hex = false;
+
+  // One run of digits with single '_' separators between digits. A run
+  // may not start or end with '_' nor contain "__".
+  auto scan_run = [&](auto pred) -> bool {
+    bool any_digit = false;
+    bool prev_sep = false;
+    while (true) {
+      const auto *c = _cursor.try_peek();
+      if (c == nullptr)
+        break;
+      if (*c == '_') {
+        if (!any_digit || prev_sep)
+          return false;
+        prev_sep = true;
+        _cursor.advance();
+        continue;
+      }
+      if (!pred(*c))
+        break;
+      any_digit = true;
+      prev_sep = false;
+      _cursor.advance();
+    }
+    return any_digit && !prev_sep;
+  };
+
+  if (_cursor.peek() == '0') {
+    const auto *next = _cursor.try_peek(1);
+    if (next != nullptr && (*next == 'x' || *next == 'X')) {
+      is_hex = true;
+      _cursor.advance(2); // "0x"
+      if (!scan_run(common::cursor::is_hex_digit))
+        return invalid();
+    }
   }
 
-  const auto *suffix = _cursor.try_peek();
-  if (suffix != nullptr && (*suffix == 'f' || *suffix == 'F')) {
-    is_float = true;
-    _cursor.advance(); // float suffix
+  if (!is_hex) {
+    if (_cursor.peek() == '.') {
+      // Leading-dot float (".5"); dispatch guarantees a digit follows.
+      is_float = true;
+      _cursor.advance(); // decimal point
+      if (!scan_run(is_digit))
+        return invalid();
+    } else {
+      if (!scan_run(is_digit))
+        return invalid();
+      const auto *dot = _cursor.try_peek();
+      if (dot != nullptr && *dot == '.' && _cursor.is_peek(is_digit, 1)) {
+        is_float = true;
+        _cursor.advance(); // decimal point
+        if (!scan_run(is_digit))
+          return invalid();
+      }
+    }
+
+    // Exponent, consumed only when a digit actually follows the
+    // optional sign (otherwise the 'e' begins an identifier).
+    const auto *exp = _cursor.try_peek();
+    if (exp != nullptr && (*exp == 'e' || *exp == 'E')) {
+      std::size_t look = 1;
+      const auto *sign = _cursor.try_peek(look);
+      if (sign != nullptr && (*sign == '+' || *sign == '-'))
+        ++look;
+      if (_cursor.is_peek(is_digit, look)) {
+        _cursor.advance(look); // 'e' and optional sign
+        if (!scan_run(is_digit))
+          return invalid();
+        is_float = true;
+      }
+    }
+
+    const auto *suffix = _cursor.try_peek();
+    if (suffix != nullptr && (*suffix == 'f' || *suffix == 'F')) {
+      is_float = true;
+      _cursor.advance(); // float suffix
+    }
+  }
+
+  // Range-check the separator-free spelling; overflow is a lex error
+  // located at the token start, never a silent truncation.
+  const std::string_view raw = _cursor.slice(start, _cursor.offset());
+  std::string cleaned;
+  cleaned.reserve(raw.size());
+  for (const char ch : raw)
+    if (ch != '_')
+      cleaned += ch;
+
+  if (is_float) {
+    if (!cleaned.empty() && (cleaned.back() == 'f' || cleaned.back() == 'F'))
+      cleaned.pop_back();
+    double value = 0;
+    const auto r =
+        std::from_chars(cleaned.data(), cleaned.data() + cleaned.size(), value);
+    if (r.ec != std::errc{} || r.ptr != cleaned.data() + cleaned.size())
+      return invalid();
+  } else {
+    std::uint64_t value = 0;
+    const char *begin = cleaned.data();
+    const char *end = begin + cleaned.size();
+    if (is_hex)
+      begin += 2; // skip "0x"
+    const auto r = std::from_chars(begin, end, value, is_hex ? 16 : 10);
+    if (r.ec != std::errc{} || r.ptr != end)
+      return invalid();
   }
 
   const auto num_type =
@@ -139,6 +250,9 @@ bool is_char_escape(char c) {
 
 } // namespace
 
+// Char literals are single-byte only (plus the named escapes below).
+// `\xHH` is deliberately rejected as an invalid escape until every
+// consumer of char-literal text understands it.
 lexer::lex_result lexer::_lex_char_literal() {
   const lex_error malformed =
       _error_here(lex_error_kind::unexpected_character);
@@ -221,22 +335,23 @@ lexer::lex_result lexer::_lex_string_literal() {
 }
 
 lexer::lex_result lexer::_lex_symbol() {
+  const auto start = static_cast<std::uint32_t>(_cursor.offset());
   const auto pick = [&](char second, token_type two, token_type one) {
     _cursor.advance();
 
     const auto *next = _cursor.try_peek();
     if (next != nullptr && *next == second) {
       _cursor.advance();
-      _push_token(two);
+      _push_token(two, start);
       return;
     }
 
-    _push_token(one);
+    _push_token(one, start);
   };
 
   const auto single = [&](token_type type) {
     _cursor.advance();
-    _push_token(type);
+    _push_token(type, start);
   };
 
   switch (_cursor.peek()) {
@@ -271,7 +386,7 @@ lexer::lex_result lexer::_lex_symbol() {
     const auto *second = _cursor.try_peek(1);
     if (second != nullptr && *second == '&') {
       _cursor.advance(2);
-      _push_token(token_type::logical_and);
+      _push_token(token_type::logical_and, start);
       return {};
     }
     single(token_type::ampersand);
@@ -281,7 +396,7 @@ lexer::lex_result lexer::_lex_symbol() {
     const auto *second = _cursor.try_peek(1);
     if (second != nullptr && *second == '|') {
       _cursor.advance(2);
-      _push_token(token_type::logical_or);
+      _push_token(token_type::logical_or, start);
       return {};
     }
     single(token_type::pipe);
@@ -291,7 +406,7 @@ lexer::lex_result lexer::_lex_symbol() {
     const auto *second = _cursor.try_peek(1);
     if (second != nullptr && *second == '?') {
       _cursor.advance(2);
-      _push_token(token_type::question_question);
+      _push_token(token_type::question_question, start);
       return {};
     }
     single(token_type::question);

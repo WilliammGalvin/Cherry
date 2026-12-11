@@ -137,6 +137,56 @@ int test_literals() {
   return cherry_test::report("lex-literals");
 }
 
+int test_number_literals() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto single = [](std::string_view text, token_type want) {
+    common::io::source_info info;
+    auto lx = make_lexer(text, info);
+    if (!lx.lex() || lx.tokens().size() != 2)
+      return false;
+    const auto tok = lx.tokens()[0];
+    return static_cast<token_type>(tok.type) == want && tok.offset == 0 &&
+           tok.length == text.size();
+  };
+
+  CHERRY_CHECK(single("0xFF", token_type::integer_literal));
+  CHERRY_CHECK(single("0X10", token_type::integer_literal));
+  CHERRY_CHECK(single("0xFF_FF", token_type::integer_literal));
+  CHERRY_CHECK(single("1e10", token_type::float_literal));
+  CHERRY_CHECK(single("1E-3", token_type::float_literal));
+  CHERRY_CHECK(single("1_000", token_type::integer_literal));
+  CHERRY_CHECK(single("1_0.5_0e1_0", token_type::float_literal));
+  CHERRY_CHECK(single(".5", token_type::float_literal));
+  CHERRY_CHECK(single(".5e2", token_type::float_literal));
+  CHERRY_CHECK(single("1.5e-3f", token_type::float_literal));
+  CHERRY_CHECK(single("42", token_type::integer_literal));
+  CHERRY_CHECK(single("3.5", token_type::float_literal));
+  CHERRY_CHECK(single("1f", token_type::float_literal));
+  // u64 max exactly is in range.
+  CHERRY_CHECK(single("18446744073709551615", token_type::integer_literal));
+
+  auto lex_fails = [](std::string_view text) {
+    common::io::source_info info;
+    auto lx = make_lexer(text, info);
+    return !lx.lex();
+  };
+  // Integer overflow is a located lex error, not a silent truncation.
+  CHERRY_CHECK(lex_fails("18446744073709551616"));
+  CHERRY_CHECK(lex_fails("99999999999999999999999"));
+  CHERRY_CHECK(lex_fails("0x10000000000000000"));
+  // Float magnitude overflow is an error too.
+  CHERRY_CHECK(lex_fails("1e999"));
+  // Malformed digit runs.
+  CHERRY_CHECK(lex_fails("0x"));
+  CHERRY_CHECK(lex_fails("0x_FF"));
+  CHERRY_CHECK(lex_fails("1_"));
+  CHERRY_CHECK(lex_fails("1__000"));
+
+  return cherry_test::report("lex-numbers");
+}
+
 int test_char_literals() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -194,6 +244,53 @@ int test_symbols_comments_directives() {
       CHERRY_CHECK(sz[0] == token_type::directive_sizeof);
   }
 
+  // Symbol tokens carry their real start offset and length: the spelling
+  // recovered from (offset, length) must match the source text.
+  {
+    const std::string_view text = "; == ( ) { } . +=";
+    common::io::source_info info;
+    auto lx = make_lexer(text, info);
+    CHERRY_CHECK(static_cast<bool>(lx.lex()));
+    CHERRY_CHECK(lx.tokens().size() == 9);
+    if (lx.tokens().size() == 9) {
+      const std::string_view spellings[] = {";", "==", "(", ")", "{", "}",
+                                            ".", "+="};
+      const std::uint32_t offsets[] = {0, 2, 5, 7, 9, 11, 13, 15};
+      for (std::size_t i = 0; i < 8; ++i) {
+        const auto tok = lx.tokens()[i];
+        CHERRY_CHECK(tok.offset == offsets[i]);
+        CHERRY_CHECK(tok.length == spellings[i].size());
+        CHERRY_CHECK(text.substr(tok.offset, tok.length) == spellings[i]);
+      }
+      CHERRY_CHECK(static_cast<token_type>(lx.tokens()[8].type) ==
+                   token_type::eof);
+      CHERRY_CHECK(lx.tokens()[8].offset == text.size());
+      CHERRY_CHECK(lx.tokens()[8].length == 0);
+    }
+  }
+  {
+    // Two-character operators & | ? keep both characters.
+    const std::string_view text = "&& || ??";
+    common::io::source_info info;
+    auto lx = make_lexer(text, info);
+    CHERRY_CHECK(static_cast<bool>(lx.lex()));
+    CHERRY_CHECK(lx.tokens().size() == 4);
+    if (lx.tokens().size() == 4) {
+      CHERRY_CHECK(lx.tokens()[0].offset == 0 &&
+                   lx.tokens()[0].length == 2 &&
+                   text.substr(lx.tokens()[0].offset,
+                               lx.tokens()[0].length) == "&&");
+      CHERRY_CHECK(lx.tokens()[1].offset == 3 &&
+                   lx.tokens()[1].length == 2 &&
+                   text.substr(lx.tokens()[1].offset,
+                               lx.tokens()[1].length) == "||");
+      CHERRY_CHECK(lx.tokens()[2].offset == 6 &&
+                   lx.tokens()[2].length == 2 &&
+                   text.substr(lx.tokens()[2].offset,
+                               lx.tokens()[2].length) == "??");
+    }
+  }
+
   // Unterminated block comment is an error.
   {
     common::io::source_info info;
@@ -226,6 +323,7 @@ int main() {
   int failures = 0;
   failures += test_keywords_identifiers();
   failures += test_literals();
+  failures += test_number_literals();
   failures += test_char_literals();
   failures += test_symbols_comments_directives();
   return failures == 0 ? 0 : 1;

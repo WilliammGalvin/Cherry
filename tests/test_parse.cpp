@@ -22,7 +22,7 @@ pit::parse::parse_result parse_text(std::string_view text,
     return std::unexpected(pit::parse::parse_error{"lex failed", 0, 1, 1});
   held = lx.tokens();
   const std::span<const common::lexing::token> view(held.data(), held.size());
-  pit::parse::parser p{view};
+  pit::parse::parser p{view, text};
   return p.parse();
 }
 
@@ -567,6 +567,81 @@ int test_cast_and_ptr_expr() {
       "public { fn f(): void {} } private { fn g(): void {} }", held, info);
   CHERRY_CHECK(one_each.has_value());
 
+  // Visibility is recorded: public{}/lone public stamp flag::is_public,
+  // private{}/lone private/bare declarations do not.
+  auto first_fn_public = [&](std::string_view text) -> std::optional<bool> {
+    auto r = parse_text(text, held, info);
+    if (!r)
+      return std::nullopt;
+    for (pit::ast::node_id n : r->items()) {
+      if (r->tag(n) == pit::ast::node_tag::fn_decl)
+        return (r->flags(n) & pit::ast::flag::is_public) != 0;
+    }
+    return std::nullopt;
+  };
+  CHERRY_CHECK(first_fn_public("public { fn f(): void {} }").value_or(false));
+  CHERRY_CHECK(first_fn_public("public fn f(): void {}").value_or(false));
+  CHERRY_CHECK(!first_fn_public("private { fn f(): void {} }").value_or(true));
+  CHERRY_CHECK(!first_fn_public("private fn f(): void {}").value_or(true));
+  CHERRY_CHECK(!first_fn_public("fn f(): void {}").value_or(true));
+
+  // Impl sub-blocks stamp their methods the same way (bare = private).
+  auto impl_res = parse_text(
+      "struct S { x: i32; } "
+      "impl S { fn bare(self): i32 { return 0; } "
+      "public { fn open(self): i32 { return 1; } } "
+      "private { fn shut(self): i32 { return 2; } } }",
+      held, info);
+  CHERRY_CHECK(impl_res.has_value());
+  if (impl_res) {
+    for (pit::ast::node_id n : impl_res->items()) {
+      if (impl_res->tag(n) != pit::ast::node_tag::impl_decl)
+        continue;
+      const auto ie =
+          impl_res->extra<pit::ast::impl_extra>(impl_res->lhs_extra(n));
+      const auto methods = impl_res->range<pit::ast::node_id>(ie.methods);
+      CHERRY_CHECK(methods.size() == 3);
+      if (methods.size() == 3) {
+        const auto pub = [&](pit::ast::node_id m) {
+          return (impl_res->flags(m) & pit::ast::flag::is_public) != 0;
+        };
+        CHERRY_CHECK(!pub(methods[0])); // bare
+        CHERRY_CHECK(pub(methods[1]));  // public { }
+        CHERRY_CHECK(!pub(methods[2])); // private { }
+      }
+    }
+  }
+
+  // Nested visibility scopes and duplicate prefixes are parse errors.
+  CHERRY_CHECK(!parse_text("private { public { fn f(): void {} } }", held,
+                           info)
+                    .has_value());
+  CHERRY_CHECK(!parse_text("public { private { fn f(): void {} } }", held,
+                           info)
+                    .has_value());
+  CHERRY_CHECK(!parse_text("public { public fn f(): void {} }", held, info)
+                    .has_value());
+  CHERRY_CHECK(
+      !parse_text("public public fn f(): void {}", held, info).has_value());
+  CHERRY_CHECK(
+      !parse_text("public private fn f(): void {}", held, info).has_value());
+  CHERRY_CHECK(
+      !parse_text("private private fn f(): void {}", held, info).has_value());
+  CHERRY_CHECK(!parse_text("struct S { x: i32; } impl S { public { private { "
+                           "fn m(self): i32 { return 0; } } } }",
+                           held, info)
+                    .has_value());
+
+  // Lowercase type names scan as generics in static-base position
+  // (`vector<string_view>.new()`), while `a < b > (c)` stays a comparison.
+  CHERRY_CHECK(parse_text("fn f(): void { let v = vector<string_view>.new(); }",
+                          held, info)
+                   .has_value());
+  CHERRY_CHECK(parse_text("fn f(a: i32, b: i32, c: i32): bool { "
+                          "return a < b > (c); }",
+                          held, info)
+                   .has_value());
+
   // New-style `name: Type` parameters alongside legacy `Type name`.
   auto np = parse_text("fn f(a: i32, b: T): void { }", held, info);
   CHERRY_CHECK(np.has_value());
@@ -574,6 +649,139 @@ int test_cast_and_ptr_expr() {
   CHERRY_CHECK(op.has_value());
 
   return cherry_test::report("parse-cast-ptr");
+}
+
+int test_depth_and_locations() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::vector<common::lexing::token> held;
+  common::io::source_info info;
+
+  // A located parse error reports its real line/column, not 1:1. The
+  // offending token is on line 3 ("  return ;;;" is fine; the bad token
+  // below is the second ';' target missing expression... use a missing
+  // operand on line 3).
+  const auto located = parse_text("fn f(): void {\n"
+                                  "  i32 x = 1;\n"
+                                  "  x = ;\n"
+                                  "}\n",
+                                  held, info);
+  CHERRY_CHECK(!located.has_value());
+  if (!located) {
+    CHERRY_CHECK(located.error().line == 3);
+    CHERRY_CHECK(located.error().to_str().rfind("3:", 0) == 0);
+  }
+
+  // Pathologically deep nesting is a located parse error, not a crash.
+  {
+    std::string deep = "fn f(): i32 { return ";
+    deep.append(200000, '(');
+    deep += "1";
+    deep.append(200000, ')');
+    deep += "; }";
+    const auto res = parse_text(deep, held, info);
+    CHERRY_CHECK(!res.has_value());
+    if (!res)
+      CHERRY_CHECK(res.error().message.find("depth") != std::string::npos ||
+                   res.error().message.find("nesting") != std::string::npos);
+  }
+  {
+    // Long unary chains are bounded too.
+    std::string deep = "fn f(): i32 { return ";
+    deep.append(200000, '!');
+    deep += "x; }";
+    CHERRY_CHECK(!parse_text(deep, held, info).has_value());
+  }
+  {
+    // Long else-if chains are bounded too.
+    std::string deep = "fn f(): void { if a { return; }";
+    for (int i = 0; i < 100000; ++i)
+      deep += " else if a { return; }";
+    deep += " }";
+    CHERRY_CHECK(!parse_text(deep, held, info).has_value());
+  }
+  // Modest nesting still parses.
+  {
+    std::string ok = "fn f(): i32 { return ";
+    ok.append(100, '(');
+    ok += "1";
+    ok.append(100, ')');
+    ok += "; }";
+    CHERRY_CHECK(parse_text(ok, held, info).has_value());
+  }
+
+  return cherry_test::report("parse-depth-loc");
+}
+
+int test_task11_probes() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::vector<common::lexing::token> held;
+  common::io::source_info info;
+
+  auto has_tag = [](const pit::parse::parse_result &res,
+                     pit::ast::node_tag tag) {
+    for (std::uint32_t i = 0; i < res->node_count(); ++i) {
+      if (res->tag(static_cast<pit::ast::node_id>(i)) == tag)
+        return true;
+    }
+    return false;
+  };
+
+  // Postfix-`*` declarations are recognized at statement start.
+  CHERRY_CHECK(
+      parse_text("fn f(): void { i32* p = 0 as i32*; }", held, info)
+          .has_value());
+  {
+    auto ptrdecl =
+        parse_text("fn f(): void { i32** p; u8[4]* q; }", held, info);
+    CHERRY_CHECK(ptrdecl.has_value());
+    if (ptrdecl)
+      CHERRY_CHECK(has_tag(ptrdecl, pit::ast::node_tag::var_decl));
+  }
+
+  // `a < b > (c)` is a comparison chain, not a generic call.
+  auto cmp = parse_text("fn f(): i32 { return a < b > (c); }", held, info);
+  CHERRY_CHECK(cmp.has_value());
+  if (cmp) {
+    CHERRY_CHECK(has_tag(cmp, pit::ast::node_tag::lt));
+    CHERRY_CHECK(has_tag(cmp, pit::ast::node_tag::gt));
+    CHERRY_CHECK(!has_tag(cmp, pit::ast::node_tag::generic_call));
+  }
+  // Real generic calls still parse as generic calls.
+  auto gc = parse_text("fn f(): void { g<u8>(1); }", held, info);
+  CHERRY_CHECK(gc.has_value());
+  if (gc)
+    CHERRY_CHECK(has_tag(gc, pit::ast::node_tag::generic_call));
+  auto gc2 = parse_text("fn f(): void { g<Point>(p); }", held, info);
+  CHERRY_CHECK(gc2.has_value());
+  if (gc2)
+    CHERRY_CHECK(has_tag(gc2, pit::ast::node_tag::generic_call));
+
+  // Empty struct literals parse; an empty if-body is not a literal.
+  auto empty_lit = parse_text(
+      "struct E { } fn f(): void { E e = E { }; }", held, info);
+  CHERRY_CHECK(empty_lit.has_value());
+  if (empty_lit)
+    CHERRY_CHECK(has_tag(empty_lit, pit::ast::node_tag::struct_literal));
+  auto empty_if = parse_text("fn f(): void { if a { } }", held, info);
+  CHERRY_CHECK(empty_if.has_value());
+  if (empty_if)
+    CHERRY_CHECK(!has_tag(empty_if, pit::ast::node_tag::struct_literal));
+
+  // New number spellings parse as literals.
+  CHERRY_CHECK(parse_text("fn f(): i32 { return 0xFF; }", held, info)
+                   .has_value());
+  CHERRY_CHECK(parse_text("fn f(): f64 { return 1e10; }", held, info)
+                   .has_value());
+  CHERRY_CHECK(parse_text("fn f(): i32 { return 1_000; }", held, info)
+                   .has_value());
+  CHERRY_CHECK(parse_text("fn f(): f64 { return .5; }", held, info)
+                   .has_value());
+
+  return cherry_test::report("parse-task11");
 }
 
 } // namespace
@@ -592,5 +800,7 @@ int main() {
   failures += test_optional_expr();
   failures += test_error_union();
   failures += test_cast_and_ptr_expr();
+  failures += test_depth_and_locations();
+  failures += test_task11_probes();
   return failures == 0 ? 0 : 1;
 }

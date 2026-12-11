@@ -92,7 +92,8 @@ public:
   }
 
   constexpr bool at_end(std::size_t offset = 0) const noexcept {
-    return _pos + offset >= _source.size();
+    // Overflow-safe form: `_pos + offset` wraps for huge offsets.
+    return _pos >= _source.size() || offset >= _source.size() - _pos;
   }
 
   constexpr position_type offset() const noexcept { return _pos; }

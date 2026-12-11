@@ -39,6 +39,11 @@ bool write_ir_to_file(const llvm::Module &mod, const std::filesystem::path &ll,
     return false;
   }
   mod.print(out, nullptr);
+  out.flush();
+  if (out.has_error()) {
+    error = "failed writing IR to '" + ll.string() + "'";
+    return false;
+  }
   return true;
 }
 

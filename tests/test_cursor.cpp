@@ -65,6 +65,22 @@ int test_cursor_basics() {
   }
   CHERRY_CHECK(threw);
 
+  // Lookahead arithmetic must not wrap: size_t max is simply out of range.
+  const std::size_t huge = static_cast<std::size_t>(-1);
+  cur.reset();
+  cur.advance(2); // _pos + huge wraps on the old arithmetic
+  CHERRY_CHECK(cur.at_end(huge));
+  CHERRY_CHECK(cur.try_peek(huge) == nullptr);
+  CHERRY_CHECK(!cur.is_peek(common::cursor::is_digit, huge));
+  bool threw_max = false;
+  try {
+    (void)cur.peek(huge);
+  } catch (const std::out_of_range &) {
+    threw_max = true;
+  }
+  CHERRY_CHECK(threw_max);
+  CHERRY_CHECK(cur.peek(0) == '\n');
+
   return cherry_test::report("cursor-basics");
 }
 

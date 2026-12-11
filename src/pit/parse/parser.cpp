@@ -135,8 +135,22 @@ ast::token_id parser::expect(token_type type, std::string_view what) {
 
 void parser::fail(std::string message) const {
   const common::lexing::token &tok = peek();
+  std::uint32_t line = 1;
+  std::uint32_t column = 1;
+  const std::uint32_t stop =
+      tok.offset < source_text_.size()
+          ? tok.offset
+          : static_cast<std::uint32_t>(source_text_.size());
+  for (std::uint32_t i = 0; i < stop; ++i) {
+    if (source_text_[i] == '\n') {
+      ++line;
+      column = 1;
+    } else {
+      ++column;
+    }
+  }
   throw error_signal{
-      parse_error{std::move(message), tok.offset, 1, 1}};
+      parse_error{std::move(message), tok.offset, line, column}};
 }
 
 // --- entry point ------------------------------------------------------------
@@ -156,13 +170,22 @@ parse_result parser::parse() {
   }
 }
 
-ast::node_id parser::parse_top_level() {
-  // `public { ... }` groups declarations without introducing a scope.
-  // `private { ... }` is the explicit spelling of the default: without a
-  // scope the declarations are file-private. Visibility is not enforced
-  // yet, so both flatten identically; the blocks are documentation.
-  if ((check(token_type::kw_public) || check(token_type::kw_private)) &&
-      peek_type(1) == token_type::left_brace) {
+ast::node_id parser::parse_top_level(visibility ctx, bool prefixed) {
+  const depth_guard guard{*this};
+  (void)guard;
+  // `public { ... }` groups declarations without introducing a scope;
+  // declarations inside (or after a lone `public`) are stamped with
+  // flag::is_public. `private { ... }` / lone `private` is the explicit
+  // spelling of the default: file-private, no flag. Visibility blocks
+  // flatten to top-level declarations but may not nest, and a lone
+  // prefix may not be repeated or combined with a block.
+  const bool vis_token =
+      check(token_type::kw_public) || check(token_type::kw_private);
+  if (vis_token && prefixed)
+    fail("duplicate visibility prefix");
+  if (vis_token && ctx != visibility::none)
+    fail("visibility scopes cannot be nested");
+  if (vis_token && peek_type(1) == token_type::left_brace) {
     const bool is_public = check(token_type::kw_public);
     if (is_public && saw_public_block_)
       fail("multiple 'public' scopes in one file (only one allowed)");
@@ -174,10 +197,15 @@ ast::node_id parser::parse_top_level() {
       saw_private_block_ = true;
     advance();
     advance(); // '{'
+    const visibility inner_ctx =
+        is_public ? visibility::public_ : visibility::private_;
     while (!check(token_type::right_brace) && !at_end()) {
-      const auto inner = parse_top_level();
-      if (inner != ast::node_id::none)
+      const auto inner = parse_top_level(inner_ctx);
+      if (inner != ast::node_id::none) {
+        if (is_public)
+          tree_.add_flags(inner, ast::flag::is_public);
         tree_.add_root(inner);
+      }
     }
     expect(token_type::right_brace,
            is_public ? "'}' to close public block"
@@ -185,12 +213,15 @@ ast::node_id parser::parse_top_level() {
     return ast::node_id::none;
   }
   if (check(token_type::kw_public)) {
-    advance(); // lone `public`: visibility is not enforced yet
-    return parse_top_level();
+    advance(); // lone `public`
+    const auto node = parse_top_level(visibility::public_, true);
+    if (node != ast::node_id::none)
+      tree_.add_flags(node, ast::flag::is_public);
+    return node;
   }
   if (check(token_type::kw_private)) {
-    advance(); // lone `private`: the default, not enforced yet
-    return parse_top_level();
+    advance(); // lone `private`: the explicit file-private default
+    return parse_top_level(visibility::private_, true);
   }
   if (check(token_type::kw_extern) &&
       peek_type(1) == token_type::left_brace) {
@@ -198,6 +229,8 @@ ast::node_id parser::parse_top_level() {
     advance(); // '{'
     while (!check(token_type::right_brace) && !at_end()) {
       const auto inner = parse_extern_fn();
+      if (ctx == visibility::public_)
+        tree_.add_flags(inner, ast::flag::is_public);
       tree_.add_root(inner);
     }
     expect(token_type::right_brace, "'}' to close extern block");
@@ -452,15 +485,22 @@ ast::node_id parser::parse_impl_decl() {
 
   const auto mark = scratch_.size();
   while (!check(token_type::right_brace) && !at_end()) {
-    // Std methods group under `public { ... }` (or `private { ... }`);
-    // visibility is accepted and ignored for now.
+    // Methods group under `public { ... }` (or `private { ... }`); the
+    // sub-block stamps flag::is_public on its methods (bare methods and
+    // `private {}` methods stay file-private). Nesting a visibility
+    // block inside a sub-block fails in parse_method_decl ("expected
+    // 'fn'"), matching the top-level nesting rule.
     if ((check(token_type::kw_public) || check(token_type::kw_private)) &&
         peek_type(1) == token_type::left_brace) {
       const bool is_public = check(token_type::kw_public);
       advance(); // 'public' / 'private'
       advance(); // '{'
-      while (!check(token_type::right_brace) && !at_end())
-        scratch_.push_back(parse_method_decl());
+      while (!check(token_type::right_brace) && !at_end()) {
+        const auto method = parse_method_decl();
+        if (is_public)
+          tree_.add_flags(method, ast::flag::is_public);
+        scratch_.push_back(method);
+      }
       expect(token_type::right_brace, is_public ? "'}' to close public block"
                                                 : "'}' to close private block");
       continue;
@@ -536,6 +576,8 @@ ast::node_id parser::parse_param() {
 }
 
 ast::node_id parser::parse_type() {
+  const depth_guard guard{*this};
+  (void)guard;
   if (check(token_type::question)) {
     const auto tok = advance();
     const auto inner = parse_type();
@@ -600,6 +642,8 @@ ast::node_id parser::parse_type() {
 // --- statements -------------------------------------------------------------
 
 ast::node_id parser::parse_block() {
+  const depth_guard guard{*this};
+  (void)guard;
   const auto brace = expect(token_type::left_brace, "'{'");
 
   const auto mark = scratch_.size();
@@ -659,10 +703,16 @@ bool parser::starts_declaration() const noexcept {
     }
   }
 
-  // A trailing `[N]` can only be an array type here: index expressions
-  // do not exist, so `buf[0]` can never start an expression statement.
-  // (`*` is deliberately not skipped: `a * b;` is multiplication.)
+  // Postfix `*` and `[N]` belong to the type here (`i32* p`, `u8[4]* q`).
+  // A `[N]` can only be an array type (index expressions do not exist,
+  // so `buf[0]` can never start an expression statement either way).
+  // Skipping `*` reads a statement-start `a * b;` as a declaration of
+  // `b`; a bare multiplication statement has no effect to preserve.
   while (true) {
+    if (peek_type(i) == token_type::star) {
+      ++i;
+      continue;
+    }
     if (peek_type(i) == token_type::left_bracket) {
       ++i;
       if (peek_type(i) != token_type::integer_literal)
@@ -730,9 +780,51 @@ ast::node_id parser::parse_stmt() {
   return stmt;
 }
 
-std::optional<std::uint32_t>
-parser::scan_generic_end(std::uint32_t i) const noexcept {
+bool parser::is_type_start_token(std::uint32_t i) const noexcept {
+  switch (peek_type(i)) {
+  case token_type::star:
+  case token_type::question:
+  case token_type::bang:
+  case token_type::kw_error:
+    return true;
+  case token_type::identifier: {
+    if (source_text_.empty())
+      return true; // no spelling available: preserve legacy acceptance
+    const auto &tok = peek(i);
+    if (tok.offset >= source_text_.size() ||
+        tok.length > source_text_.size() - tok.offset)
+      return true;
+    const std::string_view word =
+        source_text_.substr(tok.offset, tok.length);
+    if (word.empty())
+      return true;
+    const char first = word.front();
+    if (first >= 'A' && first <= 'Z')
+      return true;
+    // Builtin type names are the lowercase type spellings.
+    return word == "void" || word == "bool" || word == "i8" ||
+           word == "i16" || word == "i32" || word == "i64" ||
+           word == "i128" || word == "isize" || word == "u8" ||
+           word == "u16" || word == "u32" || word == "u64" ||
+           word == "u128" || word == "usize" || word == "f32" ||
+           word == "f64";
+  }
+  default:
+    return false;
+  }
+}
+
+std::optional<std::uint32_t> parser::scan_generic_end(
+    std::uint32_t i, bool require_type_start) const noexcept {
   if (peek_type(i) != token_type::less)
+    return std::nullopt;
+  // The first type argument must start like a type: a capitalized or
+  // builtin identifier, or a `*`/`?`/`!` prefix. Anything else makes
+  // the `<...>` a comparison (`a < b > (c)`, not a generic call).
+  // Callers that require `.` or `{` after the closing `>` cannot be
+  // looking at a comparison, so they skip this check (lowercase type
+  // names like `string_view` are common in the stdlib).
+  if (require_type_start && !is_type_start_token(i + 1))
     return std::nullopt;
   int depth = 0;
   while (true) {
@@ -767,12 +859,16 @@ bool parser::starts_struct_literal() const noexcept {
   if (!check(token_type::identifier))
     return false;
 
-  const auto after = scan_generic_end(1);
+  const auto after = scan_generic_end(1, false);
   const std::uint32_t i = after.value_or(1);
   if (peek_type(i) != token_type::left_brace)
     return false;
-  // A literal body always starts with `field:`; this keeps conditions like
-  // `if ready {` from parsing as struct literals.
+  // An empty literal `E { }` counts everywhere except a bare condition,
+  // where `{ }` is the body (`if ready { }`).
+  if (peek_type(i + 1) == token_type::right_brace)
+    return !in_condition_;
+  // A non-empty literal body always starts with `field:`; this keeps
+  // conditions like `if ready { ... }` from parsing as struct literals.
   return peek_type(i + 1) == token_type::identifier &&
          peek_type(i + 2) == token_type::colon;
 }
@@ -890,14 +986,25 @@ ast::node_id parser::parse_condition() {
   // parenthesize the whole condition (use `if ((a) * b)` for `(a)*b`).
   if (check(token_type::left_paren)) {
     advance(); // '('
+    // Parenthesized, the condition is delimited by ')', so `{ }` inside
+    // cannot be a body: empty struct literals are unambiguous there.
+    const bool saved = in_condition_;
+    in_condition_ = false;
     const auto inner = parse_expr();
+    in_condition_ = saved;
     expect(token_type::right_paren, "')' after condition");
     return inner;
   }
-  return parse_expr();
+  const bool saved = in_condition_;
+  in_condition_ = true;
+  const auto inner = parse_expr();
+  in_condition_ = saved;
+  return inner;
 }
 
 ast::node_id parser::parse_if() {
+  const depth_guard guard{*this};
+  (void)guard;
   const auto tok = expect(token_type::kw_if, "'if'");
   const auto condition = parse_condition();
 
@@ -996,6 +1103,8 @@ ast::node_id parser::parse_cast() {
 }
 
 ast::node_id parser::parse_binary(int min_precedence) {
+  const depth_guard guard{*this};
+  (void)guard;
   ast::node_id lhs = parse_cast();
 
   while (true) {
@@ -1038,6 +1147,8 @@ ast::node_id parser::parse_jump_operand() {
 }
 
 ast::node_id parser::parse_unary() {
+  const depth_guard guard{*this};
+  (void)guard;
   if (check(token_type::kw_try)) {
     const auto tok = advance();
     return tree_.add(ast::node_tag::try_expr, tok, parse_unary());
@@ -1115,7 +1226,7 @@ ast::node_id parser::parse_postfix() {
     // A `Name<...>.` prefix is a static (type) base, not a comparison:
     // `V<T>.new()` must not parse as `V < T`.
     if (fresh_ident && check(token_type::less)) {
-      if (const auto after = scan_generic_end(0);
+      if (const auto after = scan_generic_end(0, false);
           after.has_value() && peek_type(*after) == token_type::dot) {
         const auto name_tok = tree_.main_token(expr);
         ast::node_id base = tree_.add(ast::node_tag::type_name, name_tok);

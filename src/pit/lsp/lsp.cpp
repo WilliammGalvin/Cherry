@@ -79,20 +79,65 @@ std::vector<std::uint32_t> line_starts(std::string_view text) {
   return starts;
 }
 
-position offset_to_position(std::uint32_t offset,
-                            const std::vector<std::uint32_t> &starts) {
-  position pos{0, offset};
-  for (std::size_t i = 0; i < starts.size(); ++i) {
-    if (starts[i] <= offset) {
-      pos.line = static_cast<std::uint32_t>(i);
-      pos.character = offset - starts[i];
-    } else {
-      break;
-    }
+// One UTF-8 code point at `i`: how many UTF-16 code units it needs and
+// how many bytes it spans. Four-byte sequences are surrogate pairs in
+// UTF-16 (2 units). Truncated/invalid sequences count 1 unit per byte so
+// offsets stay monotonic.
+struct utf8_step {
+  std::uint32_t units;
+  std::uint32_t bytes;
+};
+
+utf8_step utf8_step_at(std::string_view text, std::uint32_t i) {
+  const auto c = static_cast<unsigned char>(text[i]);
+  if (c < 0x80)
+    return {1, 1};
+  const auto cont = [&](std::uint32_t k) {
+    return i + k < text.size() &&
+           (static_cast<unsigned char>(text[i + k]) & 0xC0) == 0x80;
+  };
+  if ((c & 0xE0) == 0xC0 && cont(1))
+    return {1, 2};
+  if ((c & 0xF0) == 0xE0 && cont(1) && cont(2))
+    return {1, 3};
+  if ((c & 0xF8) == 0xF0 && cont(1) && cont(2) && cont(3))
+    return {2, 4};
+  return {1, 1};
+}
+
+// UTF-16 code units between byte offsets `from` and `to`.
+std::uint32_t utf16_units_between(std::string_view text, std::uint32_t from,
+                                  std::uint32_t to) {
+  std::uint32_t units = 0;
+  std::uint32_t i = from;
+  while (i < to && i < text.size()) {
+    const utf8_step step = utf8_step_at(text, i);
+    units += step.units;
+    i += step.bytes;
   }
+  return units;
+}
+
+// Byte offset -> LSP position. `character` counts UTF-16 code units
+// from the line start, per the LSP specification.
+position offset_to_position(std::uint32_t offset, std::string_view text,
+                            const std::vector<std::uint32_t> &starts) {
+  if (offset > text.size())
+    offset = static_cast<std::uint32_t>(text.size());
+  position pos{0, 0};
+  for (std::size_t i = 0; i < starts.size(); ++i) {
+    if (starts[i] <= offset)
+      pos.line = static_cast<std::uint32_t>(i);
+    else
+      break;
+  }
+  const std::uint32_t line_start = starts.empty() ? 0 : starts[pos.line];
+  pos.character = utf16_units_between(text, line_start, offset);
   return pos;
 }
 
+// LSP position -> byte offset. A `character` that lands inside a
+// surrogate pair clamps to the start of that code point.
 std::uint32_t position_to_offset(position p, std::string_view text,
                                  const std::vector<std::uint32_t> &starts) {
   if (p.line >= starts.size())
@@ -101,24 +146,33 @@ std::uint32_t position_to_offset(position p, std::string_view text,
   std::uint32_t line_end = static_cast<std::uint32_t>(text.size());
   if (p.line + 1 < starts.size())
     line_end = starts[p.line + 1];
-  std::uint32_t off = line_off + p.character;
+  std::uint32_t off = line_off;
+  std::uint32_t units = 0;
+  while (off < line_end && units < p.character) {
+    const utf8_step step = utf8_step_at(text, off);
+    if (units + step.units > p.character)
+      break;
+    units += step.units;
+    off += step.bytes;
+  }
   return off > line_end ? line_end : off;
 }
 
 range token_range(const common::lexing::token &tok, std::string_view text,
                   const std::vector<std::uint32_t> &starts) {
-  std::uint32_t length = tok.length;
-  if (length == 0)
-    length = 1;
+  // Lexer tokens carry their real byte length (since the lexer offset
+  // fix), so a zero length is a genuine zero-width range (e.g. EOF).
+  const std::uint32_t length = tok.length;
   if (tok.offset > text.size())
-    return {offset_to_position(static_cast<std::uint32_t>(text.size()), starts),
-            offset_to_position(static_cast<std::uint32_t>(text.size()),
+    return {offset_to_position(static_cast<std::uint32_t>(text.size()), text,
+                               starts),
+            offset_to_position(static_cast<std::uint32_t>(text.size()), text,
                                starts)};
   std::uint32_t end = tok.offset + length;
   if (end > text.size())
     end = static_cast<std::uint32_t>(text.size());
-  return {offset_to_position(tok.offset, starts),
-          offset_to_position(end, starts)};
+  return {offset_to_position(tok.offset, text, starts),
+          offset_to_position(end, text, starts)};
 }
 
 std::string_view token_text(const common::lexing::token &tok,
@@ -160,8 +214,12 @@ void analyze_document(document &doc) {
   if (const auto lexed = lx.lex(); !lexed) {
     const auto &err = lexed.error();
     std::string message(common::lexing::to_str(err.kind));
-    position p{err.line > 0 ? err.line - 1 : 0,
-               err.column > 0 ? err.column - 1 : 0};
+    // err.offset is a byte offset; convert through offset_to_position so
+    // the column counts UTF-16 units, not bytes.
+    std::uint32_t off = err.offset;
+    if (off > doc.text.size())
+      off = static_cast<std::uint32_t>(doc.text.size());
+    const position p = offset_to_position(off, doc.text, starts);
     doc.diagnostics.push_back(
         diagnostic{{p, p}, kSevError, std::move(message)});
     return;
@@ -169,19 +227,17 @@ void analyze_document(document &doc) {
   doc.tokens = lx.tokens();
 
   pit::parse::parser parser(std::span<const common::lexing::token>(
-      doc.tokens.data(), doc.tokens.size()));
+                                doc.tokens.data(), doc.tokens.size()),
+                            doc.text);
   auto parsed = parser.parse();
   if (!parsed) {
     const auto &err = parsed.error();
-    position p{err.line > 0 ? err.line - 1 : 0,
-               err.column > 0 ? err.column - 1 : 0};
-    std::uint32_t off = 0;
-    if (!starts.empty() && p.line < starts.size())
-      off = starts[p.line] + p.character;
+    std::uint32_t off = err.offset;
     if (off > doc.text.size())
       off = static_cast<std::uint32_t>(doc.text.size());
-    position end = offset_to_position(
-        off + 1 <= doc.text.size() ? off + 1 : off, starts);
+    const position p = offset_to_position(off, doc.text, starts);
+    const position end = offset_to_position(
+        off + 1 <= doc.text.size() ? off + 1 : off, doc.text, starts);
     doc.diagnostics.push_back(
         diagnostic{{p, end}, kSevError, err.message});
     return;
@@ -266,38 +322,78 @@ public:
   int run() {
     std::string body;
     while (read_message(body)) {
-      if (!handle_message(body))
-        return _shutdown_requested ? 0 : 0;
+      bool keep_going = true;
+      try {
+        keep_going = handle_message(body);
+      } catch (...) {
+        // Malformed input must never take the server down: drop the
+        // offending message and keep serving.
+        keep_going = true;
+      }
+      if (!keep_going)
+        break;
     }
-    return 0;
+    // LSP exit codes: 0 only when shutdown was requested before exit
+    // (or the stream ended after shutdown); 1 otherwise.
+    return _shutdown_requested ? 0 : 1;
   }
 
 private:
+  static constexpr std::size_t kMaxMessageBytes = 16 * 1024 * 1024;
+  static constexpr int kInvalidRequest = -32600;
+  static constexpr int kServerNotInitialized = -32002;
+
   std::istream &_in;
   std::ostream &_out;
   std::string _version;
   std::unordered_map<std::string, document> _docs;
+  bool _initialized{false};
   bool _shutdown_requested{false};
+
+  // Parse a non-negative decimal length. Returns false on empty,
+  // non-numeric, negative, overflowing, or over-cap values.
+  static bool parse_content_length(std::string_view raw,
+                                   std::size_t &out) {
+    while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t'))
+      raw.remove_prefix(1);
+    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t'))
+      raw.remove_suffix(1);
+    if (raw.empty())
+      return false;
+    std::size_t value = 0;
+    for (const char c : raw) {
+      if (c < '0' || c > '9')
+        return false;
+      value = value * 10 + static_cast<std::size_t>(c - '0');
+      if (value > kMaxMessageBytes)
+        return false;
+    }
+    out = value;
+    return true;
+  }
 
   bool read_message(std::string &body) {
     std::size_t length = 0;
+    bool have_length = false;
+    bool bad_length = false;
     std::string line;
     while (std::getline(_in, line)) {
       if (!line.empty() && line.back() == '\r')
         line.pop_back();
       if (line.empty())
         break;
-      constexpr std::string_view prefix = "Content-Length: ";
+      constexpr std::string_view prefix = "Content-Length:";
       if (line.compare(0, prefix.size(), prefix) == 0) {
-        try {
-          length = static_cast<std::size_t>(
-              std::stoul(line.substr(prefix.size())));
-        } catch (...) {
-          return false;
-        }
+        std::size_t parsed = 0;
+        if (parse_content_length(
+                std::string_view(line).substr(prefix.size()), parsed))
+          length = parsed;
+        else
+          bad_length = true;
+        have_length = true;
       }
     }
-    if (!_in || length == 0)
+    if (!_in || bad_length || !have_length || length == 0)
       return false;
     body.assign(length, '\0');
     _in.read(body.data(), static_cast<std::streamsize>(length));
@@ -357,17 +453,44 @@ private:
     const object &p =
         params != nullptr && params->is_object() ? params->as_object() : empty;
 
+    // Lifecycle (LSP spec): `exit` is always honored; nothing else is
+    // processed before `initialize`, and after `shutdown` only `exit`
+    // is. Requests in the wrong state get an error instead of being
+    // handled as normal requests.
+    if (name == "exit")
+      return false;
+
+    if (!_initialized) {
+      if (name == "initialize") {
+        _initialized = true;
+        // An id-less initialize is a notification: dispatch it (mark
+        // initialized) but send no response, mirroring shutdown below.
+        if (is_request)
+          send_response(*id, value(object{
+                                 {"capabilities",
+                                  value(object{
+                                      {"textDocumentSync", value(1LL)},
+                                      {"hoverProvider", value(true)},
+                                  })},
+                                 {"serverInfo",
+                                  value(object{{"name", value("pit-lsp")},
+                                               {"version", value(_version)}})},
+                             }));
+      } else if (is_request) {
+        send_error(id, kServerNotInitialized, "server not initialized");
+      }
+      return true;
+    }
+
+    if (_shutdown_requested) {
+      if (is_request)
+        send_error(id, kInvalidRequest, "server has shut down");
+      return true;
+    }
+
     if (name == "initialize") {
-      send_response(*id, value(object{
-                               {"capabilities",
-                                value(object{
-                                    {"textDocumentSync", value(1LL)},
-                                    {"hoverProvider", value(true)},
-                                })},
-                               {"serverInfo",
-                                value(object{{"name", value("pit-lsp")},
-                                             {"version", value(_version)}})},
-                           }));
+      if (is_request)
+        send_error(id, kInvalidRequest, "server already initialized");
       return true;
     }
     if (name == "shutdown") {
@@ -376,8 +499,6 @@ private:
         send_response(*id, value(nullptr));
       return true;
     }
-    if (name == "exit")
-      return false;
     if (name == "initialized")
       return true;
 
@@ -399,12 +520,24 @@ private:
       const auto *uri = doc != nullptr ? value_find(*doc, "uri") : nullptr;
       const auto *changes = value_find(p, "contentChanges");
       if (uri != nullptr && uri->is_string() && changes != nullptr &&
-          changes->is_array() && !changes->as_array().empty()) {
-        const value &first = changes->as_array().front();
-        const auto *text = value_find(first.as_object(), "text");
+          changes->is_array()) {
+        // Full-sync: every change carries the whole document text, so
+        // apply them in order (the last valid one wins) and publish
+        // once. Malformed entries are skipped, never thrown on.
+        std::string new_text;
+        bool changed = false;
+        for (const value &change : changes->as_array()) {
+          if (!change.is_object())
+            continue;
+          const auto *text = value_find(change, "text");
+          if (text != nullptr && text->is_string()) {
+            new_text = text->as_string();
+            changed = true;
+          }
+        }
         auto it = _docs.find(uri->as_string());
-        if (text != nullptr && text->is_string() && it != _docs.end()) {
-          it->second.text = text->as_string();
+        if (changed && it != _docs.end()) {
+          it->second.text = std::move(new_text);
           analyze_document(it->second);
           send_diagnostics(uri->as_string(), it->second);
         }
@@ -414,8 +547,14 @@ private:
     if (name == "textDocument/didClose") {
       const value *doc = value_find(p, "textDocument");
       const auto *uri = doc != nullptr ? value_find(*doc, "uri") : nullptr;
-      if (uri != nullptr && uri->is_string())
-        _docs.erase(uri->as_string());
+      if (uri != nullptr && uri->is_string()) {
+        // Clearing diagnostics is the client's cue to drop the squiggles;
+        // publish an empty set before forgetting the document.
+        if (_docs.erase(uri->as_string()) != 0) {
+          const document empty;
+          send_diagnostics(uri->as_string(), empty);
+        }
+      }
       return true;
     }
     if (name == "textDocument/hover") {
@@ -429,11 +568,13 @@ private:
       if (pos != nullptr && pos->is_object() && it != _docs.end()) {
         const auto *line = value_find(pos->as_object(), "line");
         const auto *ch = value_find(pos->as_object(), "character");
-        if (line != nullptr && ch != nullptr) {
-          const resolution *res = resolve_at(
-              it->second,
-              position{static_cast<std::uint32_t>(line->as_number()),
-                       static_cast<std::uint32_t>(ch->as_number())});
+        std::uint32_t line_no = 0;
+        std::uint32_t col_no = 0;
+        // Type-check before converting: as_number() on a non-number
+        // throws, and a malformed hover must drop to a null result.
+        if (json_u32(line, line_no) && json_u32(ch, col_no)) {
+          const resolution *res =
+              resolve_at(it->second, position{line_no, col_no});
           if (res != nullptr) {
             result = value(object{
                 {"contents",
@@ -449,6 +590,18 @@ private:
 
     if (is_request)
       send_error(id, kMethodNotFound, "method not found");
+    return true;
+  }
+
+  // A JSON number in [0, UINT32_MAX] as uint32; anything else (wrong
+  // type, negative, out of range) is rejected without throwing.
+  static bool json_u32(const value *v, std::uint32_t &out) {
+    if (v == nullptr || (!v->is_int() && !v->is_double()))
+      return false;
+    const double d = v->as_number();
+    if (d < 0 || d > 4294967295.0)
+      return false;
+    out = static_cast<std::uint32_t>(d);
     return true;
   }
 
