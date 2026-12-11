@@ -1880,6 +1880,33 @@ int test_assignment_sequencing() {
   return cherry_test::report("driver-assign-seq");
 }
 
+int test_main_validation() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Executables require `fn main(): i32`.
+  CHERRY_CHECK(build_fails("main_void_exe",
+                           "fn main(): void { return; }"));
+  CHERRY_CHECK(build_fails("main_i64_exe",
+                           "fn main(): i64 { return 0; }"));
+  CHERRY_CHECK(build_fails("main_missing_exe", "fn f(): i32 { return 0; }"));
+  // Object emit is exempt: a void main still produces an object.
+  {
+    const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+    std::filesystem::create_directories(dir);
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.emit = pit::driver::emit_kind::obj;
+    opts.input_paths.push_back(write_temp(
+        "main_void_obj.pit", "fn main(): void { return; }"));
+    opts.output_path = dir / "main_void_obj.o";
+    CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+    CHERRY_CHECK(std::filesystem::exists(dir / "main_void_obj.o"));
+  }
+
+  return cherry_test::report("driver-main-valid");
+}
+
 } // namespace
 
 int main() {
@@ -1924,5 +1951,6 @@ int main() {
   failures += test_slice_layout();
   failures += test_inferred_pointee();
   failures += test_assignment_sequencing();
+  failures += test_main_validation();
   return failures == 0 ? 0 : 1;
 }

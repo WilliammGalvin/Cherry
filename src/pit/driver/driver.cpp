@@ -314,9 +314,47 @@ compile_result compile(const compile_options &options,
     return user_errors(1);
   }
 
-  if (options.emit == emit_kind::exe &&
-      (*combined)->getFunction("main") == nullptr)
-    return user_errors(1);
+  // Executables require `fn main(): i32` (obj/ir emits are exempt: a
+  // library-shaped module may have any main or none at all).
+  if (options.emit == emit_kind::exe) {
+    llvm::Function *main_fn = (*combined)->getFunction("main");
+    const bool bad_main =
+        main_fn == nullptr || !main_fn->getReturnType()->isIntegerTy(32);
+    if (bad_main) {
+      std::string where = out_path.string() + ":1:1";
+      for (const auto &u : units) {
+        bool located = false;
+        for (ast::node_id root : u.tree.items()) {
+          if (u.tree.tag(root) != ast::node_tag::fn_decl)
+            continue;
+          const auto tok = u.tree.main_token(root);
+          const auto i = static_cast<std::uint32_t>(tok);
+          if (i < u.tokens.size()) {
+            const auto &t = u.tokens[i];
+            if (t.offset <= u.text.size() &&
+                t.length <= u.text.size() - t.offset &&
+                u.text.substr(t.offset, t.length) == "main") {
+              const auto ui = sm.get_source(u.id);
+              where = format_location(
+                  std::span<const common::lexing::token>(u.tokens),
+                  ui.text, tok, ui.path);
+              located = true;
+            }
+          }
+          if (located)
+            break;
+        }
+        if (located)
+          break;
+      }
+      std::fprintf(stderr,
+                   "%s: error: executable requires 'fn main(): i32'%s\n",
+                   where.c_str(),
+                   main_fn == nullptr ? " (no main function found)"
+                                      : " (main has the wrong return type)");
+      return user_errors(1);
+    }
+  }
 
   if (options.opt_level != optimization_level::o0) {
     llvm::PassBuilder pb;
