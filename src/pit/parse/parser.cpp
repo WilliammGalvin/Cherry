@@ -258,6 +258,7 @@ ast::node_id parser::parse_top_level(visibility ctx, bool prefixed) {
     advance(); // 'extern'
     advance(); // '{'
     while (!check(token_type::right_brace) && !at_end()) {
+      pending_doc_set_ = false; // block entries never inherit a capture
       const auto inner = parse_extern_fn();
       if (ctx == visibility::public_)
         tree_.add_flags(inner, ast::flag::is_public);

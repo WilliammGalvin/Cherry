@@ -934,6 +934,21 @@ int test_doc_comments() {
     const auto d = doc_of("fn f(): void {\n/// inner\nreturn;\n}\n", 0);
     CHERRY_CHECK(d.begin == 0 && d.end == 0);
   }
+  // Extern-block fns take their own doc, not a stale pending capture
+  // left over from an earlier const declaration.
+  {
+    const std::string_view text =
+        "/// Const doc.\n"
+        "const X: i32 = 1;\n"
+        "extern {\n"
+        "  /// Write doc.\n"
+        "  fn write(fd: i32): i32;\n"
+        "}\n";
+    const auto d = doc_of(text, 1);
+    const auto at = static_cast<std::uint32_t>(text.find("/// Write doc."));
+    CHERRY_CHECK(d.begin == at);
+    CHERRY_CHECK(d.end == at + 14);
+  }
   // Trailing doc at EOF attaches to nothing; no doc stays 0/0.
   {
     const auto d = doc_of("fn f(): void { return; }\n/// trailing\n", 0);
