@@ -29,8 +29,9 @@ README (kept outside this repo; see above on `docs/`).
 
 Principles that should guide future work:
 
-- Freedom from legacy: no legacy-compatibility constraints; leave room for
-  forethought and creativity, and for redesigning what no longer fits.
+- Freedom from legacy: no legacy compatibility — ever. This is permanent
+  policy, not a phase: do not add compatibility shims, migration paths, or
+  deprecation cycles for superseded behavior. Redesign freely instead.
 - Piece-by-piece growth: build in stages that stay runnable, as the
   transpiler grew into the compiler — no big-bang rewrites.
 - Smallness over completeness: keep the features William enjoys from the
@@ -51,11 +52,13 @@ undecided: do not present invented visuals as settled.
 
 ## Build
 
-- Requires LLVM (`src/pit/codegen/CMakeLists.txt` does `find_package(LLVM REQUIRED CONFIG)` — no version pinned in CMake; CI installs LLVM/clang/lld 22).
+- Supported LLVM range is 17...23 (`src/pit/codegen/CMakeLists.txt` guards
+  `find_package(LLVM REQUIRED CONFIG)`; CI matrices LLVM 22 and 23).
 - Requires `orchard::dot` (dot.orchard) and `petal::petal` (CLI). Root
   `CMakeLists.txt` uses `../dependencies/dotorchard` and `../dependencies/petal`
-  when present (offline-friendly), else FetchContent from GitHub
-  (`WilliammGalvin/dotorchard@v1.0.0`, `WilliammGalvin/petal@v0.3.0`).
+  when present (offline-friendly; local checkouts must match the pins),
+  else FetchContent from GitHub (`WilliammGalvin/dotorchard@v1.0.1`,
+  SHA `e03e50ee`; `WilliammGalvin/petal@v2.0.0`, SHA `a8fd61b`).
 - Configure once, rebuild incrementally (existing `build/` uses Unix Makefiles):
   - `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug`
   - `cmake --build build -j"$(nproc)"`
@@ -104,7 +107,7 @@ undecided: do not present invented visuals as settled.
   opt → clang over `common::io::source_manager`. `orchard build` passes the
   scanned inputs and an explicit output `<root>/build/<project>`; the
   standalone driver API derives its output from the first input instead.
-  `exe` output requires an LLVM `main`.
+  `exe` output requires `fn main(): i32`.
 - CLI parsing is `petal::petal` (`orchard::cli` in `src/orchard/cli/`). petal
   configs are `constexpr` structs whose option/positional arrays must have
   static storage duration (`inline constexpr` at namespace scope in
@@ -141,10 +144,15 @@ undecided: do not present invented visuals as settled.
   `--target <native|wasm32>`, `--emit <exe|obj|ir>`, `-O`/`--opt <0-3>`,
   `--dump-tokens/--dump-ast/--dump-ir`, and `--std <dir>`; `run` takes only
   `--force`/`-f`, `--target`, `--std` (always exe, O0, no dumps); `check` and
-  `lsp` take no options. `build` writes `<root>/build/<project>` (plus `.wasm`
-  for wasm32 exe, `.ll` for ir, `.o` for obj), skips as "up to date" when the
-  output exists and is at least as new as the manifest + scanned sources
-  (@imported files outside `source_dir` and `--std` roots are untracked), and
+  `lsp` take no options. `build` writes `<root>/build/<project>` (native
+  `.o`/`.ll` for obj/ir; wasm32 exe `.wasm`, wasm obj `-wasm.o`, wasm ir
+  `-wasm.ll`), skips as "up to date" by stamp: `<output>.stamp` records
+  target/emit/opt/std root/`--dump-ir`/sidecar plus manifest and every
+  compiled input's path + mtime, so flag changes, edited or deleted
+  `@import`/`--std` inputs, and a missing `--dump-ir` sidecar all rebuild.
+  Residual holes: no tool version in the stamp, `--dump-tokens`/`--dump-ast`
+  are not keys, and creating a new file that shadows an `@import` is
+  invisible, and
   `run` builds if stale (either target), then fork/execs native (no args) or
   runs wasm32 via an embedded temp node shim (bridges only
   `env.puts`/`env.putchar`), forwarding exit status (signal → 128). `lsp`
@@ -154,8 +162,10 @@ undecided: do not present invented visuals as settled.
   `test_driver` includes build-and-run cases across the language (control
   flow, structs/methods/generics, optionals, error unions/`defer`, pointers/
   casts, globals/`@size_of`, extern `puts` stdout, wasm magic) plus
-  sema-failure and stop-after-stage cases — note its `@import` case passes
-  both files explicitly, so driver import expansion/`--std` is untested.
+  sema-failure and stop-after-stage cases. `@import` expansion is covered
+  (`test_compiled_inputs_and_naming` checks `compiled_inputs` naming);
+  real `--std` `std_root` resolution has no CTest coverage (`test_cli`
+  uses `--std` only as a freshness key).
   `test_codegen` checks IR text for `@main`; `test_cli` drives the real
   petal CLI (`help`/`--version`/unknown/`check`/`build` variants/`run`
   incl. wasm32-under-node; petal streams via `ostringstream` plus fd-1
@@ -168,7 +178,7 @@ undecided: do not present invented visuals as settled.
   (`pit::lsp::run(istream, ostream, version)`, runnable as `orchard lsp`):
   `initialize` (full sync, hover provider, `serverInfo` "pit-lsp"/version) /
   `initialized`, full-sync `didOpen`/`didChange` (first change only) /
-  `didClose` (erases the doc, publishes no clearing diagnostics) with
+  `didClose` (publishes clearing diagnostics, then erases the doc) with
   `publishDiagnostics`, `hover`, `shutdown`/`exit`; unknown requests get
   `-32601` — there is no definition/references/completion. No third-party
   JSON — `json.{hpp,cpp}` is a hand-rolled value model, parser, and
@@ -183,8 +193,9 @@ undecided: do not present invented visuals as settled.
   methods, calls); detail strings are copied into per-document resolutions
   (the document also retains its `sema_context` until reanalysis/close);
   rendered as a ```pit code block, e.g. `extern fn puts(s: *u8): i32`.
-- Positions are byte offsets (UTF-16-correct only for ASCII); documents are
-  keyed by URI and re-analyzed wholesale on every change.
+- Positions convert between byte offsets and UTF-16 code units in both
+  directions; documents are keyed by URI and re-analyzed wholesale on
+  every change.
 - `tests/test_lsp.cpp` drives `run(istream, ostream, version)` in-process
   with scripted sessions (no subprocesses): JSON round-trip,
   initialize/shutdown/exit, a broken-then-fixed file, hover on a call and
@@ -219,8 +230,8 @@ undecided: do not present invented visuals as settled.
   (list). Unknown keys are allowed. Then it recursively collects sorted
   `*.pit` under `source_dir` into a single module and fails with
   `entry_not_found` unless `source_dir/entry` exists. `entry` is otherwise
-  informational: linking keys off the `main` symbol, and the driver rejects
-  `exe` output with no `main`.
+  informational: linking keys off `fn main(): i32`, which the driver
+  requires for `exe` output.
 - `pit::sema` runs in full on every `orchard build`/`run` (in driver
   `compile`, before codegen; `orchard check` only scans/prints the manifest,
   and the LSP runs its own single-file pass): `driver/sema.cpp` collects all
@@ -236,10 +247,13 @@ undecided: do not present invented visuals as settled.
   `@size_of`, pointer arithmetic, boolean conditions, and loop discipline —
   all as `path:line:col` diagnostics with notes. Generic static calls,
   generic methods on generic structs, and qualified type paths (`mod.Type`)
-  are rejected. `public`/`private` blocks parse (at most one of each per
-  file) but visibility is **not enforced**: one flat scope, and `mod.name`
-  falls back to the bare global. Codegen errors carry the same locations
-  via `format_location`.
+  are rejected. `public`/`private` blocks are enforced (at most one of
+  each per file): same-file use is always allowed, cross-file references,
+  methods, and selective `@import`s require `public` (`check_visible`/
+  `method_visible` in `check.cpp`, `_check_visible` in `resolve.cpp`,
+  driver selective-import validation); only struct fields are unchecked.
+  `mod.name` still falls back to the bare global. Codegen errors carry the
+  same locations via `format_location`.
 - `examples/` holds the runnable collection (see `examples/README.md` for the
   index: hello, countdown, fizzbuzz, factorial, fibonacci, floats, chars,
   multi, print_hello — plus `hello_std`, `std_demo`, `std_modules`, which
@@ -253,7 +267,7 @@ undecided: do not present invented visuals as settled.
   (project `std`, entry `src/lib.pit`; the legacy `orchard.toml` was
   removed) plus 34 `.pit` files under `src/` (`core`, `alloc`, `collections`,
   `text`, `io`, `os`, `sys`), annotated with at most one `public {}` (and
-  `private {}` where used) per file — parsed, not enforced (see sema bullet).
+  `private {}` where used) per file — enforced (see sema bullet).
   It is selected with `--std stdlib/pit/std/src`, not linked by default;
   `test_stdlib` lex/parses the tree (parse-only gate — full sema/codegen is
   exercised via `orchard build stdlib/pit/std --emit ir` and the `--std`
@@ -298,7 +312,8 @@ undecided: do not present invented visuals as settled.
   `void`, `bool`, `i8`–`i128`/`u8`–`u128` (signed/unsigned share LLVM
   widths), `isize`/`usize`, `f32`/`f64`, `error`, `*T`/`T*`, `[N]T`,
   structs/aliases, `?T`, `!T` (mixed int/float converts like C; unsigned
-  compare/div/rem/casts still use signed ops — documented limitation). No
+  comparisons, division, conversions, and literals follow unsigned
+  semantics). No
   slicing syntax — stdlib uses a `slice<T>` struct + `sub()` method.
 - Codegen targets/emit: native (host triple) and wasm32
   (`wasm32-unknown-unknown` + canonical datalayout, via `build --target

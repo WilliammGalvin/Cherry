@@ -295,9 +295,25 @@ fn demo(): !void {
   return;
 }
 
+static demo_failed: i32 = 0;
+
+fn note_failure(): i32 {
+  demo_failed = 1;
+  return 0;
+}
+
+fn run(): !void {
+  errdefer note_failure();
+  try demo();
+  puts("std modules done");
+}
+
 fn main(i32 argc, u8** argv): i32 {
   args.init(argc, argv);
-  let r: !void = demo();
-  puts("std modules done");
+  let r: !void = run();
+  if (demo_failed != 0) {
+    puts("std modules failed");
+    return 1;
+  }
   return 42;
 }
