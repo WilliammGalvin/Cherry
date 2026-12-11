@@ -143,6 +143,142 @@ std::string hover_request(long long id, const std::string &uri, int line,
                      ",\"character\":" + std::to_string(character) + "}}");
 }
 
+std::string position_params(const std::string &uri, int line, int character) {
+  return "{\"textDocument\":{\"uri\":" +
+         pit::lsp::json::serialize(pit::lsp::json::value(uri)) +
+         "},\"position\":{\"line\":" + std::to_string(line) +
+         ",\"character\":" + std::to_string(character) + "}}";
+}
+
+std::string definition_request(long long id, const std::string &uri, int line,
+                               int character) {
+  return request(id, "textDocument/definition",
+                 position_params(uri, line, character));
+}
+
+std::string references_request(long long id, const std::string &uri, int line,
+                               int character, bool include_declaration) {
+  return request(id, "textDocument/references",
+                 "{\"textDocument\":{\"uri\":" +
+                     pit::lsp::json::serialize(
+                         pit::lsp::json::value(uri)) +
+                     "},\"position\":{\"line\":" + std::to_string(line) +
+                     ",\"character\":" + std::to_string(character) +
+                     "},\"context\":{\"includeDeclaration\":" +
+                     (include_declaration ? "true" : "false") + "}}");
+}
+
+std::string document_symbol_request(long long id, const std::string &uri) {
+  return request(id, "textDocument/documentSymbol",
+                 "{\"textDocument\":{\"uri\":" +
+                     pit::lsp::json::serialize(
+                         pit::lsp::json::value(uri)) +
+                     "}}");
+}
+
+// The `result` of the response carrying `id` in the framed output log,
+// or nullopt when no such response arrived.
+std::optional<value> result_for_id(const std::string &log, long long id) {
+  std::size_t pos = 0;
+  while (true) {
+    const std::size_t header = log.find("Content-Length:", pos);
+    if (header == std::string::npos)
+      break;
+    const std::size_t body_at = log.find("\r\n\r\n", header);
+    if (body_at == std::string::npos)
+      break;
+    const std::size_t len_begin = header + 15;
+    std::size_t len_end = body_at;
+    while (len_end > len_begin &&
+           (log[len_end - 1] == ' ' || log[len_end - 1] == '\r'))
+      --len_end;
+    std::size_t length = 0;
+    try {
+      length = static_cast<std::size_t>(
+          std::stoul(log.substr(len_begin, len_end - len_begin)));
+    } catch (...) {
+      break;
+    }
+    const std::size_t body_begin = body_at + 4;
+    if (body_begin + length > log.size())
+      break;
+    auto parsed =
+        pit::lsp::json::parse(log.substr(body_begin, length));
+    if (parsed && parsed->is_object()) {
+      const auto *rid = parsed->find("id");
+      const auto *result = parsed->find("result");
+      if (rid != nullptr && rid->is_int() && rid->as_int() == id &&
+          result != nullptr)
+        return *result;
+    }
+    pos = body_begin + length;
+  }
+  return std::nullopt;
+}
+
+struct test_loc {
+  std::string uri;
+  long long sline{-1};
+  long long schar{-1};
+  long long eline{-1};
+  long long echar{-1};
+};
+
+bool read_loc(const value &v, test_loc &out) {
+  if (!v.is_object())
+    return false;
+  const auto *uri = v.find("uri");
+  const auto *range = v.find("range");
+  if (uri == nullptr || !uri->is_string() || range == nullptr ||
+      !range->is_object())
+    return false;
+  const auto *start = range->find("start");
+  const auto *end = range->find("end");
+  if (start == nullptr || !start->is_object() || end == nullptr ||
+      !end->is_object())
+    return false;
+  const auto *sl = start->find("line");
+  const auto *sc = start->find("character");
+  const auto *el = end->find("line");
+  const auto *ec = end->find("character");
+  if (sl == nullptr || !sl->is_int() || sc == nullptr || !sc->is_int() ||
+      el == nullptr || !el->is_int() || ec == nullptr || !ec->is_int())
+    return false;
+  out.uri = uri->as_string();
+  out.sline = sl->as_int();
+  out.schar = sc->as_int();
+  out.eline = el->as_int();
+  out.echar = ec->as_int();
+  return true;
+}
+
+// A single Location object or a Location array -> locations; anything
+// else yields nullopt.
+std::optional<std::vector<test_loc>> read_locs(const value &v) {
+  if (v.is_object()) {
+    test_loc one;
+    if (!read_loc(v, one))
+      return std::nullopt;
+    return std::vector<test_loc>{one};
+  }
+  if (!v.is_array())
+    return std::nullopt;
+  std::vector<test_loc> out;
+  for (const auto &item : v.as_array()) {
+    test_loc one;
+    if (!read_loc(item, one))
+      return std::nullopt;
+    out.push_back(std::move(one));
+  }
+  return out;
+}
+
+bool loc_is(const test_loc &loc, long long sline, long long schar,
+            long long eline, long long echar) {
+  return loc.sline == sline && loc.schar == schar && loc.eline == eline &&
+         loc.echar == echar;
+}
+
 // Messages from the last publishDiagnostics published for `uri` in the
 // framed output log, or nullopt if none was ever published for it.
 std::optional<std::vector<std::string>>
@@ -955,6 +1091,390 @@ int test_multifile_std_root_ancestor() {
   return cherry_test::report("lsp-multifile-std-root-ancestor");
 }
 
+// --- definition / references / document symbols (Task T6) ---
+
+int test_definition_same_file_and_capabilities() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  constexpr std::string_view text =
+      "fn helper(): i32 { return 1; }\n"
+      "fn main(): i32 { return helper() + helper(); }\n";
+
+  std::ostringstream input;
+  input << request(1, "initialize", "{}");
+  input << did_open("file:///defs.pit", text);
+  // Definition on the first `helper` call (line 1, column 24).
+  input << definition_request(2, "file:///defs.pit", 1, 24);
+  // References for `helper` from a call, with and without declaration.
+  input << references_request(3, "file:///defs.pit", 1, 24, true);
+  input << references_request(4, "file:///defs.pit", 1, 24, false);
+  // References invoked on the declaration token itself.
+  input << references_request(5, "file:///defs.pit", 0, 3, false);
+  input << request(6, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const std::string log = out.str();
+  CHERRY_CHECK(log.find("\"definitionProvider\":true") != std::string::npos);
+  CHERRY_CHECK(log.find("\"referencesProvider\":true") != std::string::npos);
+  CHERRY_CHECK(log.find("\"documentSymbolProvider\":true") !=
+               std::string::npos);
+
+  const auto def = result_for_id(log, 2);
+  CHERRY_CHECK(def.has_value());
+  if (def) {
+    const auto locs = read_locs(*def);
+    CHERRY_CHECK(locs.has_value() && locs->size() == 1);
+    if (locs && locs->size() == 1) {
+      CHERRY_CHECK((*locs)[0].uri == "file:///defs.pit");
+      CHERRY_CHECK(loc_is((*locs)[0], 0, 3, 0, 9));
+    }
+  }
+
+  const auto refs_incl = result_for_id(log, 3);
+  CHERRY_CHECK(refs_incl.has_value());
+  if (refs_incl) {
+    const auto locs = read_locs(*refs_incl);
+    CHERRY_CHECK(locs.has_value() && locs->size() == 3);
+    if (locs && locs->size() == 3) {
+      // Sorted by (uri, line, character): declaration first.
+      CHERRY_CHECK(loc_is((*locs)[0], 0, 3, 0, 9));
+      CHERRY_CHECK(loc_is((*locs)[1], 1, 24, 1, 30));
+      CHERRY_CHECK(loc_is((*locs)[2], 1, 35, 1, 41));
+    }
+  }
+
+  const auto refs_excl = result_for_id(log, 4);
+  CHERRY_CHECK(refs_excl.has_value());
+  if (refs_excl) {
+    const auto locs = read_locs(*refs_excl);
+    CHERRY_CHECK(locs.has_value() && locs->size() == 2);
+    if (locs && locs->size() == 2) {
+      CHERRY_CHECK(loc_is((*locs)[0], 1, 24, 1, 30));
+      CHERRY_CHECK(loc_is((*locs)[1], 1, 35, 1, 41));
+    }
+  }
+
+  const auto refs_from_decl = result_for_id(log, 5);
+  CHERRY_CHECK(refs_from_decl.has_value());
+  if (refs_from_decl) {
+    const auto locs = read_locs(*refs_from_decl);
+    CHERRY_CHECK(locs.has_value() && locs->size() == 2);
+    if (locs && locs->size() == 2) {
+      CHERRY_CHECK(loc_is((*locs)[0], 1, 24, 1, 30));
+      CHERRY_CHECK(loc_is((*locs)[1], 1, 35, 1, 41));
+    }
+  }
+
+  return cherry_test::report("lsp-definition-same-file");
+}
+
+int test_definition_local() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  constexpr std::string_view text =
+      "fn f(): i32 {\n"
+      "  let total = 1;\n"
+      "  return total + total;\n"
+      "}\n";
+
+  std::ostringstream input;
+  input << request(1, "initialize", "{}");
+  input << did_open("file:///local.pit", text);
+  // Definition on the first `total` use (line 2, column 9).
+  input << definition_request(2, "file:///local.pit", 2, 9);
+  // References from a use, with and without the declaration.
+  input << references_request(3, "file:///local.pit", 2, 9, true);
+  input << references_request(4, "file:///local.pit", 2, 9, false);
+  // References invoked on the local declaration token itself.
+  input << references_request(5, "file:///local.pit", 1, 6, true);
+  input << request(6, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const std::string log = out.str();
+
+  const auto def = result_for_id(log, 2);
+  CHERRY_CHECK(def.has_value());
+  if (def) {
+    const auto locs = read_locs(*def);
+    CHERRY_CHECK(locs.has_value() && locs->size() == 1);
+    if (locs && locs->size() == 1) {
+      CHERRY_CHECK((*locs)[0].uri == "file:///local.pit");
+      CHERRY_CHECK(loc_is((*locs)[0], 1, 6, 1, 11));
+    }
+  }
+
+  const auto refs_incl = result_for_id(log, 3);
+  CHERRY_CHECK(refs_incl.has_value());
+  if (refs_incl) {
+    const auto locs = read_locs(*refs_incl);
+    CHERRY_CHECK(locs.has_value() && locs->size() == 3);
+    if (locs && locs->size() == 3) {
+      CHERRY_CHECK(loc_is((*locs)[0], 1, 6, 1, 11));
+      CHERRY_CHECK(loc_is((*locs)[1], 2, 9, 2, 14));
+      CHERRY_CHECK(loc_is((*locs)[2], 2, 17, 2, 22));
+    }
+  }
+
+  const auto refs_excl = result_for_id(log, 4);
+  CHERRY_CHECK(refs_excl.has_value());
+  if (refs_excl) {
+    const auto locs = read_locs(*refs_excl);
+    CHERRY_CHECK(locs.has_value() && locs->size() == 2);
+    if (locs && locs->size() == 2) {
+      CHERRY_CHECK(loc_is((*locs)[0], 2, 9, 2, 14));
+      CHERRY_CHECK(loc_is((*locs)[1], 2, 17, 2, 22));
+    }
+  }
+
+  const auto refs_from_decl = result_for_id(log, 5);
+  CHERRY_CHECK(refs_from_decl.has_value());
+  if (refs_from_decl) {
+    const auto locs = read_locs(*refs_from_decl);
+    CHERRY_CHECK(locs.has_value() && locs->size() == 3);
+    if (locs && locs->size() == 3) {
+      CHERRY_CHECK(loc_is((*locs)[0], 1, 6, 1, 11));
+      CHERRY_CHECK(loc_is((*locs)[1], 2, 9, 2, 14));
+      CHERRY_CHECK(loc_is((*locs)[2], 2, 17, 2, 22));
+    }
+  }
+
+  return cherry_test::report("lsp-definition-local");
+}
+
+int test_definition_cross_file() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = make_lsp_dir("def-cross-file");
+  const auto helper_path = dir / "helper.pit";
+  const auto main_path = dir / "main.pit";
+  write_lsp_file(helper_path,
+                 "public fn answer(): i32 { return 42; }\n");
+  const std::string main_text =
+      "@import helper;\n"
+      "fn main(): i32 { return answer(); }\n";
+  write_lsp_file(main_path, main_text);
+  const std::string helper_uri = uri_for_path(helper_path);
+  const std::string main_uri = uri_for_path(main_path);
+
+  std::ostringstream input;
+  input << request(1, "initialize", "{}");
+  input << did_open(main_uri, main_text);
+  // Definition on the `answer` call (line 1, column 24) lands in helper.
+  input << definition_request(2, main_uri, 1, 24);
+  input << references_request(3, main_uri, 1, 24, true);
+  input << request(4, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const std::string log = out.str();
+
+  const auto def = result_for_id(log, 2);
+  CHERRY_CHECK(def.has_value());
+  if (def) {
+    const auto locs = read_locs(*def);
+    CHERRY_CHECK(locs.has_value() && locs->size() == 1);
+    if (locs && locs->size() == 1) {
+      CHERRY_CHECK((*locs)[0].uri == helper_uri);
+      CHERRY_CHECK(loc_is((*locs)[0], 0, 10, 0, 16));
+    }
+  }
+
+  const auto refs = result_for_id(log, 3);
+  CHERRY_CHECK(refs.has_value());
+  if (refs) {
+    const auto locs = read_locs(*refs);
+    CHERRY_CHECK(locs.has_value() && locs->size() == 2);
+    if (locs && locs->size() == 2) {
+      bool saw_helper = false;
+      bool saw_main = false;
+      for (const auto &loc : *locs) {
+        if (loc.uri == helper_uri && loc_is(loc, 0, 10, 0, 16))
+          saw_helper = true;
+        if (loc.uri == main_uri && loc_is(loc, 1, 24, 1, 30))
+          saw_main = true;
+      }
+      CHERRY_CHECK(saw_helper);
+      CHERRY_CHECK(saw_main);
+    }
+  }
+
+  return cherry_test::report("lsp-definition-cross-file");
+}
+
+int test_document_symbols() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  constexpr std::string_view text =
+      "struct Point { x: i32; y: i32; }\n"
+      "impl Point {\n"
+      "  fn norm(self): i32 { return self.x; }\n"
+      "}\n"
+      "const LIMIT: i32 = 10;\n"
+      "fn main(): i32 { return LIMIT; }\n";
+
+  std::ostringstream input;
+  input << request(1, "initialize", "{}");
+  input << did_open("file:///symbols.pit", text);
+  input << document_symbol_request(2, "file:///symbols.pit");
+  // Unknown document: empty result, not an error.
+  input << document_symbol_request(3, "file:///nope.pit");
+  input << request(4, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const std::string log = out.str();
+
+  const auto symbols = result_for_id(log, 2);
+  CHERRY_CHECK(symbols.has_value());
+  if (symbols && symbols->is_array()) {
+    const auto &top = symbols->as_array();
+    CHERRY_CHECK(top.size() == 3);
+    if (top.size() == 3) {
+      const auto read_symbol = [](const value &v, std::string &name,
+                                  long long &kind) {
+        if (!v.is_object())
+          return false;
+        const auto *n = v.find("name");
+        const auto *k = v.find("kind");
+        if (n == nullptr || !n->is_string() || k == nullptr || !k->is_int())
+          return false;
+        name = n->as_string();
+        kind = k->as_int();
+        return true;
+      };
+      const auto symbol_loc = [](const value &v, const char *key,
+                                 test_loc &loc) {
+        if (!v.is_object())
+          return false;
+        const auto *r = v.find(key);
+        if (r == nullptr || !r->is_object())
+          return false;
+        const auto *start = r->find("start");
+        const auto *end = r->find("end");
+        if (start == nullptr || !start->is_object() || end == nullptr ||
+            !end->is_object())
+          return false;
+        const auto *sl = start->find("line");
+        const auto *sc = start->find("character");
+        const auto *el = end->find("line");
+        const auto *ec = end->find("character");
+        if (sl == nullptr || !sl->is_int() || sc == nullptr ||
+            !sc->is_int() || el == nullptr || !el->is_int() ||
+            ec == nullptr || !ec->is_int())
+          return false;
+        loc.sline = sl->as_int();
+        loc.schar = sc->as_int();
+        loc.eline = el->as_int();
+        loc.echar = ec->as_int();
+        return true;
+      };
+
+      std::string name;
+      long long kind = 0;
+      test_loc loc;
+      // Point (Struct) with method `norm` nested as a child.
+      CHERRY_CHECK(read_symbol(top[0], name, kind) && name == "Point" &&
+                   kind == 23);
+      CHERRY_CHECK(symbol_loc(top[0], "selectionRange", loc) &&
+                   loc_is(loc, 0, 7, 0, 12));
+      CHERRY_CHECK(symbol_loc(top[0], "range", loc) &&
+                   loc_is(loc, 0, 7, 0, 12));
+      const auto *children = top[0].find("children");
+      CHERRY_CHECK(children != nullptr && children->is_array() &&
+                   children->as_array().size() == 1);
+      if (children != nullptr && children->is_array() &&
+          children->as_array().size() == 1) {
+        const auto &method = children->as_array().front();
+        CHERRY_CHECK(read_symbol(method, name, kind) && name == "norm" &&
+                     kind == 6);
+        CHERRY_CHECK(symbol_loc(method, "selectionRange", loc) &&
+                     loc_is(loc, 2, 5, 2, 9));
+      }
+      // LIMIT (Constant) and main (Function) as top-level siblings.
+      CHERRY_CHECK(read_symbol(top[1], name, kind) && name == "LIMIT" &&
+                   kind == 21);
+      CHERRY_CHECK(symbol_loc(top[1], "selectionRange", loc) &&
+                   loc_is(loc, 4, 6, 4, 11));
+      CHERRY_CHECK(read_symbol(top[2], name, kind) && name == "main" &&
+                   kind == 12);
+      CHERRY_CHECK(symbol_loc(top[2], "selectionRange", loc) &&
+                   loc_is(loc, 5, 3, 5, 7));
+    }
+  }
+
+  const auto unknown = result_for_id(log, 3);
+  CHERRY_CHECK(unknown.has_value());
+  if (unknown)
+    CHERRY_CHECK(unknown->is_array() && unknown->as_array().empty());
+
+  return cherry_test::report("lsp-document-symbols");
+}
+
+int test_malformed_definition() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::ostringstream input;
+  input << request(1, "initialize", "{}");
+  input << did_open("file:///good.pit", kGood);
+  // String-typed line: null result, not an error.
+  input << request(2, "textDocument/definition",
+                   "{\"textDocument\":{\"uri\":\"file:///good.pit\"},"
+                   "\"position\":{\"line\":\"5\",\"character\":4}}");
+  // Unknown document: null result.
+  input << definition_request(3, "file:///missing.pit", 0, 0);
+  // Out-of-range position: null result.
+  input << definition_request(4, "file:///good.pit", 999, 0);
+  // Malformed references position: empty array, not an error.
+  input << request(
+      5, "textDocument/references",
+      "{\"textDocument\":{\"uri\":\"file:///good.pit\"},"
+      "\"position\":{\"line\":\"5\",\"character\":4},"
+      "\"context\":{\"includeDeclaration\":true}}");
+  // A valid hover afterwards still works (server survived).
+  input << hover_request(6, "file:///good.pit", 5, 4);
+  input << request(7, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const std::string log = out.str();
+
+  const auto def_bad = result_for_id(log, 2);
+  CHERRY_CHECK(def_bad.has_value() && def_bad->is_null());
+  const auto def_missing = result_for_id(log, 3);
+  CHERRY_CHECK(def_missing.has_value() && def_missing->is_null());
+  const auto def_far = result_for_id(log, 4);
+  CHERRY_CHECK(def_far.has_value() && def_far->is_null());
+  const auto refs_bad = result_for_id(log, 5);
+  CHERRY_CHECK(refs_bad.has_value());
+  if (refs_bad)
+    CHERRY_CHECK(refs_bad->is_array() && refs_bad->as_array().empty());
+  CHERRY_CHECK(log.find("extern fn puts(s: *u8): i32") != std::string::npos);
+
+  return cherry_test::report("lsp-malformed-definition");
+}
+
 } // namespace
 
 int main() {
@@ -980,5 +1500,10 @@ int main() {
   failures += test_multifile_missing_import();
   failures += test_multifile_std_root_option();
   failures += test_multifile_std_root_ancestor();
+  failures += test_definition_same_file_and_capabilities();
+  failures += test_definition_local();
+  failures += test_definition_cross_file();
+  failures += test_document_symbols();
+  failures += test_malformed_definition();
   return failures == 0 ? 0 : 1;
 }
