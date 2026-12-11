@@ -490,6 +490,42 @@ private:
       error = "global '" + name + "' needs a type";
       return false;
     }
+    // Validate the initializer against the declared type: only
+    // integer (range-checked by signedness) and null-pointer globals
+    // are supported; anything else is a clean user error instead of
+    // invalid IR or a silent truncation.
+    if (int_value.has_value()) {
+      if (ty->isPointerTy()) {
+        if (*int_value != 0) {
+          error = "pointer global initializer must be 0 for '" + name + "'";
+          return false;
+        }
+      } else if (ty->isIntegerTy()) {
+        const std::optional<bool> declared_unsigned =
+            _cur.tree->lhs(root) != node_id::none
+                ? type_node_unsigned(_cur.tree->lhs(root))
+                : std::nullopt;
+        const unsigned width = ty->getIntegerBitWidth();
+        bool fits = true;
+        if (declared_unsigned.value_or(false)) {
+          fits = width >= 64 || *int_value < (1ULL << width);
+        } else {
+          fits = width > 64 ||
+                 (width == 64
+                      ? *int_value <=
+                            static_cast<std::uint64_t>(INT64_MAX)
+                      : *int_value < (1ULL << (width - 1)));
+        }
+        if (!fits) {
+          error = "integer literal out of range for global '" + name + "'";
+          return false;
+        }
+      } else {
+        error = "unsupported initializer for global '" + name +
+                "': only integer and pointer globals are supported";
+        return false;
+      }
+    }
     if (is_const) {
       if (!int_value.has_value()) {
         error = "const '" + name + "' needs an integer value";
@@ -517,7 +553,7 @@ private:
     auto *global = new llvm::GlobalVariable(
         *_mod, ty, /*isConstant=*/false, llvm::GlobalValue::InternalLinkage,
         initial, "pit.global." + name);
-    global->setAlignment(llvm::Align(1));
+    global->setAlignment(_mod->getDataLayout().getABITypeAlign(ty));
     if (_globals.contains(name)) {
       error = "duplicate definition of '" + name + "'";
       return false;

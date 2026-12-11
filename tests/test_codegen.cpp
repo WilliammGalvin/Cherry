@@ -440,6 +440,61 @@ int test_float_promotion_codegen() {
   return cherry_test::report("codegen-float-promo");
 }
 
+int test_global_validation() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  llvm::LLVMContext ctx;
+  const auto expect_fail_msg = [&](std::string_view text,
+                                   std::string_view needle) {
+    auto f = lex_parse(text);
+    if (!f.parsed)
+      return false;
+    const pit::codegen::unit_input unit_vec[] = {{
+        &f.tree,
+        std::span<const common::lexing::token>(f.tokens.data(),
+                                               f.tokens.size()),
+        f.info.text,
+    }};
+    pit::codegen::codegen_input in{unit_vec, "test"};
+    auto mod = pit::codegen::generate(ctx, in);
+    if (mod.has_value())
+      return false;
+    return mod.error().message.find(needle) != std::string::npos;
+  };
+
+  // Non-integer/non-pointer globals: clean located user errors, not
+  // invalid-IR dumps or aborts.
+  CHERRY_CHECK(expect_fail_msg(
+      "struct Point { x: i32; y: i32; }\n"
+      "static p: Point = 0;\n"
+      "fn main(): i32 { return p.x; }",
+      "unsupported initializer"));
+  CHERRY_CHECK(expect_fail_msg(
+      "static d: f64 = 1;\nfn main(): i32 { return 11; }",
+      "unsupported initializer"));
+  // Nonzero pointer initializer is rejected (only null is supported).
+  CHERRY_CHECK(expect_fail_msg(
+      "static p: *u8 = 5;\nfn main(): i32 { return 11; }",
+      "pointer global initializer must be 0"));
+  // Out-of-range integer initializer for the declared type.
+  CHERRY_CHECK(expect_fail_msg(
+      "static b: u8 = 300;\nfn main(): i32 { return b as i32; }",
+      "out of range"));
+  CHERRY_CHECK(expect_fail_msg(
+      "static x: i32 = 3000000000;\nfn main(): i32 { return x; }",
+      "out of range"));
+
+  // Globals carry type alignment in IR (i64 -> align 8, not 1).
+  bool ok = false;
+  std::string ir =
+      ir_of("static b: i64 = 5;\nfn main(): i32 { return 11; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("align 8") != std::string::npos);
+
+  return cherry_test::report("codegen-global-valid");
+}
+
 int test_native_datalayout_sizeof() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -485,5 +540,6 @@ int main() {
   failures += test_native_datalayout_sizeof();
   failures += test_unsigned_codegen();
   failures += test_float_promotion_codegen();
+  failures += test_global_validation();
   return failures == 0 ? 0 : 1;
 }

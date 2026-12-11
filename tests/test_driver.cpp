@@ -1754,6 +1754,32 @@ int test_try_error_value() {
   return cherry_test::report("driver-try-error-value");
 }
 
+int test_global_validation() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // u8 global accepts 200 and reads it back.
+  CHERRY_CHECK(build_run_exit(
+      "global_u8_200",
+      "static b: u8 = 200;\nfn main(): i32 { return b as i32; }", 200));
+  // Signed global rejects a literal above its range (clean failure).
+  CHERRY_CHECK(build_fails(
+      "global_i32_oor",
+      "static x: i32 = 3000000000;\nfn main(): i32 { return x; }"));
+  // Unsigned const accepts a value above the signed maximum...
+  CHERRY_CHECK(build_run_exit(
+      "const_u32_big",
+      "const BIG: u32 = 3000000000;\n"
+      "fn main(): i32 { if BIG > 5 { return 11; } return 12; }",
+      11));
+  // ...but a u8 const rejects 300.
+  CHERRY_CHECK(build_fails(
+      "const_u8_oor",
+      "const B: u8 = 300;\nfn main(): i32 { return B as i32; }"));
+
+  return cherry_test::report("driver-global-valid");
+}
+
 } // namespace
 
 int main() {
@@ -1794,5 +1820,6 @@ int main() {
   failures += test_float_suffix();
   failures += test_bare_block();
   failures += test_try_error_value();
+  failures += test_global_validation();
   return failures == 0 ? 0 : 1;
 }
