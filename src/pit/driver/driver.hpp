@@ -57,6 +57,14 @@ analyze(const ast::tree &tree,
 [[nodiscard]] compile_result compile(const compile_options &options,
                                      common::io::source_manager &sm);
 
+// Artifact file name for a base path (e.g. `<dir>/<project>`): native
+// exe is the base unchanged, `.wasm` for wasm exe, `.o`/`.ll` with a
+// `-wasm` infix for wasm obj/ir. Single source of truth shared by the
+// driver default naming and the orchard CLI.
+[[nodiscard]] std::filesystem::path
+artifact_path_for(const std::filesystem::path &base, build_target target,
+                  emit_kind emit);
+
 // Debug printers (--dump-tokens, --dump-ast). Print to stdout.
 void dump_tokens(std::span<const common::lexing::token> tokens,
                  std::string_view text);

@@ -6,7 +6,12 @@
 #include <pit/parse/parser.hpp>
 
 #include <cstdio>
+#include <cerrno>
 #include <set>
+#include <atomic>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
@@ -17,42 +22,87 @@ namespace pit::driver {
 namespace {
 
 compile_result io_failure() {
-  return compile_result{compile_status::io_failure, 1};
+  return compile_result{compile_status::io_failure, 1, {}};
 }
 
 compile_result user_errors(std::uint32_t n) {
-  return compile_result{compile_status::user_errors, n};
+  return compile_result{compile_status::user_errors, n, {}};
+}
+
+std::string artifact_suffix(build_target target, emit_kind emit) {
+  const bool wasm = target == build_target::wasm32;
+  switch (emit) {
+  case emit_kind::exe:
+    return wasm ? ".wasm" : "";
+  case emit_kind::obj:
+    return wasm ? "-wasm.o" : ".o";
+  case emit_kind::ir:
+    return wasm ? "-wasm.ll" : ".ll";
+  }
+  return "";
+}
+
+// Apply the artifact suffix to an explicitly given output path,
+// idempotently: wasm exe appends `.wasm`, wasm obj/ir insert `-wasm`
+// before an existing `.o`/`.ll` (or append the full suffix).
+std::filesystem::path adjust_explicit_output(const std::filesystem::path &path,
+                                             build_target target,
+                                             emit_kind emit) {
+  const std::string suffix = artifact_suffix(target, emit);
+  std::string name = path.string();
+  if (suffix.empty() || name.ends_with(suffix))
+    return path;
+  if (target == build_target::wasm32 && emit == emit_kind::obj &&
+      name.ends_with(".o"))
+    return name.substr(0, name.size() - 2) + "-wasm.o";
+  if (target == build_target::wasm32 && emit == emit_kind::ir &&
+      name.ends_with(".ll"))
+    return name.substr(0, name.size() - 3) + "-wasm.ll";
+  return name + suffix;
 }
 
 std::filesystem::path default_output(const compile_options &options,
                                      emit_kind emit) {
-  if (options.output_path.has_value()) {
-    // Wasm executables always carry the .wasm extension so they never
-    // collide with native binaries of the same project name.
-    if (options.target == build_target::wasm32 && emit == emit_kind::exe &&
-        options.output_path->extension() != ".wasm")
-      return options.output_path->string() + ".wasm";
-    return *options.output_path;
-  }
+  if (options.output_path.has_value())
+    return adjust_explicit_output(*options.output_path, options.target, emit);
   if (!options.input_paths.empty()) {
     auto base = options.input_paths.front();
     base.replace_extension("");
-    if (emit == emit_kind::ir)
-      base.replace_extension("ll");
-    else if (emit == emit_kind::obj)
-      base.replace_extension("o");
-    else if (options.target == build_target::wasm32)
-      base.replace_extension("wasm");
-    return base;
+    return base.string() + artifact_suffix(options.target, emit);
   }
-  if (emit == emit_kind::ir)
-    return "a.ll";
-  if (options.target == build_target::wasm32)
-    return "a.wasm";
-  return "a.out";
+  if (emit == emit_kind::exe && options.target == build_target::native)
+    return "a.out";
+  return std::string("a") + artifact_suffix(options.target, emit);
+}
+
+std::filesystem::path unique_temp_ir(const std::string &module_name) {
+  static std::atomic<unsigned long> counter{0};
+  const auto dir = std::filesystem::temp_directory_path();
+  for (int attempt = 0; attempt < 1000; ++attempt) {
+    const auto n = counter.fetch_add(1);
+    auto candidate =
+        dir / (module_name + "-cherry-" +
+               std::to_string(static_cast<long long>(::getpid())) + "-" +
+               std::to_string(n) + ".ll");
+    const int fd =
+        ::open(candidate.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (fd >= 0) {
+      ::close(fd);
+      return candidate;
+    }
+    if (errno != EEXIST)
+      break;
+  }
+  return dir / (module_name + "-cherry-" +
+                std::to_string(static_cast<long long>(::getpid())) + ".ll");
 }
 
 } // namespace
+
+std::filesystem::path artifact_path_for(const std::filesystem::path &base,
+                                        build_target target, emit_kind emit) {
+  return base.string() + artifact_suffix(target, emit);
+}
 
 std::expected<lex_output, compile_result>
 run_lexer(common::io::source_manager &sm, common::io::source_id source) {
@@ -180,6 +230,12 @@ compile_result compile(const compile_options &options,
   for (const auto &input : options.input_paths)
     pending.push_back(std::filesystem::absolute(input));
   std::set<std::filesystem::path> seen;
+  std::vector<std::filesystem::path> expanded;
+  const auto ok_result = [&]() {
+    compile_result result{};
+    result.compiled_inputs = expanded;
+    return result;
+  };
   const bool expand_imports =
       !options.stop_after.has_value() || *options.stop_after != stage::lex;
 
@@ -193,6 +249,7 @@ compile_result compile(const compile_options &options,
       return io_failure();
     if (!seen.insert(canon).second)
       continue;
+    expanded.push_back(canon);
 
     const auto id = sm.add_source(input);
     if (!id)
@@ -251,7 +308,7 @@ compile_result compile(const compile_options &options,
   if (options.stop_after.has_value() &&
       (*options.stop_after == stage::lex ||
        *options.stop_after == stage::parse))
-    return compile_result{};
+    return ok_result();
 
   // Sema: one shared scope for the whole program so cross-file
   // calls resolve, then codegen.
@@ -278,7 +335,7 @@ compile_result compile(const compile_options &options,
 
   if (options.stop_after.has_value() &&
       *options.stop_after == stage::sema)
-    return compile_result{};
+    return ok_result();
 
   // Codegen: emit every translation unit into one LLVM module so a
   // multi-file project links a single executable.
@@ -386,28 +443,24 @@ compile_result compile(const compile_options &options,
       options.emit == emit_kind::ir || options.dump_ir;
   if (want_ir) {
     auto ll_path = out_path;
-    if (options.emit != emit_kind::ir && options.dump_ir) {
-      ll_path.replace_extension("ll");
-      if (ll_path == out_path)
-        ll_path += ".ll";
-    }
+    if (options.emit != emit_kind::ir && options.dump_ir)
+      ll_path = std::filesystem::path(out_path.string() + ".ll");
     std::string error;
     if (!write_ir_to_file(**combined, ll_path, error))
       return io_failure();
     if (options.emit == emit_kind::ir)
-      return compile_result{};
+      return ok_result();
   }
 
   if (options.emit == emit_kind::ir)
-    return compile_result{};
+    return ok_result();
 
   if (options.stop_after.has_value() &&
       *options.stop_after == stage::codegen)
-    return compile_result{};
+    return ok_result();
 
   // Object / executable: write temp IR, shell out to clang.
-  const auto tmp_ll = std::filesystem::temp_directory_path() /
-                      (module_name + "-cherry.ll");
+  const auto tmp_ll = unique_temp_ir(module_name);
   {
     std::string error;
     if (!write_ir_to_file(**combined, tmp_ll, error))
@@ -423,7 +476,7 @@ compile_result compile(const compile_options &options,
   std::filesystem::remove(tmp_ll, ec);
   if (!ok)
     return io_failure();
-  return compile_result{};
+  return ok_result();
 }
 
 } // namespace pit::driver

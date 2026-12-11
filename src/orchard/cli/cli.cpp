@@ -7,12 +7,17 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <optional>
+#include <set>
 #include <cstdio>
 #include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #include <cerrno>
+#include <fcntl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -76,31 +81,130 @@ parse_opt(const petal::command_context &ctx) {
   return std::nullopt;
 }
 
-bool output_is_fresh(const project &proj,
-                     const std::filesystem::path &output) {
+std::string target_name(pit::driver::build_target target) {
+  return target == pit::driver::build_target::wasm32 ? "wasm32" : "native";
+}
+
+std::string emit_name(pit::driver::emit_kind emit) {
+  switch (emit) {
+  case pit::driver::emit_kind::exe:
+    return "exe";
+  case pit::driver::emit_kind::obj:
+    return "obj";
+  case pit::driver::emit_kind::ir:
+    return "ir";
+  }
+  return "exe";
+}
+
+std::string normalized_path(const std::filesystem::path &p) {
   std::error_code ec;
-  if (!std::filesystem::exists(output, ec))
-    return false;
-  const auto out_time = std::filesystem::last_write_time(output, ec);
+  auto abs = std::filesystem::absolute(p, ec);
   if (ec)
-    return false;
+    return p.lexically_normal().string();
+  auto canon = std::filesystem::weakly_canonical(abs, ec);
+  return ec ? abs.lexically_normal().string() : canon.string();
+}
 
-  const auto newer_than_output =
-      [&](const std::filesystem::path &p) -> bool {
-    std::error_code pec;
-    const auto t = std::filesystem::last_write_time(p, pec);
-    return !pec && t > out_time;
-  };
+std::string normalized_std(const std::optional<std::filesystem::path> &std) {
+  return std.has_value() ? normalized_path(*std) : std::string{};
+}
 
-  if (newer_than_output(proj.manifest_path()))
+std::optional<long long> mtime_count(const std::filesystem::path &p) {
+  std::error_code ec;
+  const auto t = std::filesystem::last_write_time(p, ec);
+  if (ec)
+    return std::nullopt;
+  return static_cast<long long>(t.time_since_epoch().count());
+}
+
+std::filesystem::path stamp_path_for(const std::filesystem::path &output) {
+  return std::filesystem::path(output.string() + ".stamp");
+}
+
+std::filesystem::path sidecar_path_for(const std::filesystem::path &output) {
+  return std::filesystem::path(output.string() + ".ll");
+}
+
+struct stamp_data {
+  std::string target;
+  std::string emit;
+  long long opt{-1};
+  std::string std_root;
+  bool dump_ir{false};
+  std::string sidecar;
+  std::optional<std::pair<std::string, long long>> manifest;
+  std::map<std::string, long long> inputs;
+};
+
+std::vector<std::string> split_tabs(const std::string &line) {
+  std::vector<std::string> parts;
+  std::size_t begin = 0;
+  while (true) {
+    const auto tab = line.find('\t', begin);
+    if (tab == std::string::npos) {
+      parts.push_back(line.substr(begin));
+      break;
+    }
+    parts.push_back(line.substr(begin, tab - begin));
+    begin = tab + 1;
+  }
+  return parts;
+}
+
+std::optional<long long> parse_count(const std::string &text) {
+  try {
+    std::size_t used = 0;
+    const long long value = std::stoll(text, &used);
+    if (used != text.size())
+      return std::nullopt;
+    return value;
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+bool parse_stamp(const std::filesystem::path &path, stamp_data &out) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in)
     return false;
-  for (const auto &mod : proj.modules()) {
-    for (const auto &file : mod.files) {
-      if (newer_than_output(file.path))
+  std::string line;
+  bool saw_header = false;
+  while (std::getline(in, line)) {
+    const auto parts = split_tabs(line);
+    if (parts.empty())
+      continue;
+    const std::string &key = parts[0];
+    if (key == "cherry-stamp") {
+      saw_header = parts.size() >= 2 && parts[1] == "1";
+    } else if (key == "target" && parts.size() == 2) {
+      out.target = parts[1];
+    } else if (key == "emit" && parts.size() == 2) {
+      out.emit = parts[1];
+    } else if (key == "opt" && parts.size() == 2) {
+      const auto v = parse_count(parts[1]);
+      if (!v)
         return false;
+      out.opt = *v;
+    } else if (key == "std" && parts.size() == 2) {
+      out.std_root = parts[1];
+    } else if (key == "dump_ir" && parts.size() == 2) {
+      out.dump_ir = parts[1] == "1";
+    } else if (key == "sidecar" && parts.size() == 2) {
+      out.sidecar = parts[1];
+    } else if (key == "manifest" && parts.size() == 3) {
+      const auto v = parse_count(parts[2]);
+      if (!v)
+        return false;
+      out.manifest = std::pair{parts[1], *v};
+    } else if (key == "input" && parts.size() == 3) {
+      const auto v = parse_count(parts[2]);
+      if (!v)
+        return false;
+      out.inputs[parts[1]] = *v;
     }
   }
-  return true;
+  return saw_header;
 }
 
 struct build_result {
@@ -120,6 +224,102 @@ struct build_request {
   bool dump_ir{false};
 };
 
+// Freshness is stamp-based: the stamp beside the artifact records the
+// build flags and every compiled input (path + mtime), so opt/std
+// changes, edited @imported files, and deleted sources all rebuild.
+bool output_is_fresh(const project &proj,
+                     const std::filesystem::path &output,
+                     const build_request &req) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(output, ec))
+    return false;
+  stamp_data stamp;
+  if (!parse_stamp(stamp_path_for(output), stamp))
+    return false;
+  if (stamp.target != target_name(req.target) ||
+      stamp.emit != emit_name(req.emit) ||
+      stamp.opt != static_cast<long long>(req.opt) ||
+      stamp.std_root != normalized_std(req.std_root) ||
+      stamp.dump_ir != req.dump_ir)
+    return false;
+  if (req.dump_ir && req.emit != pit::driver::emit_kind::ir) {
+    if (stamp.sidecar != sidecar_path_for(output).string() ||
+        !std::filesystem::is_regular_file(sidecar_path_for(output), ec))
+      return false;
+  }
+  if (!stamp.manifest.has_value())
+    return false;
+  if (stamp.manifest->first != normalized_path(proj.manifest_path()))
+    return false;
+  const auto manifest_time =
+      mtime_count(std::filesystem::path(stamp.manifest->first));
+  if (!manifest_time.has_value() || *manifest_time != stamp.manifest->second)
+    return false;
+
+  // Every currently scanned input must be stamped with its current mtime.
+  for (const auto &mod : proj.modules()) {
+    for (const auto &file : mod.files) {
+      const std::string key = normalized_path(file.path);
+      const auto it = stamp.inputs.find(key);
+      if (it == stamp.inputs.end())
+        return false;
+      const auto now = mtime_count(file.path);
+      if (!now.has_value() || *now != it->second)
+        return false;
+    }
+  }
+  // Every stamped input (including @import-expanded files) must still
+  // exist with its stamped mtime — this catches deleted sources.
+  for (const auto &[path_text, count] : stamp.inputs) {
+    const auto now = mtime_count(std::filesystem::path(path_text));
+    if (!now.has_value() || *now != count)
+      return false;
+  }
+  return true;
+}
+
+void write_stamp(const project &proj, const std::filesystem::path &output,
+                 const build_request &req,
+                 const std::vector<std::filesystem::path> &inputs) {
+  const auto stamp = stamp_path_for(output);
+  const auto tmp = std::filesystem::path(
+      stamp.string() + ".tmp-" +
+      std::to_string(static_cast<long long>(::getpid())));
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out)
+      return;
+    out << "cherry-stamp\t1\n";
+    out << "target\t" << target_name(req.target) << '\n';
+    out << "emit\t" << emit_name(req.emit) << '\n';
+    out << "opt\t" << static_cast<long long>(req.opt) << '\n';
+    out << "std\t" << normalized_std(req.std_root) << '\n';
+    out << "dump_ir\t" << (req.dump_ir ? 1 : 0) << '\n';
+    out << "sidecar\t";
+    if (req.dump_ir && req.emit != pit::driver::emit_kind::ir)
+      out << sidecar_path_for(output).string();
+    out << '\n';
+    const std::string manifest_key = normalized_path(proj.manifest_path());
+    if (const auto mt = mtime_count(proj.manifest_path()); mt.has_value())
+      out << "manifest\t" << manifest_key << '\t' << *mt << '\n';
+    std::set<std::string> seen;
+    for (const auto &input : inputs) {
+      const std::string key = normalized_path(input);
+      if (!seen.insert(key).second)
+        continue;
+      if (const auto mt = mtime_count(input); mt.has_value())
+        out << "input\t" << key << '\t' << *mt << '\n';
+    }
+    out.flush();
+    if (!out)
+      return;
+  }
+  std::error_code ec;
+  std::filesystem::rename(tmp, stamp, ec);
+  if (ec)
+    std::filesystem::remove(tmp, ec);
+}
+
 build_result do_build(const build_request &req) {
   const auto &root = req.root;
   const bool force = req.force;
@@ -133,16 +333,15 @@ build_result do_build(const build_request &req) {
   const auto out_dir = root / "build";
   std::error_code ec;
   std::filesystem::create_directories(out_dir, ec);
-  auto output = out_dir / proj.manifest().project;
-  if (tgt == pit::driver::build_target::wasm32 &&
-      req.emit == pit::driver::emit_kind::exe)
-    output += ".wasm";
-  else if (req.emit == pit::driver::emit_kind::ir)
-    output += ".ll";
-  else if (req.emit == pit::driver::emit_kind::obj)
-    output += ".o";
+  if (ec || !std::filesystem::is_directory(out_dir, ec)) {
+    std::fprintf(stderr, "error: cannot create output directory '%s'\n",
+                 out_dir.string().c_str());
+    return {2, {}};
+  }
+  const auto output = pit::driver::artifact_path_for(
+      out_dir / proj.manifest().project, tgt, req.emit);
 
-  if (!force && output_is_fresh(proj, output)) {
+  if (!force && output_is_fresh(proj, output, req)) {
     std::printf("up to date: %s\n", output.string().c_str());
     return {0, output};
   }
@@ -163,28 +362,52 @@ build_result do_build(const build_request &req) {
   opts.dump_ir = req.dump_ir;
 
   const auto result = pit::driver::compile(opts, sm);
-  if (result.ok())
+  if (result.ok()) {
+    auto stamped_inputs = result.compiled_inputs;
+    if (stamped_inputs.empty()) {
+      for (const auto &mod : proj.modules())
+        for (const auto &file : mod.files)
+          stamped_inputs.push_back(file.path);
+    }
+    write_stamp(proj, output, req, stamped_inputs);
     std::printf("built %s\n", output.string().c_str());
+  }
   return {result.exit_code(), output};
+}
+
+// Reap a child: normal exits forward their code, signal deaths become
+// 128 + signo, and any non-EINTR wait failure is an error (never 0).
+int wait_for_child(pid_t pid, const char *what) {
+  int status = 0;
+  while (true) {
+    const pid_t reaped = ::waitpid(pid, &status, 0);
+    if (reaped == pid)
+      break;
+    if (reaped < 0 && errno == EINTR)
+      continue;
+    std::fprintf(stderr, "error: cannot wait for %s\n", what);
+    return 2;
+  }
+  if (WIFEXITED(status))
+    return WEXITSTATUS(status);
+  if (WIFSIGNALED(status))
+    return 128 + WTERMSIG(status);
+  return 2;
 }
 
 int exec_and_wait(const std::filesystem::path &exe) {
   const std::string path = exe.string();
+  std::fflush(nullptr);
   const pid_t pid = ::fork();
   if (pid < 0) {
-    std::printf("error: cannot fork to run '%s'\n", path.c_str());
+    std::fprintf(stderr, "error: cannot fork to run '%s'\n", path.c_str());
     return 2;
   }
   if (pid == 0) {
     ::execl(path.c_str(), path.c_str(), static_cast<char *>(nullptr));
     ::_exit(127); // execl failed
   }
-  int status = 0;
-  while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-  }
-  if (WIFEXITED(status))
-    return WEXITSTATUS(status);
-  return 128;
+  return wait_for_child(pid, "child process");
 }
 
 // Default wasm host: bridges env.puts/env.putchar to stdout, calls the
@@ -192,7 +415,7 @@ int exec_and_wait(const std::filesystem::path &exe) {
 // `run --target wasm32` needs no installed scripts — just node.
 int run_wasm_with_node(const std::filesystem::path &wasm) {
   if (std::system("node --version >/dev/null 2>&1") != 0) {
-    std::puts("error: node is required to run wasm targets");
+    std::fprintf(stderr, "error: node is required to run wasm targets\n");
     return 2;
   }
 
@@ -200,9 +423,10 @@ int run_wasm_with_node(const std::filesystem::path &wasm) {
 const bytes = await readFile(process.argv[2]);
 let memory = null;
 const readStr = (ptr) => {
+  if (memory === null) return "";
   const view = new Uint8Array(memory.buffer);
   let out = "";
-  for (let i = ptr; view[i] !== 0; i++) out += String.fromCharCode(view[i]);
+  for (let i = ptr; i >= 0 && i < view.length && view[i] !== 0; i++) out += String.fromCharCode(view[i]);
   return out;
 };
 const ns = {
@@ -213,12 +437,19 @@ const ns = {
       return s.length;
     },
     putchar: (c) => {
-      process.stdout.write(String.fromCharCode(c));
-      return c;
+      const b = c & 0xff;
+      process.stdout.write(String.fromCharCode(b));
+      return b;
     },
   },
 };
-const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), ns);
+let instance;
+try {
+  instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), ns);
+} catch (e) {
+  process.stderr.write("error: cannot instantiate wasm module: " + e.message + "\n");
+  process.exit(2);
+}
 memory = instance.exports.memory;
 if (typeof instance.exports.main !== "function") {
   process.stderr.write("error: wasm module has no exported main\n");
@@ -228,25 +459,63 @@ const rc = instance.exports.main();
 process.exitCode = rc & 0xff;
 )JS";
 
-  const auto shim_path = std::filesystem::temp_directory_path() /
-                         ("cherry-run-" + std::to_string(::getpid()) + ".mjs");
+  // Unique shim temp via O_EXCL (pid + counter): never follow a
+  // pre-planted symlink at a predictable path.
+  std::filesystem::path shim_path;
+  int shim_fd = -1;
   {
-    std::error_code ec;
-    std::ofstream out(shim_path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-      std::puts("error: cannot write wasm runner");
+    static int counter = 0;
+    const auto dir = std::filesystem::temp_directory_path();
+    for (int attempt = 0; attempt < 1000 && shim_fd < 0; ++attempt) {
+      auto candidate =
+          dir / ("cherry-run-" +
+                 std::to_string(static_cast<long long>(::getpid())) + "-" +
+                 std::to_string(counter++) + ".mjs");
+      const int fd =
+          ::open(candidate.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+      if (fd >= 0) {
+        shim_path = std::move(candidate);
+        shim_fd = fd;
+      } else if (errno != EEXIST) {
+        break;
+      }
+    }
+  }
+  if (shim_fd < 0) {
+    std::fprintf(stderr, "error: cannot write wasm runner\n");
+    return 2;
+  }
+  {
+    std::size_t written = 0;
+    bool ok = true;
+    while (written < shim.size()) {
+      const ssize_t n =
+          ::write(shim_fd, shim.data() + written, shim.size() - written);
+      if (n < 0 && errno == EINTR)
+        continue;
+      if (n <= 0) {
+        ok = false;
+        break;
+      }
+      written += static_cast<std::size_t>(n);
+    }
+    ::close(shim_fd);
+    if (!ok) {
+      std::error_code ec;
+      std::filesystem::remove(shim_path, ec);
+      std::fprintf(stderr, "error: cannot write wasm runner\n");
       return 2;
     }
-    out << shim;
-    out.close();
-    (void)ec;
   }
 
   const std::string wasm_path = wasm.string();
   const std::string shim_str = shim_path.string();
+  std::fflush(nullptr);
   const pid_t pid = ::fork();
   if (pid < 0) {
-    std::puts("error: cannot fork to run node");
+    std::fprintf(stderr, "error: cannot fork to run node\n");
+    std::error_code ec;
+    std::filesystem::remove(shim_path, ec);
     return 2;
   }
   if (pid == 0) {
@@ -254,14 +523,10 @@ process.exitCode = rc & 0xff;
             wasm_path.c_str(), static_cast<char *>(nullptr));
     ::_exit(127); // execl failed
   }
-  int status = 0;
-  while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-  }
+  const int rc = wait_for_child(pid, "node process");
   std::error_code ec;
   std::filesystem::remove(shim_path, ec);
-  if (WIFEXITED(status))
-    return WEXITSTATUS(status);
-  return 128;
+  return rc;
 }
 
 } // namespace

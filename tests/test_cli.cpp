@@ -7,6 +7,7 @@
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include <cstdio>
@@ -288,6 +289,222 @@ int test_manifest_diagnostics() {
   return cherry_test::report("cli-manifest");
 }
 
+std::string read_prefix(const std::filesystem::path &path, std::size_t n) {
+  std::ifstream in(path, std::ios::binary);
+  std::string data(n, '\0');
+  in.read(data.data(), static_cast<std::streamsize>(n));
+  data.resize(static_cast<std::size_t>(in.gcount()));
+  return data;
+}
+
+int test_freshness() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto root = make_temp_project(
+      "fresh1", "project = \"freshapp\";\nentry = \"main.pit\";\n");
+  const auto exe = root / "build" / "freshapp";
+  const auto stamp = std::filesystem::path(exe.string() + ".stamp");
+  const auto run_build = [&](std::initializer_list<const char *> args) {
+    std::ostringstream out, err;
+    const int rc = invoke(out, err, args);
+    return std::pair{rc, out.str()};
+  };
+  const std::string root_str = root.string();
+
+  auto [rc1, out1] = run_build({"orchard", "build", root_str.c_str()});
+  CHERRY_CHECK(rc1 == 0);
+  CHERRY_CHECK(out1.find("built") != std::string::npos);
+  CHERRY_CHECK(std::filesystem::exists(exe));
+  CHERRY_CHECK(std::filesystem::exists(stamp));
+
+  // Unchanged inputs: up to date.
+  auto [rc2, out2] = run_build({"orchard", "build", root_str.c_str()});
+  CHERRY_CHECK(rc2 == 0);
+  CHERRY_CHECK(out2.find("up to date") != std::string::npos);
+
+  // A new source file is not in the stamp: rebuild.
+  write_file(root / "src" / "extra.pit", "fn extra(): i32 { return 1; }\n");
+  auto [rc3, out3] = run_build({"orchard", "build", root_str.c_str()});
+  CHERRY_CHECK(rc3 == 0);
+  CHERRY_CHECK(out3.find("built") != std::string::npos);
+
+  // Deleting a stamped source forces a rebuild (never stale "up to date").
+  std::error_code ec;
+  std::filesystem::remove(root / "src" / "extra.pit", ec);
+  auto [rc4, out4] = run_build({"orchard", "build", root_str.c_str()});
+  CHERRY_CHECK(rc4 == 0);
+  CHERRY_CHECK(out4.find("up to date") == std::string::npos);
+  CHERRY_CHECK(out4.find("built") != std::string::npos);
+
+  // Back to up to date once the stamp matches the current inputs.
+  auto [rc5, out5] = run_build({"orchard", "build", root_str.c_str()});
+  CHERRY_CHECK(rc5 == 0);
+  CHERRY_CHECK(out5.find("up to date") != std::string::npos);
+
+  // --opt is part of the freshness key.
+  auto [rc6, out6] =
+      run_build({"orchard", "build", "--opt", "2", root_str.c_str()});
+  CHERRY_CHECK(rc6 == 0);
+  CHERRY_CHECK(out6.find("built") != std::string::npos);
+  auto [rc7, out7] =
+      run_build({"orchard", "build", "--opt", "2", root_str.c_str()});
+  CHERRY_CHECK(rc7 == 0);
+  CHERRY_CHECK(out7.find("up to date") != std::string::npos);
+  auto [rc8, out8] = run_build({"orchard", "build", root_str.c_str()});
+  CHERRY_CHECK(rc8 == 0);
+  CHERRY_CHECK(out8.find("built") != std::string::npos);
+
+  // --std is part of the freshness key.
+  const auto std_a = root / "stdA";
+  const auto std_b = root / "stdB";
+  std::filesystem::create_directories(std_a);
+  std::filesystem::create_directories(std_b);
+  const std::string std_a_str = std_a.string();
+  const std::string std_b_str = std_b.string();
+  auto [rc9, out9] =
+      run_build({"orchard", "build", "--std", std_a_str.c_str(),
+                 root_str.c_str()});
+  CHERRY_CHECK(rc9 == 0);
+  CHERRY_CHECK(out9.find("built") != std::string::npos);
+  auto [rc10, out10] =
+      run_build({"orchard", "build", "--std", std_a_str.c_str(),
+                 root_str.c_str()});
+  CHERRY_CHECK(rc10 == 0);
+  CHERRY_CHECK(out10.find("up to date") != std::string::npos);
+  auto [rc11, out11] =
+      run_build({"orchard", "build", "--std", std_b_str.c_str(),
+                 root_str.c_str()});
+  CHERRY_CHECK(rc11 == 0);
+  CHERRY_CHECK(out11.find("built") != std::string::npos);
+
+  // --dump-ir sidecar: appended .ll name, regenerated when deleted.
+  const auto sidecar = std::filesystem::path(exe.string() + ".ll");
+  auto [rc12, out12] =
+      run_build({"orchard", "build", "--std", std_b_str.c_str(),
+                 "--dump-ir", root_str.c_str()});
+  CHERRY_CHECK(rc12 == 0);
+  CHERRY_CHECK(std::filesystem::exists(sidecar));
+  auto [rc13, out13] =
+      run_build({"orchard", "build", "--std", std_b_str.c_str(),
+                 "--dump-ir", root_str.c_str()});
+  CHERRY_CHECK(rc13 == 0);
+  CHERRY_CHECK(out13.find("up to date") != std::string::npos);
+  std::filesystem::remove(sidecar, ec);
+  auto [rc14, out14] =
+      run_build({"orchard", "build", "--std", std_b_str.c_str(),
+                 "--dump-ir", root_str.c_str()});
+  CHERRY_CHECK(rc14 == 0);
+  CHERRY_CHECK(out14.find("built") != std::string::npos);
+  CHERRY_CHECK(std::filesystem::exists(sidecar));
+
+  return cherry_test::report("cli-freshness");
+}
+
+int test_artifact_naming() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto root = make_temp_project(
+      "naming1", "project = \"nameapp\";\nentry = \"main.pit\";\n");
+  const auto build_dir = root / "build";
+  const std::string root_str = root.string();
+  const auto build = [&](std::initializer_list<const char *> args) {
+    std::ostringstream out, err;
+    return invoke(out, err, args);
+  };
+
+  CHERRY_CHECK(build({"orchard", "build", "--emit", "obj", "--force",
+                      root_str.c_str()}) == 0);
+  const auto native_obj = build_dir / "nameapp.o";
+  CHERRY_CHECK(std::filesystem::exists(native_obj));
+  if (std::filesystem::exists(native_obj)) {
+    const std::string magic = read_prefix(native_obj, 4);
+    CHERRY_CHECK(magic.size() == 4 &&
+                 static_cast<unsigned char>(magic[0]) == 0x7f &&
+                 magic[1] == 'E');
+  }
+
+  CHERRY_CHECK(build({"orchard", "build", "--target", "wasm32", "--emit",
+                      "obj", "--force", root_str.c_str()}) == 0);
+  const auto wasm_obj = build_dir / "nameapp-wasm.o";
+  CHERRY_CHECK(std::filesystem::exists(wasm_obj));
+  if (std::filesystem::exists(wasm_obj)) {
+    const std::string magic = read_prefix(wasm_obj, 4);
+    CHERRY_CHECK(magic.size() == 4 && magic[0] == '\0' && magic[1] == 'a' &&
+                 magic[2] == 's' && magic[3] == 'm');
+  }
+  // The native object was not clobbered by the wasm build.
+  if (std::filesystem::exists(native_obj)) {
+    const std::string magic = read_prefix(native_obj, 4);
+    CHERRY_CHECK(magic.size() == 4 &&
+                 static_cast<unsigned char>(magic[0]) == 0x7f);
+  }
+
+  CHERRY_CHECK(build({"orchard", "build", "--emit", "ir", "--force",
+                      root_str.c_str()}) == 0);
+  CHERRY_CHECK(std::filesystem::exists(build_dir / "nameapp.ll"));
+
+  CHERRY_CHECK(build({"orchard", "build", "--target", "wasm32", "--emit",
+                      "ir", "--force", root_str.c_str()}) == 0);
+  const auto wasm_ll = build_dir / "nameapp-wasm.ll";
+  CHERRY_CHECK(std::filesystem::exists(wasm_ll));
+  if (std::filesystem::exists(wasm_ll)) {
+    std::ifstream in(wasm_ll);
+    std::string text{std::istreambuf_iterator<char>(in),
+                     std::istreambuf_iterator<char>()};
+    CHERRY_CHECK(text.find("wasm32") != std::string::npos);
+  }
+
+  return cherry_test::report("cli-naming");
+}
+
+int test_run_plumbing() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Non-zero child exit codes forward through `orchard run`.
+  {
+    const auto root = make_temp_project(
+        "run42", "project = \"runapp\";\nentry = \"main.pit\";\n");
+    write_file(root / "src" / "main.pit",
+               "fn main(): i32 { return 42; }\n");
+    std::ostringstream out, err;
+    CHERRY_CHECK(invoke(out, err, {"orchard", "run", root.string().c_str()}) ==
+                 42);
+  }
+
+  // Signal death forwards as 128 + signo (SIGSEGV -> 139).
+  {
+    const auto root = make_temp_project(
+        "runsegv", "project = \"segvapp\";\nentry = \"main.pit\";\n");
+    write_file(root / "src" / "main.pit",
+               "extern fn raise(i32 sig): i32;\nfn main(): i32 { "
+               "raise(11); return 0; }\n");
+    std::ostringstream out, err;
+    CHERRY_CHECK(invoke(out, err, {"orchard", "run", root.string().c_str()}) ==
+                 139);
+  }
+
+  // Wasm programs importing unsupported host functions fail cleanly:
+  // exit 2 with a stderr message, not a node stack trace.
+  if (std::system("node --version >/dev/null 2>&1") == 0) {
+    const auto root = make_temp_project(
+        "runwlink", "project = \"wlinkapp\";\nentry = \"main.pit\";\n");
+    write_file(root / "src" / "main.pit",
+               "extern fn malloc(i32 n): *u8;\nfn main(): i32 { *u8 p = "
+               "malloc(4); return 0; }\n");
+    std::ostringstream out, err;
+    const int rc = invoke(out, err,
+                          {"orchard", "run", "--target", "wasm32",
+                           root.string().c_str()});
+    CHERRY_CHECK(rc == 2);
+    CHERRY_CHECK(err.str().find("cannot instantiate") != std::string::npos);
+  }
+
+  return cherry_test::report("cli-run-plumbing");
+}
+
 } // namespace
 
 int main() {
@@ -298,5 +515,8 @@ int main() {
   failures += test_build_fixture();
   failures += test_run_fixture();
   failures += test_manifest_diagnostics();
+  failures += test_freshness();
+  failures += test_artifact_naming();
+  failures += test_run_plumbing();
   return failures == 0 ? 0 : 1;
 }
