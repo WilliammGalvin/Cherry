@@ -62,6 +62,22 @@ private:
   std::uint32_t index_{0};
   std::uint32_t depth_{0};
 
+  // Height (longest downward path, in nodes) of the expression/type
+  // subtree rooted at each node id; 0 for leaves and for nodes outside
+  // those subtrees. Loop-built chains (binary left-hand sides, postfix
+  // accesses/calls, casts, type postfix declarators) add tree depth
+  // without parser recursion, so the recursion budget above cannot see
+  // them; recording heights at node creation bounds every such spine
+  // to kMaxDepth, with segments summing along a spine (e.g. nested
+  // parenthesized postfix chains).
+  std::vector<std::uint32_t> heights_;
+
+  std::uint32_t height_of(ast::node_id id);
+  std::uint32_t max_height(std::span<const ast::node_id> ids);
+  // Records `height` for `id`, failing with the shared depth message
+  // when it exceeds the budget.
+  void set_height(ast::node_id id, std::uint32_t height);
+
   std::vector<ast::node_id> scratch_;
 
   // File-scope visibility blocks. Each file gets at most one `public {}`

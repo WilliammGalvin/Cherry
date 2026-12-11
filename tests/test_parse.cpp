@@ -701,6 +701,72 @@ int test_depth_and_locations() {
     deep += " }";
     CHERRY_CHECK(!parse_text(deep, held, info).has_value());
   }
+  // Loop-built left-deep chains carry no parser recursion, so only the
+  // built-tree depth bounds them: each must be a located depth error,
+  // never a tree deep enough to overflow sema/codegen walkers.
+  const auto expect_depth_error = [&](std::string src) {
+    const auto res = parse_text(src, held, info);
+    CHERRY_CHECK(!res.has_value());
+    if (!res) {
+      CHERRY_CHECK(res.error().message.find("depth") != std::string::npos ||
+                   res.error().message.find("nesting") !=
+                       std::string::npos);
+      CHERRY_CHECK(res.error().line >= 1);
+      CHERRY_CHECK(res.error().column >= 1);
+    }
+  };
+  {
+    // 100k-term left-deep addition.
+    std::string deep = "fn f(): i32 { return 1";
+    for (int i = 0; i < 100000; ++i)
+      deep += "+1";
+    deep += "; }";
+    expect_depth_error(std::move(deep));
+  }
+  {
+    // Braceless while chain recurses through parse_body_or_stmt.
+    std::string deep = "fn f(a: bool): void { ";
+    for (int i = 0; i < 100000; ++i)
+      deep += "while a ";
+    deep += "return; }";
+    expect_depth_error(std::move(deep));
+  }
+  {
+    // Deep postfix pointer type.
+    std::string deep = "fn f(): void { i32";
+    deep.append(100000, '*');
+    deep += " p; }";
+    expect_depth_error(std::move(deep));
+  }
+  {
+    // Deep postfix field chain.
+    std::string deep = "fn f(): i32 { return a";
+    for (int i = 0; i < 100000; ++i)
+      deep += ".f";
+    deep += "; }";
+    expect_depth_error(std::move(deep));
+  }
+  {
+    // Deep cast chain.
+    std::string deep = "fn f(): i32 { return 1";
+    for (int i = 0; i < 100000; ++i)
+      deep += " as i32";
+    deep += "; }";
+    expect_depth_error(std::move(deep));
+  }
+  {
+    // Segments that are individually modest still sum along one spine:
+    // 200 parenthesized levels (parser recursion stays under the guard)
+    // each adding 400 field accesses builds an ~80k-deep tree.
+    std::string expr = "a";
+    for (int i = 0; i < 200; ++i) {
+      expr = "(" + expr;
+      for (int j = 0; j < 400; ++j)
+        expr += ".f";
+      expr += ")";
+    }
+    expect_depth_error("fn f(): i32 { return " + expr + "; }");
+  }
   // Modest nesting still parses.
   {
     std::string ok = "fn f(): i32 { return ";

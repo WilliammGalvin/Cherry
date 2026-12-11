@@ -3,6 +3,7 @@
 #include <pit/lex/token_type.hpp>
 #include <pit/parse/parser.hpp>
 
+#include <algorithm>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -151,6 +152,35 @@ void parser::fail(std::string message) const {
   }
   throw error_signal{
       parse_error{std::move(message), tok.offset, line, column}};
+}
+
+// --- built-tree heights -----------------------------------------------------
+
+std::uint32_t parser::height_of(ast::node_id id) {
+  const auto idx = static_cast<std::uint32_t>(id);
+  if (idx == 0)
+    return 0; // root / none
+  if (heights_.size() < tree_.node_count())
+    heights_.resize(tree_.node_count(), 0);
+  return idx < heights_.size() ? heights_[idx] : 0;
+}
+
+std::uint32_t parser::max_height(std::span<const ast::node_id> ids) {
+  std::uint32_t best = 0;
+  for (const auto id : ids)
+    best = std::max(best, height_of(id));
+  return best;
+}
+
+void parser::set_height(ast::node_id id, std::uint32_t height) {
+  if (height > kMaxDepth)
+    fail("maximum nesting depth exceeded");
+  const auto idx = static_cast<std::uint32_t>(id);
+  if (idx == 0)
+    return;
+  if (heights_.size() < tree_.node_count())
+    heights_.resize(tree_.node_count(), 0);
+  heights_[idx] = height;
 }
 
 // --- entry point ------------------------------------------------------------
@@ -370,7 +400,9 @@ ast::node_id parser::parse_sizeof() {
   expect(token_type::left_paren, "'(' after '@size_of'");
   const auto type = parse_type();
   expect(token_type::right_paren, "')' after '@size_of' argument");
-  return tree_.add(ast::node_tag::size_of, tok, type);
+  const auto node = tree_.add(ast::node_tag::size_of, tok, type);
+  set_height(node, 1 + height_of(type));
+  return node;
 }
 
 ast::sub_range parser::parse_param_list() {
@@ -581,19 +613,25 @@ ast::node_id parser::parse_type() {
   if (check(token_type::question)) {
     const auto tok = advance();
     const auto inner = parse_type();
-    return tree_.add(ast::node_tag::type_optional, tok, inner);
+    const auto node = tree_.add(ast::node_tag::type_optional, tok, inner);
+    set_height(node, 1 + height_of(inner));
+    return node;
   }
 
   if (check(token_type::bang)) {
     const auto tok = advance();
     const auto inner = parse_type();
-    return tree_.add(ast::node_tag::type_error_union, tok, inner);
+    const auto node = tree_.add(ast::node_tag::type_error_union, tok, inner);
+    set_height(node, 1 + height_of(inner));
+    return node;
   }
 
   if (check(token_type::star)) {
     const auto star = advance();
     const auto inner = parse_type();
-    return tree_.add(ast::node_tag::type_pointer, star, inner);
+    const auto node = tree_.add(ast::node_tag::type_pointer, star, inner);
+    set_height(node, 1 + height_of(inner));
+    return node;
   }
 
   const auto name = check(token_type::kw_error)
@@ -613,10 +651,17 @@ ast::node_id parser::parse_type() {
     expect(token_type::greater, "'>' after generic arguments");
 
     const auto args = tree_.add_range(std::span{scratch_}.subspan(mark));
+    const auto arg_height =
+        max_height(std::span{scratch_}.subspan(mark));
     scratch_.resize(mark);
     const auto holder =
         tree_.add(ast::node_tag::type_args, angle, args.start, args.end);
-    base = tree_.add(ast::node_tag::type_generic, angle, base, holder);
+    set_height(holder, 1 + arg_height);
+    const auto generic =
+        tree_.add(ast::node_tag::type_generic, angle, base, holder);
+    set_height(generic,
+               1 + std::max(height_of(base), height_of(holder)));
+    base = generic;
   }
 
   // Postfix declarators. `T*` is canonical (matches the std library);
@@ -624,13 +669,18 @@ ast::node_id parser::parse_type() {
   while (true) {
     if (check(token_type::star)) {
       const auto star = advance();
-      base = tree_.add(ast::node_tag::type_pointer, star, base);
+      const auto node = tree_.add(ast::node_tag::type_pointer, star, base);
+      set_height(node, 1 + height_of(base));
+      base = node;
     } else if (check(token_type::left_bracket)) {
       const auto bracket = advance();
       const auto len = expect(token_type::integer_literal, "array length");
       const auto len_node = tree_.add(ast::node_tag::int_literal, len);
       expect(token_type::right_bracket, "']' after array length");
-      base = tree_.add(ast::node_tag::type_array, bracket, base, len_node);
+      const auto node =
+          tree_.add(ast::node_tag::type_array, bracket, base, len_node);
+      set_height(node, 1 + height_of(base));
+      base = node;
     } else {
       break;
     }
@@ -891,10 +941,17 @@ ast::node_id parser::parse_struct_literal() {
     expect(token_type::greater, "'>' after generic arguments");
 
     const auto args = tree_.add_range(std::span{scratch_}.subspan(mark));
+    const auto arg_height =
+        max_height(std::span{scratch_}.subspan(mark));
     scratch_.resize(mark);
     const auto holder =
         tree_.add(ast::node_tag::type_args, angle, args.start, args.end);
-    base = tree_.add(ast::node_tag::type_generic, angle, base, holder);
+    set_height(holder, 1 + arg_height);
+    const auto generic =
+        tree_.add(ast::node_tag::type_generic, angle, base, holder);
+    set_height(generic,
+               1 + std::max(height_of(base), height_of(holder)));
+    base = generic;
   }
 
   const auto brace = expect(token_type::left_brace, "'{' for struct literal");
@@ -903,8 +960,10 @@ ast::node_id parser::parse_struct_literal() {
   while (!check(token_type::right_brace) && !at_end()) {
     const auto field = expect(token_type::identifier, "field name");
     expect(token_type::colon, "':' after field name");
-    scratch_.push_back(
-        tree_.add(ast::node_tag::field_init, field, parse_expr()));
+    const auto value = parse_expr();
+    const auto init = tree_.add(ast::node_tag::field_init, field, value);
+    set_height(init, 1 + height_of(value));
+    scratch_.push_back(init);
     if (match(token_type::comma)) {
       if (check(token_type::right_brace))
         break;
@@ -915,10 +974,14 @@ ast::node_id parser::parse_struct_literal() {
   expect(token_type::right_brace, "'}' to close struct literal");
 
   const auto inits = tree_.add_range(std::span{scratch_}.subspan(mark));
+  const auto init_height =
+      max_height(std::span{scratch_}.subspan(mark));
   scratch_.resize(mark);
   const auto extra = tree_.add_extra(ast::call_extra{inits});
-  return tree_.add(ast::node_tag::struct_literal, brace, base,
-                   static_cast<ast::node_id>(extra));
+  const auto node = tree_.add(ast::node_tag::struct_literal, brace, base,
+                              static_cast<ast::node_id>(extra));
+  set_height(node, 1 + std::max(height_of(base), init_height));
+  return node;
 }
 
 ast::node_id parser::parse_local_decl() {
@@ -1038,6 +1101,8 @@ ast::node_id parser::parse_if() {
 }
 
 ast::node_id parser::parse_while() {
+  const depth_guard guard{*this};
+  (void)guard;
   const auto tok = expect(token_type::kw_while, "'while'");
   const auto condition = parse_condition();
   // `while (opt) |v| { ... }` drains optionals; mirrors `if-let`.
@@ -1055,6 +1120,8 @@ ast::node_id parser::parse_while() {
 }
 
 ast::node_id parser::parse_for() {
+  const depth_guard guard{*this};
+  (void)guard;
   const auto tok = expect(token_type::kw_for, "'for'");
 
   ast::node_id init = ast::node_id::none;
@@ -1085,7 +1152,9 @@ ast::node_id parser::parse_return() {
   if (!check(token_type::semi_colon))
     value = parse_expr();
 
-  return tree_.add(ast::node_tag::return_stmt, tok, value);
+  const auto node = tree_.add(ast::node_tag::return_stmt, tok, value);
+  set_height(node, 1 + height_of(value));
+  return node;
 }
 
 // --- expressions ------------------------------------------------------------
@@ -1097,7 +1166,10 @@ ast::node_id parser::parse_cast() {
   while (check(token_type::kw_as)) {
     const auto as = advance();
     const auto type = parse_type();
-    expr = tree_.add(ast::node_tag::cast, as, expr, type);
+    const auto node = tree_.add(ast::node_tag::cast, as, expr, type);
+    set_height(node,
+               1 + std::max(height_of(expr), height_of(type)));
+    expr = node;
   }
   return expr;
 }
@@ -1124,7 +1196,9 @@ ast::node_id parser::parse_binary(int min_precedence) {
       rhs = parse_jump_operand();
     else
       rhs = parse_binary(next_min);
-    lhs = tree_.add(op->kind, op_token, lhs, rhs);
+    const auto node = tree_.add(op->kind, op_token, lhs, rhs);
+    set_height(node, 1 + std::max(height_of(lhs), height_of(rhs)));
+    lhs = node;
   }
 }
 
@@ -1136,7 +1210,9 @@ ast::node_id parser::parse_jump_operand() {
         !check(token_type::right_brace) && !check(token_type::comma) &&
         !at_end())
       value = parse_expr();
-    return tree_.add(ast::node_tag::return_stmt, tok, value);
+    const auto node = tree_.add(ast::node_tag::return_stmt, tok, value);
+    set_height(node, 1 + height_of(value));
+    return node;
   }
   if (check(token_type::kw_break)) {
     const auto tok = advance();
@@ -1151,27 +1227,42 @@ ast::node_id parser::parse_unary() {
   (void)guard;
   if (check(token_type::kw_try)) {
     const auto tok = advance();
-    return tree_.add(ast::node_tag::try_expr, tok, parse_unary());
+    const auto inner = parse_unary();
+    const auto node = tree_.add(ast::node_tag::try_expr, tok, inner);
+    set_height(node, 1 + height_of(inner));
+    return node;
   }
 
   if (check(token_type::bang)) {
     const auto tok = advance();
-    return tree_.add(ast::node_tag::logical_not, tok, parse_unary());
+    const auto inner = parse_unary();
+    const auto node = tree_.add(ast::node_tag::logical_not, tok, inner);
+    set_height(node, 1 + height_of(inner));
+    return node;
   }
 
   if (check(token_type::minus)) {
     const auto tok = advance();
-    return tree_.add(ast::node_tag::neg, tok, parse_unary());
+    const auto inner = parse_unary();
+    const auto node = tree_.add(ast::node_tag::neg, tok, inner);
+    set_height(node, 1 + height_of(inner));
+    return node;
   }
 
   if (check(token_type::star)) {
     const auto tok = advance();
-    return tree_.add(ast::node_tag::deref, tok, parse_unary());
+    const auto inner = parse_unary();
+    const auto node = tree_.add(ast::node_tag::deref, tok, inner);
+    set_height(node, 1 + height_of(inner));
+    return node;
   }
 
   if (check(token_type::ampersand)) {
     const auto tok = advance();
-    return tree_.add(ast::node_tag::address_of, tok, parse_unary());
+    const auto inner = parse_unary();
+    const auto node = tree_.add(ast::node_tag::address_of, tok, inner);
+    set_height(node, 1 + height_of(inner));
+    return node;
   }
 
   return parse_postfix();
@@ -1204,6 +1295,8 @@ ast::node_id parser::parse_postfix() {
         expect(token_type::greater, "'>' after generic arguments");
         const auto targs =
             tree_.add_range(std::span{scratch_}.subspan(tmark));
+        const auto targ_height =
+            max_height(std::span{scratch_}.subspan(tmark));
         scratch_.resize(tmark);
         const auto paren = expect(token_type::left_paren, "'('");
         const auto amark = scratch_.size();
@@ -1214,11 +1307,16 @@ ast::node_id parser::parse_postfix() {
         }
         expect(token_type::right_paren, "')' after arguments");
         const auto args = tree_.add_range(std::span{scratch_}.subspan(amark));
+        const auto arg_height =
+            max_height(std::span{scratch_}.subspan(amark));
         scratch_.resize(amark);
         const auto extra = tree_.add_extra(
             ast::generic_call_extra{targs, args});
-        expr = tree_.add(ast::node_tag::generic_call, paren, expr,
-                         static_cast<ast::node_id>(extra));
+        const auto node = tree_.add(ast::node_tag::generic_call, paren, expr,
+                                   static_cast<ast::node_id>(extra));
+        set_height(node,
+                   1 + std::max({height_of(expr), targ_height, arg_height}));
+        expr = node;
         fresh_ident = false;
         continue;
       }
@@ -1240,10 +1338,17 @@ ast::node_id parser::parse_postfix() {
         }
         expect(token_type::greater, "'>' after generic arguments");
         const auto args = tree_.add_range(std::span{scratch_}.subspan(mark));
+        const auto arg_height =
+            max_height(std::span{scratch_}.subspan(mark));
         scratch_.resize(mark);
         const auto holder = tree_.add(ast::node_tag::type_args, name_tok,
                                       args.start, args.end);
-        expr = tree_.add(ast::node_tag::type_generic, name_tok, base, holder);
+        set_height(holder, 1 + arg_height);
+        const auto generic =
+            tree_.add(ast::node_tag::type_generic, name_tok, base, holder);
+        set_height(generic,
+                   1 + std::max(height_of(base), height_of(holder)));
+        expr = generic;
         fresh_ident = false;
         continue;
       }
@@ -1253,14 +1358,19 @@ ast::node_id parser::parse_postfix() {
       advance(); // '.'
       const auto field =
           expect(token_type::identifier, "field name after '.'");
-      expr = tree_.add(ast::node_tag::field_access, field, expr);
+      const auto node = tree_.add(ast::node_tag::field_access, field, expr);
+      set_height(node, 1 + height_of(expr));
+      expr = node;
       continue;
     }
     if (check(token_type::left_bracket)) {
       const auto bracket = advance();
       const auto index = parse_expr();
       expect(token_type::right_bracket, "']' after index");
-      expr = tree_.add(ast::node_tag::index, bracket, expr, index);
+      const auto node = tree_.add(ast::node_tag::index, bracket, expr, index);
+      set_height(node,
+                 1 + std::max(height_of(expr), height_of(index)));
+      expr = node;
       continue;
     }
     break;
@@ -1281,11 +1391,15 @@ ast::node_id parser::parse_call(ast::node_id callee) {
   expect(token_type::right_paren, "')' after arguments");
 
   const auto [start, end] = tree_.add_range(std::span{scratch_}.subspan(mark));
+  const auto arg_height =
+      max_height(std::span{scratch_}.subspan(mark));
   scratch_.resize(mark);
 
   const auto extra = tree_.add_extra(ast::call_extra{start, end});
-  return tree_.add(ast::node_tag::call, paren, callee,
-                   static_cast<ast::node_id>(extra));
+  const auto node = tree_.add(ast::node_tag::call, paren, callee,
+                              static_cast<ast::node_id>(extra));
+  set_height(node, 1 + std::max(height_of(callee), arg_height));
+  return node;
 }
 
 ast::node_id parser::parse_primary() {
