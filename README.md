@@ -106,7 +106,9 @@ Treat warnings as errors with `-DCHERRY_WARNINGS_AS_ERRORS=ON`.
 
 It publishes diagnostics (lexer, parser, and type errors with source
 positions) as you type, and answers hover requests with the resolved
-signature or local type under the cursor.
+signature or local type under the cursor. Neovim users: a shipped
+filetype/syntax/LSP setup lives in
+[editors/nvim](editors/nvim/README.md).
 
 ## Layout
 
