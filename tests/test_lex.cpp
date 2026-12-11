@@ -194,6 +194,53 @@ int test_symbols_comments_directives() {
       CHERRY_CHECK(sz[0] == token_type::directive_sizeof);
   }
 
+  // Symbol tokens carry their real start offset and length: the spelling
+  // recovered from (offset, length) must match the source text.
+  {
+    const std::string_view text = "; == ( ) { } . +=";
+    common::io::source_info info;
+    auto lx = make_lexer(text, info);
+    CHERRY_CHECK(static_cast<bool>(lx.lex()));
+    CHERRY_CHECK(lx.tokens().size() == 9);
+    if (lx.tokens().size() == 9) {
+      const std::string_view spellings[] = {";", "==", "(", ")", "{", "}",
+                                            ".", "+="};
+      const std::uint32_t offsets[] = {0, 2, 5, 7, 9, 11, 13, 15};
+      for (std::size_t i = 0; i < 8; ++i) {
+        const auto tok = lx.tokens()[i];
+        CHERRY_CHECK(tok.offset == offsets[i]);
+        CHERRY_CHECK(tok.length == spellings[i].size());
+        CHERRY_CHECK(text.substr(tok.offset, tok.length) == spellings[i]);
+      }
+      CHERRY_CHECK(static_cast<token_type>(lx.tokens()[8].type) ==
+                   token_type::eof);
+      CHERRY_CHECK(lx.tokens()[8].offset == text.size());
+      CHERRY_CHECK(lx.tokens()[8].length == 0);
+    }
+  }
+  {
+    // Two-character operators & | ? keep both characters.
+    const std::string_view text = "&& || ??";
+    common::io::source_info info;
+    auto lx = make_lexer(text, info);
+    CHERRY_CHECK(static_cast<bool>(lx.lex()));
+    CHERRY_CHECK(lx.tokens().size() == 4);
+    if (lx.tokens().size() == 4) {
+      CHERRY_CHECK(lx.tokens()[0].offset == 0 &&
+                   lx.tokens()[0].length == 2 &&
+                   text.substr(lx.tokens()[0].offset,
+                               lx.tokens()[0].length) == "&&");
+      CHERRY_CHECK(lx.tokens()[1].offset == 3 &&
+                   lx.tokens()[1].length == 2 &&
+                   text.substr(lx.tokens()[1].offset,
+                               lx.tokens()[1].length) == "||");
+      CHERRY_CHECK(lx.tokens()[2].offset == 6 &&
+                   lx.tokens()[2].length == 2 &&
+                   text.substr(lx.tokens()[2].offset,
+                               lx.tokens()[2].length) == "??");
+    }
+  }
+
   // Unterminated block comment is an error.
   {
     common::io::source_info info;

@@ -221,22 +221,23 @@ lexer::lex_result lexer::_lex_string_literal() {
 }
 
 lexer::lex_result lexer::_lex_symbol() {
+  const auto start = static_cast<std::uint32_t>(_cursor.offset());
   const auto pick = [&](char second, token_type two, token_type one) {
     _cursor.advance();
 
     const auto *next = _cursor.try_peek();
     if (next != nullptr && *next == second) {
       _cursor.advance();
-      _push_token(two);
+      _push_token(two, start);
       return;
     }
 
-    _push_token(one);
+    _push_token(one, start);
   };
 
   const auto single = [&](token_type type) {
     _cursor.advance();
-    _push_token(type);
+    _push_token(type, start);
   };
 
   switch (_cursor.peek()) {
@@ -271,7 +272,7 @@ lexer::lex_result lexer::_lex_symbol() {
     const auto *second = _cursor.try_peek(1);
     if (second != nullptr && *second == '&') {
       _cursor.advance(2);
-      _push_token(token_type::logical_and);
+      _push_token(token_type::logical_and, start);
       return {};
     }
     single(token_type::ampersand);
@@ -281,7 +282,7 @@ lexer::lex_result lexer::_lex_symbol() {
     const auto *second = _cursor.try_peek(1);
     if (second != nullptr && *second == '|') {
       _cursor.advance(2);
-      _push_token(token_type::logical_or);
+      _push_token(token_type::logical_or, start);
       return {};
     }
     single(token_type::pipe);
@@ -291,7 +292,7 @@ lexer::lex_result lexer::_lex_symbol() {
     const auto *second = _cursor.try_peek(1);
     if (second != nullptr && *second == '?') {
       _cursor.advance(2);
-      _push_token(token_type::question_question);
+      _push_token(token_type::question_question, start);
       return {};
     }
     single(token_type::question);
