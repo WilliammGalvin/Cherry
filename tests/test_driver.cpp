@@ -26,6 +26,79 @@ std::filesystem::path write_temp(const char *name, std::string_view text) {
   return path;
 }
 
+// Shared build-and-run helpers for the coherence probes below.
+bool build_run_exit(std::string_view label, std::string_view text,
+                      int expect_exit) {
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+  const std::string file_name = std::string(label) + ".pit";
+  const std::string exe_name = std::string(label);
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(file_name.c_str(), text));
+  opts.output_path = dir / exe_name;
+  if (!pit::driver::compile(opts, sm).ok()) {
+    std::fprintf(stderr, "build_run_exit %s: compile failed\n",
+                 file_name.c_str());
+    return false;
+  }
+  const std::string cmd = "'" + (dir / exe_name).string() + "' 2>&1";
+  FILE *pipe = ::popen(cmd.c_str(), "r");
+  if (pipe == nullptr)
+    return false;
+  char buf[1024];
+  std::string captured;
+  std::size_t n = 0;
+  while ((n = std::fread(buf, 1, sizeof(buf), pipe)) > 0)
+    captured.append(buf, n);
+  const int status = ::pclose(pipe);
+  (void)captured;
+  return WIFEXITED(status) && WEXITSTATUS(status) == expect_exit;
+}
+
+bool build_run_output(std::string_view label, std::string_view text,
+                        const std::string &expect_stdout, int expect_exit) {
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+  const std::string file_name = std::string(label) + ".pit";
+  const std::string exe_name = std::string(label);
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(file_name.c_str(), text));
+  opts.output_path = dir / exe_name;
+  if (!pit::driver::compile(opts, sm).ok()) {
+    std::fprintf(stderr, "build_run_output %s: compile failed\n",
+                 file_name.c_str());
+    return false;
+  }
+  const std::string cmd = "'" + (dir / exe_name).string() + "' 2>&1";
+  FILE *pipe = ::popen(cmd.c_str(), "r");
+  if (pipe == nullptr)
+    return false;
+  char buf[1024];
+  std::string captured;
+  std::size_t n = 0;
+  while ((n = std::fread(buf, 1, sizeof(buf), pipe)) > 0)
+    captured.append(buf, n);
+  const int status = ::pclose(pipe);
+  return captured == expect_stdout && WIFEXITED(status) &&
+         WEXITSTATUS(status) == expect_exit;
+}
+
+bool build_fails(std::string_view label, std::string_view text) {
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+  const std::string file_name = std::string(label) + ".pit";
+  common::io::source_manager sm;
+  pit::driver::compile_options opts;
+  opts.emit = pit::driver::emit_kind::exe;
+  opts.input_paths.push_back(write_temp(file_name.c_str(), text));
+  opts.output_path = dir / std::string(label);
+  return !pit::driver::compile(opts, sm).ok();
+}
+
 int test_lex_parse_ok() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -1546,6 +1619,538 @@ int test_global_alias_sizeof_runs() {
   return cherry_test::report("driver-global");
 }
 
+int test_unsigned_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  // Build-and-run oracle: the process exit code is the expected value.
+  auto build_run = [&](const char *name, std::string_view text,
+                       int expect_exit) {
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.emit = pit::driver::emit_kind::exe;
+    opts.input_paths.push_back(write_temp(name, text));
+    auto out = dir / name;
+    out.replace_extension("");
+    opts.output_path = out;
+    if (!pit::driver::compile(opts, sm).ok())
+      return false;
+    const std::string cmd = "'" + out.string() + "'";
+    const int status = std::system(cmd.c_str());
+    return WIFEXITED(status) && WEXITSTATUS(status) == expect_exit;
+  };
+  auto build_fail = [&](const char *name, std::string_view text) {
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.emit = pit::driver::emit_kind::exe;
+    opts.input_paths.push_back(write_temp(name, text));
+    auto out = dir / name;
+    out.replace_extension("");
+    opts.output_path = out;
+    return !pit::driver::compile(opts, sm).ok();
+  };
+
+  // u32 above the signed maximum compares greater than a small literal.
+  CHERRY_CHECK(build_run(
+      "u32_gt.pit",
+      "fn main(): i32 {\n"
+      "  u32 a = 3000000000;\n"
+      "  if a > 5 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // Unsigned division above the signed maximum.
+  CHERRY_CHECK(build_run(
+      "u32_div.pit",
+      "fn main(): i32 {\n"
+      "  u32 a = 3000000000;\n"
+      "  u32 b = 1000000000;\n"
+      "  u32 q = a / b;\n"
+      "  if q == 3 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // Unsigned remainder: 3000000001 = 7 * 428571428 + 5.
+  CHERRY_CHECK(build_run(
+      "u32_rem.pit",
+      "fn main(): i32 {\n"
+      "  u32 a = 3000000001;\n"
+      "  u32 r = a % 7;\n"
+      "  if r == 5 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // u64 max literal is accepted and compares above small values.
+  CHERRY_CHECK(build_run(
+      "u64_max.pit",
+      "fn main(): i32 {\n"
+      "  u64 m = 18446744073709551615;\n"
+      "  if m > 5 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // u64 division of u64 max by 3.
+  CHERRY_CHECK(build_run(
+      "u64_div.pit",
+      "fn main(): i32 {\n"
+      "  u64 a = 18446744073709551615;\n"
+      "  u64 q = a / 3;\n"
+      "  if q == 6148914691236517205 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // u64 -> f64 conversion is unsigned (UIToFP), not signed-wrapped.
+  CHERRY_CHECK(build_run(
+      "u64_f64.pit",
+      "fn main(): i32 {\n"
+      "  u64 big = 18446744073709551615;\n"
+      "  f64 d = big as f64;\n"
+      "  if d > 1.0e19 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // f64 -> u32 conversion is unsigned (FPToUI) above the signed maximum.
+  CHERRY_CHECK(build_run(
+      "f64_u32.pit",
+      "fn main(): i32 {\n"
+      "  f64 d = 3000000000.0;\n"
+      "  u32 u = d as u32;\n"
+      "  if u == 3000000000 as u32 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // u8 accepts 200 (above its signed interpretation).
+  CHERRY_CHECK(build_run(
+      "u8_200.pit",
+      "fn main(): i32 {\n"
+      "  u8 x = 200;\n"
+      "  return x as i32;\n"
+      "}",
+      200));
+  // i64 minimum literal parses and compares signed.
+  CHERRY_CHECK(build_run(
+      "i64_min.pit",
+      "fn main(): i32 {\n"
+      "  i64 lo = -9223372036854775808;\n"
+      "  if lo < -1 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+
+  // Out-of-range literals are still clean compile errors.
+  CHERRY_CHECK(build_fail(
+      "oor_i32.pit",
+      "fn main(): i32 {\n"
+      "  i32 x = 3000000000;\n"
+      "  return x;\n"
+      "}"));
+  CHERRY_CHECK(build_fail(
+      "oor_u8.pit",
+      "fn main(): i32 {\n"
+      "  u8 x = 300;\n"
+      "  return x as i32;\n"
+      "}"));
+
+  return cherry_test::report("driver-unsigned");
+}
+
+int test_call_arg_conversions() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Plain calls convert arguments like method calls do (cast_value):
+  // int -> float.
+  CHERRY_CHECK(build_run_exit(
+      "call_int_float",
+      "fn take_f(x: f64): i32 { if x > 1.5 { return 11; } return 12; }\n"
+      "fn main(): i32 { return take_f(2); }",
+      11));
+  // f32 -> f64 widening.
+  CHERRY_CHECK(build_run_exit(
+      "call_f32_f64",
+      "fn tf(x: f64): i32 { if x > 2.5 { return 11; } return 12; }\n"
+      "fn main(): i32 { f32 f = 3.0; return tf(f); }",
+      11));
+  // Plain value -> optional parameter wraps as `some`.
+  CHERRY_CHECK(build_run_exit(
+      "call_plain_opt",
+      "fn takes_opt(x: ?i32): i32 { if x |v| { return v; } return 3; }\n"
+      "fn main(): i32 { return takes_opt(41); }",
+      41));
+  // Plain value -> error-union parameter wraps as success.
+  CHERRY_CHECK(build_run_exit(
+      "call_plain_errunion",
+      "fn with_err(x: !i32): i32 { return 41; }\n"
+      "fn main(): i32 { return with_err(42); }",
+      41));
+
+  return cherry_test::report("driver-call-conv");
+}
+
+int test_binop_promotion() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // i16 + i32 promotes to i32 instead of truncating the RHS to i16:
+  // 30000 + 10000 = 40000 (would wrap to -25536 in i16).
+  CHERRY_CHECK(build_run_exit(
+      "binop_widest",
+      "fn main(): i32 {\n"
+      "  i16 s = 30000;\n"
+      "  i32 t = 10000;\n"
+      "  i32 r = s + t;\n"
+      "  if r == 40000 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // f32 op f32 stays f32 (sema infers f32; assignable to f32 local).
+  CHERRY_CHECK(build_run_exit(
+      "binop_f32",
+      "fn main(): i32 {\n"
+      "  f32 a = 1.5;\n"
+      "  f32 b = 2.25;\n"
+      "  f32 c = a + b;\n"
+      "  if c > 3.7 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // f32 op f64 promotes to f64.
+  CHERRY_CHECK(build_run_exit(
+      "binop_f32_f64",
+      "fn main(): i32 {\n"
+      "  f32 a = 1.5;\n"
+      "  f64 b = 2.25;\n"
+      "  f64 c = a + b;\n"
+      "  if c > 3.7 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+
+  return cherry_test::report("driver-binop-promo");
+}
+
+int test_float_suffix() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  CHERRY_CHECK(build_run_exit(
+      "float_suffix_f",
+      "fn main(): i32 {\n"
+      "  f32 x = 1.5f;\n"
+      "  if x > 1.0 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  CHERRY_CHECK(build_run_exit(
+      "float_suffix_F",
+      "fn main(): i32 {\n"
+      "  f64 x = 2.5F;\n"
+      "  if x > 2.0 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+
+  return cherry_test::report("driver-float-suffix");
+}
+
+int test_bare_block() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  CHERRY_CHECK(build_run_exit(
+      "bare_block",
+      "fn main(): i32 {\n"
+      "  i32 r = 0;\n"
+      "  {\n"
+      "    i32 inner = 41;\n"
+      "    r = inner;\n"
+      "  }\n"
+      "  return r + 1;\n"
+      "}",
+      42));
+
+  return cherry_test::report("driver-bare-block");
+}
+
+int test_try_error_value() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // `try error.boom` used as a value: the error path returns from f;
+  // code after the try in f must not corrupt the IR.
+  CHERRY_CHECK(build_run_output(
+      "try_error_value",
+      "error { boom, }\n"
+      "extern fn putchar(i32 c): i32;\n"
+      "fn f(): !i32 {\n"
+      "  errdefer putchar(69);\n"
+      "  i32 v = try error.boom;\n"
+      "  return v + 1;\n"
+      "}\n"
+      "fn main(): i32 {\n"
+      "  !i32 r = f();\n"
+      "  return 11;\n"
+      "}",
+      "E", 11));
+
+  return cherry_test::report("driver-try-error-value");
+}
+
+int test_global_validation() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // u8 global accepts 200 and reads it back.
+  CHERRY_CHECK(build_run_exit(
+      "global_u8_200",
+      "static b: u8 = 200;\nfn main(): i32 { return b as i32; }", 200));
+  // Signed global rejects a literal above its range (clean failure).
+  CHERRY_CHECK(build_fails(
+      "global_i32_oor",
+      "static x: i32 = 3000000000;\nfn main(): i32 { return x; }"));
+  // Unsigned const accepts a value above the signed maximum...
+  CHERRY_CHECK(build_run_exit(
+      "const_u32_big",
+      "const BIG: u32 = 3000000000;\n"
+      "fn main(): i32 { if BIG > 5 { return 11; } return 12; }",
+      11));
+  // ...but a u8 const rejects 300.
+  CHERRY_CHECK(build_fails(
+      "const_u8_oor",
+      "const B: u8 = 300;\nfn main(): i32 { return B as i32; }"));
+
+  return cherry_test::report("driver-global-valid");
+}
+
+int test_slice_layout() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Valid slice layout still lowers string literals.
+  CHERRY_CHECK(build_run_exit(
+      "slice_ok",
+      "struct slice<T> { data: *T; len: usize; }\n"
+      "fn main(): i32 { slice<u8> s = \"hello\"; return s.len as i32; }",
+      5));
+  // Invalid layouts are clean compile failures (never aborts).
+  CHERRY_CHECK(build_fails(
+      "slice_bad1",
+      "struct slice<T> { data: *T; }\n"
+      "fn main(): i32 { slice<u8> s = \"hi\"; return 11; }"));
+  CHERRY_CHECK(build_fails(
+      "slice_bad2",
+      "struct slice<T> { data: *T; len: f64; }\n"
+      "fn main(): i32 { slice<u8> s = \"hi\"; return 11; }"));
+
+  return cherry_test::report("driver-slice-valid");
+}
+
+int test_inferred_pointee() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Untyped `let p = malloc(4)`: pointee (u8) recorded at declaration,
+  // so rvalue-style arithmetic derefs work.
+  CHERRY_CHECK(build_run_exit(
+      "inferred_malloc",
+      "extern fn malloc(usize n): u8*;\n"
+      "fn main(): i32 {\n"
+      "  let p = malloc(4);\n"
+      "  *(p + 0) = 65;\n"
+      "  return *(p + 0) as i32;\n"
+      "}",
+      65));
+  // Deref of a call result (rvalue pointer).
+  CHERRY_CHECK(build_run_exit(
+      "rvalue_deref",
+      "extern fn malloc(usize n): u8*;\n"
+      "fn getp(b: u8*): u8* { return b; }\n"
+      "fn main(): i32 {\n"
+      "  let p = malloc(4);\n"
+      "  *(p + 0) = 66;\n"
+      "  return *getp(p) as i32;\n"
+      "}",
+      66));
+  // Pointer-field chain through an inferred pointer: q.next.v.
+  CHERRY_CHECK(build_run_exit(
+      "ptr_field_chain",
+      "struct Node { next: Node*; v: i32; }\n"
+      "fn main(): i32 {\n"
+      "  Node a = Node { next: 0 as Node*, v: 41 };\n"
+      "  Node b = Node { next: &a, v: 1 };\n"
+      "  let q = &b;\n"
+      "  return q.next.v + 1;\n"
+      "}",
+      42));
+
+  return cherry_test::report("driver-inferred-pointee");
+}
+
+int test_assignment_sequencing() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Compound assignment evaluates the lvalue address exactly once.
+  // Pinned sequencing: RHS value first ('R'), then the address ('I').
+  CHERRY_CHECK(build_run_output(
+      "compound_once",
+      "extern fn putchar(i32 c): i32;\n"
+      "extern fn malloc(usize n): u8*;\n"
+      "fn idx(): i32 { putchar(73); return 0; }\n"
+      "fn rhs(): i32 { putchar(82); return 5; }\n"
+      "fn main(): i32 {\n"
+      "  let p: *u8 = malloc(16);\n"
+      "  *(p + idx()) += rhs();\n"
+      "  return *(p + 0) as i32;\n"
+      "}",
+      "RI", 5));
+  // Plain assignment to a deref evaluates the value first ('V'),
+  // then the address ('I').
+  CHERRY_CHECK(build_run_output(
+      "plain_value_first",
+      "extern fn putchar(i32 c): i32;\n"
+      "extern fn malloc(usize n): u8*;\n"
+      "fn idxp(): i32 { putchar(73); return 0; }\n"
+      "fn valp(): i32 { putchar(86); return 65; }\n"
+      "fn main(): i32 {\n"
+      "  let p: *u8 = malloc(16);\n"
+      "  *(p + idxp()) = valp() as u8;\n"
+      "  return *(p + 0) as i32;\n"
+      "}",
+      "VI", 65));
+
+  return cherry_test::report("driver-assign-seq");
+}
+
+int test_main_validation() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Executables require `fn main(): i32`.
+  CHERRY_CHECK(build_fails("main_void_exe",
+                           "fn main(): void { return; }"));
+  CHERRY_CHECK(build_fails("main_i64_exe",
+                           "fn main(): i64 { return 0; }"));
+  CHERRY_CHECK(build_fails("main_missing_exe", "fn f(): i32 { return 0; }"));
+  // Object emit is exempt: a void main still produces an object.
+  {
+    const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+    std::filesystem::create_directories(dir);
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.emit = pit::driver::emit_kind::obj;
+    opts.input_paths.push_back(write_temp(
+        "main_void_obj.pit", "fn main(): void { return; }"));
+    opts.output_path = dir / "main_void_obj.o";
+    CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+    CHERRY_CHECK(std::filesystem::exists(dir / "main_void_obj.o"));
+  }
+
+  return cherry_test::report("driver-main-valid");
+}
+
+int test_block_scoped_defer() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Loop-body defer fires once per iteration (DDD, not D).
+  CHERRY_CHECK(build_run_output(
+      "defer_loop",
+      "extern fn putchar(i32 c): i32;\n"
+      "fn main(): i32 {\n"
+      "  i32 i = 0;\n"
+      "  while i < 3 {\n"
+      "    defer putchar(68);\n"
+      "    i = i + 1;\n"
+      "  }\n"
+      "  return 0;\n"
+      "}",
+      "DDD", 0));
+  // Break drains the loop body's defers before jumping out.
+  CHERRY_CHECK(build_run_output(
+      "defer_break",
+      "extern fn putchar(i32 c): i32;\n"
+      "fn main(): i32 {\n"
+      "  i32 i = 0;\n"
+      "  while i < 10 {\n"
+      "    defer putchar(66);\n"
+      "    i = i + 1;\n"
+      "    break;\n"
+      "  }\n"
+      "  putchar(69);\n"
+      "  return 0;\n"
+      "}",
+      "BE", 0));
+  // Continue drains per iteration.
+  CHERRY_CHECK(build_run_output(
+      "defer_continue",
+      "extern fn putchar(i32 c): i32;\n"
+      "fn main(): i32 {\n"
+      "  i32 i = 0;\n"
+      "  while i < 3 {\n"
+      "    defer putchar(67);\n"
+      "    i = i + 1;\n"
+      "    continue;\n"
+      "  }\n"
+      "  return 0;\n"
+      "}",
+      "CCC", 0));
+  // Nested block: inner defer fires at inner block exit, outer at
+  // function return. Order: M (inner stmt), I (inner exit), N, O.
+  CHERRY_CHECK(build_run_output(
+      "defer_nested",
+      "extern fn putchar(i32 c): i32;\n"
+      "fn main(): i32 {\n"
+      "  defer putchar(79);\n"
+      "  {\n"
+      "    defer putchar(73);\n"
+      "    putchar(77);\n"
+      "  }\n"
+      "  putchar(78);\n"
+      "  return 0;\n"
+      "}",
+      "MINO", 0));
+  // Deferred expressions read locals at drain time, not registration.
+  CHERRY_CHECK(build_run_output(
+      "defer_drain_time",
+      "extern fn putchar(i32 c): i32;\n"
+      "fn main(): i32 {\n"
+      "  i32 x = 65;\n"
+      "  {\n"
+      "    defer putchar(x);\n"
+      "    x = 66;\n"
+      "  }\n"
+      "  return 0;\n"
+      "}",
+      "B", 0));
+  // errdefer fires only on the error path: normal block exit runs
+  // the plain defer but not the errdefer; try-error runs errdefer.
+  CHERRY_CHECK(build_run_output(
+      "defer_errdefer_block",
+      "error { boom, }\n"
+      "extern fn putchar(i32 c): i32;\n"
+      "fn ok(): !i32 {\n"
+      "  { errdefer putchar(69); defer putchar(83); }\n"
+      "  return 41;\n"
+      "}\n"
+      "fn bad(): !i32 {\n"
+      "  errdefer putchar(69);\n"
+      "  i32 v = try error.boom;\n"
+      "  return v;\n"
+      "}\n"
+      "fn main(): i32 {\n"
+      "  !i32 a = ok();\n"
+      "  !i32 b = bad();\n"
+      "  return 42;\n"
+      "}",
+      "SE", 42));
+
+  return cherry_test::report("driver-defer-scope");
+}
+
 } // namespace
 
 int main() {
@@ -1581,5 +2186,17 @@ int main() {
   failures += test_generic_method_runs();
   failures += test_while_let_runs();
   failures += test_global_alias_sizeof_runs();
+  failures += test_unsigned_runs();
+  failures += test_call_arg_conversions();
+  failures += test_binop_promotion();
+  failures += test_float_suffix();
+  failures += test_bare_block();
+  failures += test_try_error_value();
+  failures += test_global_validation();
+  failures += test_slice_layout();
+  failures += test_inferred_pointee();
+  failures += test_assignment_sequencing();
+  failures += test_main_validation();
+  failures += test_block_scoped_defer();
   return failures == 0 ? 0 : 1;
 }

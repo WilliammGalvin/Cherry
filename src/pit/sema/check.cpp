@@ -1006,7 +1006,9 @@ private:
         return type_id::error;
       }
       if (is_float(lhs) || is_float(rhs))
-        return type_id::f64;
+        // f32 op f32 stays f32; any other float mix promotes to f64.
+        return (lhs == type_id::f32 && rhs == type_id::f32) ? type_id::f32
+                                                            : type_id::f64;
       return lhs;
     }
     case node_tag::eq:
