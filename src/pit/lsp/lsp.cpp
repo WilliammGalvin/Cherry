@@ -557,9 +557,8 @@ std::string node_name_text(const unit &u, ast::node_id n) {
 constexpr long long kSymbolFunction = 12;
 constexpr long long kSymbolMethod = 6;
 constexpr long long kSymbolStruct = 23;
-// Task-specified kind for const/static declarations. (The LSP standard
-// numbers Constant as 14; 21 is the value the T6 brief prescribes.)
-constexpr long long kSymbolConstant = 21;
+// SymbolKind.Constant (21 would be CompletionItemKind.Constant).
+constexpr long long kSymbolConstant = 14;
 
 value symbol_to_json(const std::string &name, long long kind, const range &r,
                      array children) {

@@ -1410,7 +1410,7 @@ int test_document_symbols() {
       }
       // LIMIT (Constant) and main (Function) as top-level siblings.
       CHERRY_CHECK(read_symbol(top[1], name, kind) && name == "LIMIT" &&
-                   kind == 21);
+                   kind == 14);
       CHERRY_CHECK(symbol_loc(top[1], "selectionRange", loc) &&
                    loc_is(loc, 4, 6, 4, 11));
       CHERRY_CHECK(read_symbol(top[2], name, kind) && name == "main" &&
