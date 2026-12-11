@@ -108,6 +108,11 @@ It publishes diagnostics (lexer, parser, and type errors with source
 positions) as you type, and answers hover requests with the resolved
 signature or local type under the cursor.
 
+Editor integrations live under [`editors/`](editors/): the
+[VS Code extension](editors/vscode/) (TextMate highlighting plus an LSP
+client) and the Neovim pack in [`editors/nvim/`](editors/nvim/) — see
+each one's README for install steps.
+
 ## Layout
 
 - `src/pit/` — the Pit compiler: `lex` → `parse` (+AST) → `sema` →
