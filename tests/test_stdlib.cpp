@@ -1,7 +1,8 @@
-// Stdlib parse gate: every src/**/*.pit under the canonical std must lex
-// and parse. Sema/codegen for the full std is exercised via
-// `orchard build stdlib/pit/std --emit ir` (see examples/hello_std for a
-// runtime proof using imports + generics).
+// Stdlib parse gate: the exact src/**/*.pit inventory under the
+// canonical std must lex and parse. Full-std sema/codegen to IR is a
+// CI-only step (`orchard build --emit ir` on stdlib/pit/std, see
+// .github/workflows/ci.yml); examples/hello_std is a runtime proof
+// using imports + generics.
 
 #include "support/test.hpp"
 
@@ -11,6 +12,8 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -44,9 +47,43 @@ int test_stdlib_inventory() {
         pits.push_back(ent.path());
     }
   }
-  // 27 files as of the 1.0-par stdlib commit; bump when adding modules.
-  CHERRY_CHECK_MSG(pits.size() >= 25,
-                   std::to_string(pits.size()).c_str());
+  // Exact inventory: 34 files as of the remediation sync. Adding,
+  // removing, or renaming a std module must update this list.
+  static constexpr const char *kExpected[] = {
+      "alloc/alloc.pit",       "alloc/arena.pit",   "alloc/fixed.pit",
+      "alloc/heap.pit",        "collections/collections.pit",
+      "collections/map.pit",   "collections/queue.pit",
+      "collections/set.pit",   "collections/vector.pit",
+      "core/char.pit",         "core/core.pit",     "core/error.pit",
+      "core/math.pit",         "core/memory.pit",   "core/slice.pit",
+      "io/file.pit",           "io/io.pit",         "io/log.pit",
+      "io/print.pit",          "io/read.pit",       "io/stream.pit",
+      "lib.pit",               "os/args.pit",       "os/env.pit",
+      "os/fs.pit",             "os/os.pit",         "os/path.pit",
+      "os/process.pit",        "os/rand.pit",       "os/time.pit",
+      "sys/libc.pit",          "sys/sys.pit",       "text/string.pit",
+      "text/text.pit",
+  };
+  const std::set<std::string> expected(std::begin(kExpected),
+                                       std::end(kExpected));
+  CHERRY_CHECK_MSG(pits.size() == expected.size(),
+                   "std file count " + std::to_string(pits.size()) +
+                       " != expected " + std::to_string(expected.size()));
+  {
+    std::set<std::string> found;
+    for (const auto &p : pits) {
+      std::error_code ec;
+      const auto rel =
+          std::filesystem::relative(p, root / "src", ec).generic_string();
+      CHERRY_CHECK_MSG(!ec, p.string().c_str());
+      found.insert(rel);
+      CHERRY_CHECK_MSG(expected.contains(rel),
+                       "unexpected std file: " + rel);
+    }
+    for (const auto &want : expected) {
+      CHERRY_CHECK_MSG(found.contains(want), "missing std file: " + want);
+    }
+  }
   for (const auto &p : pits) {
     std::error_code ec;
     const auto n = std::filesystem::file_size(p, ec);
