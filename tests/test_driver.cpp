@@ -1907,6 +1907,105 @@ int test_main_validation() {
   return cherry_test::report("driver-main-valid");
 }
 
+int test_block_scoped_defer() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Loop-body defer fires once per iteration (DDD, not D).
+  CHERRY_CHECK(build_run_output(
+      "defer_loop",
+      "extern fn putchar(i32 c): i32;\n"
+      "fn main(): i32 {\n"
+      "  i32 i = 0;\n"
+      "  while i < 3 {\n"
+      "    defer putchar(68);\n"
+      "    i = i + 1;\n"
+      "  }\n"
+      "  return 0;\n"
+      "}",
+      "DDD", 0));
+  // Break drains the loop body's defers before jumping out.
+  CHERRY_CHECK(build_run_output(
+      "defer_break",
+      "extern fn putchar(i32 c): i32;\n"
+      "fn main(): i32 {\n"
+      "  i32 i = 0;\n"
+      "  while i < 10 {\n"
+      "    defer putchar(66);\n"
+      "    i = i + 1;\n"
+      "    break;\n"
+      "  }\n"
+      "  putchar(69);\n"
+      "  return 0;\n"
+      "}",
+      "BE", 0));
+  // Continue drains per iteration.
+  CHERRY_CHECK(build_run_output(
+      "defer_continue",
+      "extern fn putchar(i32 c): i32;\n"
+      "fn main(): i32 {\n"
+      "  i32 i = 0;\n"
+      "  while i < 3 {\n"
+      "    defer putchar(67);\n"
+      "    i = i + 1;\n"
+      "    continue;\n"
+      "  }\n"
+      "  return 0;\n"
+      "}",
+      "CCC", 0));
+  // Nested block: inner defer fires at inner block exit, outer at
+  // function return. Order: M (inner stmt), I (inner exit), N, O.
+  CHERRY_CHECK(build_run_output(
+      "defer_nested",
+      "extern fn putchar(i32 c): i32;\n"
+      "fn main(): i32 {\n"
+      "  defer putchar(79);\n"
+      "  {\n"
+      "    defer putchar(73);\n"
+      "    putchar(77);\n"
+      "  }\n"
+      "  putchar(78);\n"
+      "  return 0;\n"
+      "}",
+      "MINO", 0));
+  // Deferred expressions read locals at drain time, not registration.
+  CHERRY_CHECK(build_run_output(
+      "defer_drain_time",
+      "extern fn putchar(i32 c): i32;\n"
+      "fn main(): i32 {\n"
+      "  i32 x = 65;\n"
+      "  {\n"
+      "    defer putchar(x);\n"
+      "    x = 66;\n"
+      "  }\n"
+      "  return 0;\n"
+      "}",
+      "B", 0));
+  // errdefer fires only on the error path: normal block exit runs
+  // the plain defer but not the errdefer; try-error runs errdefer.
+  CHERRY_CHECK(build_run_output(
+      "defer_errdefer_block",
+      "error { boom, }\n"
+      "extern fn putchar(i32 c): i32;\n"
+      "fn ok(): !i32 {\n"
+      "  { errdefer putchar(69); defer putchar(83); }\n"
+      "  return 41;\n"
+      "}\n"
+      "fn bad(): !i32 {\n"
+      "  errdefer putchar(69);\n"
+      "  i32 v = try error.boom;\n"
+      "  return v;\n"
+      "}\n"
+      "fn main(): i32 {\n"
+      "  !i32 a = ok();\n"
+      "  !i32 b = bad();\n"
+      "  return 42;\n"
+      "}",
+      "SE", 42));
+
+  return cherry_test::report("driver-defer-scope");
+}
+
 } // namespace
 
 int main() {
@@ -1952,5 +2051,6 @@ int main() {
   failures += test_inferred_pointee();
   failures += test_assignment_sequencing();
   failures += test_main_validation();
+  failures += test_block_scoped_defer();
   return failures == 0 ? 0 : 1;
 }

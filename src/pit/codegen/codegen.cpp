@@ -118,6 +118,9 @@ struct loop_info {
   llvm::BasicBlock *cond;
   llvm::BasicBlock *step;
   llvm::BasicBlock *exit;
+  // Index of the loop body's defer frame: break/continue drain all
+  // frames from here up before branching.
+  std::size_t defer_depth{0};
 };
 
 class generator {
@@ -433,7 +436,20 @@ private:
     node_id expr{node_id::none};
     bool on_error{false};
   };
-  std::vector<deferred_action> _defer_stack;
+  // Per-block defer frames (Task 14): index 0 is the outermost
+  // (function body) frame; emit_block pushes/pops a frame per block.
+  // Frames drain at block exit (plain defers), break/continue (down
+  // to the loop body frame), function return (all frames), and error
+  // propagation (all frames, errdefers included). Deferred
+  // expressions read locals at drain time.
+  std::vector<std::vector<deferred_action>> _defer_frames;
+
+  bool has_deferred() const {
+    for (const auto &frame : _defer_frames)
+      if (!frame.empty())
+        return true;
+    return false;
+  }
   std::vector<loop_info> _loops;
   llvm::Type *_cur_ret_ty{nullptr};
   // Signedness of the enclosing function's return type (if known).
@@ -1711,7 +1727,7 @@ private:
 
     const auto body = tree->rhs(job.method);
     llvm::Type *ret_ty = job.fn->getReturnType();
-    _defer_stack.clear();
+    _defer_frames.clear();
     if (!emit_block(body, builder, ret_ty, name, error))
       return false;
 
@@ -2190,7 +2206,7 @@ private:
 
     const auto body = _cur.tree->rhs(fn);
     llvm::Type *ret_ty = llvm_fn->getReturnType();
-    _defer_stack.clear();
+    _defer_frames.clear();
     if (!emit_block(body, builder, ret_ty, name, error))
       return false;
 
@@ -2243,13 +2259,24 @@ private:
       error = "function '" + fn_name + "' body is not a block";
       return false;
     }
+    // Per-block defer frame: drained on fallthrough exit below.
+    // Terminating paths (return/break/continue) drain at their own
+    // sites, so a terminated block end skips this drain.
+    const std::size_t my_frame = _defer_frames.size();
+    _defer_frames.emplace_back();
     for (node_id stmt : _cur.tree->range<node_id>(_cur.tree->data_range(block))) {
-      if (!emit_stmt(stmt, builder, ret_ty, fn_name, error))
+      if (!emit_stmt(stmt, builder, ret_ty, fn_name, error)) {
+        _defer_frames.pop_back();
         return false;
+      }
       if (builder.GetInsertBlock()->hasTerminator())
         break; // dead code after return is ignored for now
     }
-    return true;
+    bool ok = true;
+    if (!builder.GetInsertBlock()->hasTerminator())
+      ok = emit_deferred_range(builder, my_frame, false, error);
+    _defer_frames.pop_back();
+    return ok;
   }
 
   bool emit_stmt(node_id stmt, llvm::IRBuilder<> &builder, llvm::Type *ret_ty,
@@ -2266,8 +2293,7 @@ private:
                   "' cannot return a value";
           return false;
         }
-        if (!_defer_stack.empty() &&
-            !emit_deferred(builder, false, error))
+        if (!emit_deferred(builder, false, error))
           return false;
         builder.CreateRetVoid();
         return true;
@@ -2278,8 +2304,7 @@ private:
           return false;
         }
         // Bare `return;` is success for `!void`.
-        if (!_defer_stack.empty() &&
-            !emit_deferred(builder, false, error))
+        if (!emit_deferred(builder, false, error))
           return false;
         llvm::Value *ok = emit_null_union(ret_ty, builder, error);
         if (ok == nullptr)
@@ -2291,8 +2316,7 @@ private:
         llvm::Value *nv = emit_none(value, ret_ty, builder, error);
         if (nv == nullptr)
           return false;
-        if (!_defer_stack.empty() &&
-            !emit_deferred(builder, false, error))
+        if (!emit_deferred(builder, false, error))
           return false;
         builder.CreateRet(nv);
         return true;
@@ -2311,7 +2335,7 @@ private:
         llvm::Value *sv = emit_string_slice(value, ret_ty, builder, error);
         if (sv == nullptr)
           return false;
-        if (!_defer_stack.empty() && !emit_deferred(builder, false, error))
+        if (!emit_deferred(builder, false, error))
           return false;
         builder.CreateRet(sv);
         return true;
@@ -2321,8 +2345,7 @@ private:
         // `return try f();` in a `!void` function: propagate or succeed.
         if (emit_value(value, builder, error) == nullptr)
           return false;
-        if (!_defer_stack.empty() &&
-            !emit_deferred(builder, false, error))
+        if (!emit_deferred(builder, false, error))
           return false;
         llvm::Value *ok = emit_null_union(ret_ty, builder, error);
         if (ok == nullptr)
@@ -2392,7 +2415,7 @@ private:
                 builder.CreateStructGEP(ret_ty, slot, 1));
           }
           llvm::Value *ev = builder.CreateLoad(ret_ty, slot, "err.ret.val");
-          if (!_defer_stack.empty() && !emit_deferred(builder, true, error))
+          if (!emit_deferred(builder, true, error))
             return false;
           builder.CreateRet(ev);
           return true;
@@ -2403,7 +2426,7 @@ private:
         error += " in return of '" + fn_name + "'";
         return false;
       }
-      if (ret_is_eu && !_defer_stack.empty()) {
+      if (ret_is_eu && has_deferred()) {
         llvm::Value *has = builder.CreateExtractValue(v, 0);
         llvm::Function *fn = builder.GetInsertBlock()->getParent();
         llvm::BasicBlock *err_bb =
@@ -2421,7 +2444,7 @@ private:
         builder.CreateRet(v);
         return true;
       }
-      if (!_defer_stack.empty() && !emit_deferred(builder, false, error))
+      if (!emit_deferred(builder, false, error))
         return false;
       builder.CreateRet(v);
       return true;
@@ -2769,7 +2792,7 @@ private:
       }
       builder.CreateCondBr(cond, body_bb, exit_bb);
       builder.SetInsertPoint(body_bb);
-      _loops.push_back(loop_info{cond_bb, cond_bb, exit_bb});
+      _loops.push_back(loop_info{cond_bb, cond_bb, exit_bb, _defer_frames.size()});
       const bool ok = emit_block(body_node, builder, ret_ty, fn_name, error);
       _loops.pop_back();
       if (!ok)
@@ -2810,7 +2833,7 @@ private:
       llvm::Value *payload = builder.CreateExtractValue(cond, 1);
       builder.CreateCondBr(has, body_bb, exit_bb);
       builder.SetInsertPoint(body_bb);
-      _loops.push_back(loop_info{cond_bb, cond_bb, exit_bb});
+      _loops.push_back(loop_info{cond_bb, cond_bb, exit_bb, _defer_frames.size()});
       bool ok = false;
       {
         scope_frame capture_scope(*this);
@@ -2862,7 +2885,7 @@ private:
       }
       builder.CreateCondBr(cond, body_bb, exit_bb);
       builder.SetInsertPoint(body_bb);
-      _loops.push_back(loop_info{cond_bb, step_bb, exit_bb});
+      _loops.push_back(loop_info{cond_bb, step_bb, exit_bb, _defer_frames.size()});
       const bool body_ok =
           emit_block(extra.body, builder, ret_ty, fn_name, error);
       _loops.pop_back();
@@ -2883,11 +2906,17 @@ private:
       return emit_block(stmt, builder, ret_ty, fn_name, error);
     }
     case node_tag::defer_stmt: {
-      _defer_stack.push_back(deferred_action{_cur.tree->lhs(stmt), false});
+      if (_defer_frames.empty())
+        _defer_frames.emplace_back();
+      _defer_frames.back().push_back(
+          deferred_action{_cur.tree->lhs(stmt), false});
       return true;
     }
     case node_tag::errdefer_stmt: {
-      _defer_stack.push_back(deferred_action{_cur.tree->lhs(stmt), true});
+      if (_defer_frames.empty())
+        _defer_frames.emplace_back();
+      _defer_frames.back().push_back(
+          deferred_action{_cur.tree->lhs(stmt), true});
       return true;
     }
     case node_tag::break_stmt: {
@@ -2895,6 +2924,11 @@ private:
         error = "break outside of a loop";
         return false;
       }
+      // Drain defers registered in the loop body (and blocks nested
+      // inside it) before leaving the iteration.
+      if (!emit_deferred_range(builder, _loops.back().defer_depth, false,
+                               error))
+        return false;
       builder.CreateBr(_loops.back().exit);
       return true;
     }
@@ -2903,6 +2937,9 @@ private:
         error = "continue outside of a loop";
         return false;
       }
+      if (!emit_deferred_range(builder, _loops.back().defer_depth, false,
+                               error))
+        return false;
       builder.CreateBr(_loops.back().step);
       return true;
     }
@@ -3620,15 +3657,29 @@ private:
     return builder.CreateLoad(struct_type, slot, "ok.val");
   }
 
-  bool emit_deferred(llvm::IRBuilder<> &builder, bool on_error,
-                     std::string &error) {
-    for (auto it = _defer_stack.rbegin(); it != _defer_stack.rend(); ++it) {
-      if (it->on_error && !on_error)
-        continue;
-      if (emit_value(it->expr, builder, error) == nullptr)
-        return false;
+  // Drain frames [floor..top], innermost frame first, entries in
+  // reverse registration order. errdefer entries run only when
+  // on_error. Emission sites are per-path (block exit, break,
+  // continue, return, try-error landing pad), so frames are never
+  // cleared here: exclusive paths each emit their own copy.
+  bool emit_deferred_range(llvm::IRBuilder<> &builder, std::size_t floor,
+                           bool on_error, std::string &error) {
+    for (std::size_t fi = _defer_frames.size(); fi-- > floor;) {
+      const auto &frame = _defer_frames[fi];
+      for (auto it = frame.rbegin(); it != frame.rend(); ++it) {
+        if (it->on_error && !on_error)
+          continue;
+        if (emit_value(it->expr, builder, error) == nullptr)
+          return false;
+      }
     }
     return true;
+  }
+
+  // Drain every frame (function return / error propagation).
+  bool emit_deferred(llvm::IRBuilder<> &builder, bool on_error,
+                     std::string &error) {
+    return emit_deferred_range(builder, 0, on_error, error);
   }
 
   llvm::Value *emit_try(node_id n, llvm::IRBuilder<> &builder,
@@ -4605,7 +4656,7 @@ private:
 
     const auto body = tree->rhs(job.decl);
     llvm::Type *ret_ty = job.fn->getReturnType();
-    _defer_stack.clear();
+    _defer_frames.clear();
     if (!emit_block(body, builder, ret_ty, name, error))
       return false;
 
