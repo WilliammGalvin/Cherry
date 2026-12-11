@@ -5,6 +5,11 @@
 #include <pit/driver/driver.hpp>
 #include <pit/lex/lexer.hpp>
 #include <pit/parse/parser.hpp>
+#include <pit/sema/check.hpp>
+#include <pit/sema/context.hpp>
+#include <pit/sema/decl_gather.hpp>
+#include <pit/sema/declare.hpp>
+#include <pit/sema/resolve.hpp>
 
 #include <span>
 
@@ -484,6 +489,216 @@ int test_struct_sema() {
                    "field access on non-struct value");
 
   return cherry_test::report("driver-struct-sema");
+}
+
+// `check_bodies` records where each hovered name is declared, not just
+// display text: fn/param/global/field/method uses carry the def-table
+// entry (def + its file + name token); locals and captures have no
+// entry but still record their declaration token and file. This drives
+// the same single-file pipeline the LSP uses (collect -> resolve ->
+// check with a uses collector); test_sema links only pit::sema (no
+// lex/parse), so the harness lives here where the pipeline is already
+// linked via pit::driver.
+int test_resolved_use_def_identity() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const std::string text =
+      "struct Point { x: i32; y: i32; }\n"
+      "impl Point {\n"
+      "  fn sum(self): i32 { return self.x; }\n"
+      "  fn make(init: i32): Point { return Point { x: init, y: 0 }; }\n"
+      "  fn pick<T>(self: Point*, value: T): T { return value; }\n"
+      "}\n"
+      "const K: i32 = 3;\n"
+      "fn add(a: i32, b: i32): i32 { return a + b; }\n"
+      "fn min<T>(lo: T, hi: T): T { if (hi < lo) { return hi; } return lo; }\n"
+      "fn f(p: Point, opt: ?i32): i32 {\n"
+      "  i32 total = add(K, p.x);\n"
+      "  if (opt) |v| { return v + total + p.sum() + p.pick<i32>(total); }\n"
+      "  while (opt) |w| { total = total + w; break; }\n"
+      "  return min<i32>(total, 0);\n"
+      "}\n"
+      "fn main(): i32 {\n"
+      "  Point q = Point.make(1);\n"
+      "  return f(q, none);\n"
+      "}\n";
+
+  common::io::source_info info{std::string_view{}, text};
+  pit::lex::lexer lx(0, info);
+  CHERRY_CHECK(static_cast<bool>(lx.lex()));
+  const auto &tokens = lx.tokens();
+  pit::parse::parser parser(
+      std::span<const common::lexing::token>(tokens.data(), tokens.size()),
+      text);
+  auto parsed = parser.parse();
+  CHERRY_CHECK(parsed.has_value());
+  if (!parsed)
+    return cherry_test::report("driver-def-identity");
+  auto tree = std::move(*parsed);
+
+  pit::sema::sema_context cx(64 * 1024);
+  constexpr pit::sema::file_id file{1};
+  const auto token_text_of = [&](pit::ast::token_id tok) -> std::string_view {
+    const auto i = static_cast<std::uint32_t>(tok);
+    if (i >= tokens.size())
+      return {};
+    const auto &t = tokens[i];
+    if (t.offset > text.size() || t.length > text.size() - t.offset)
+      return {};
+    return std::string_view(text).substr(t.offset, t.length);
+  };
+
+  auto items = pit::sema::gather_decl_items(tree, cx, token_text_of);
+  pit::sema::def module_def;
+  module_def.kind = pit::sema::def_kind::module;
+  module_def.file = file;
+  const pit::sema::def_id module_id = cx.defs.add(module_def);
+  pit::sema::module_scope scope;
+  scope.push();
+  pit::sema::collect_declarations(cx, file, module_id, items, scope);
+  pit::sema::resolve_signatures(cx, tree, file, module_id, scope,
+                                token_text_of);
+  std::vector<pit::sema::resolved_use> uses;
+  if (!cx.diags.has_errors())
+    pit::sema::check_bodies(cx, tree, file, module_id, scope, token_text_of,
+                            &uses);
+  scope.pop();
+  if (cx.diags.has_errors()) {
+    for (const auto &diag : cx.diags.all())
+      std::fprintf(stderr, "  def-identity diag: %.*s\n",
+                   static_cast<int>(diag.message.size()), diag.message.data());
+  }
+  CHERRY_CHECK(!cx.diags.has_errors());
+  CHERRY_CHECK(!uses.empty());
+
+  const auto uses_with =
+      [&](std::string_view tok_text,
+          std::string_view prefix) -> std::vector<const pit::sema::resolved_use *> {
+    std::vector<const pit::sema::resolved_use *> out;
+    for (const auto &u : uses) {
+      if (token_text_of(u.token) == tok_text &&
+          u.detail.starts_with(prefix))
+        out.push_back(&u);
+    }
+    return out;
+  };
+  // True when `u` points at a def-table entry named `name` in this file.
+  const auto def_is = [&](const pit::sema::resolved_use &u,
+                          std::string_view name) {
+    return u.def != pit::sema::def_id::none && u.def_file == file &&
+           token_text_of(u.def_token) == name &&
+           cx.names.text(cx.defs.get(u.def).name) == name;
+  };
+  const auto def_kind_is = [&](const pit::sema::resolved_use &u,
+                               pit::sema::def_kind kind) {
+    return u.def != pit::sema::def_id::none &&
+           cx.defs.get(u.def).kind == kind;
+  };
+
+  // Function definition and call: the call points back at the `add` decl.
+  const auto add_uses = uses_with("add", "fn add(");
+  CHERRY_CHECK(add_uses.size() >= 2);
+  for (const auto *u : add_uses) {
+    CHERRY_CHECK(def_is(*u, "add"));
+    CHERRY_CHECK(def_kind_is(*u, pit::sema::def_kind::fn));
+  }
+  bool saw_add_call = false;
+  for (const auto *u : add_uses)
+    saw_add_call = saw_add_call || u->token != u->def_token;
+  CHERRY_CHECK(saw_add_call);
+
+  // Parameter declaration and use share the param def entry.
+  const auto param_decls = uses_with("a", "param a:");
+  CHERRY_CHECK(param_decls.size() == 1);
+  if (!param_decls.empty()) {
+    CHERRY_CHECK(param_decls[0]->token == param_decls[0]->def_token);
+    CHERRY_CHECK(def_is(*param_decls[0], "a"));
+    CHERRY_CHECK(def_kind_is(*param_decls[0], pit::sema::def_kind::param));
+  }
+  const auto param_uses = uses_with("a", "local a:");
+  CHERRY_CHECK(!param_uses.empty());
+  for (const auto *u : param_uses) {
+    CHERRY_CHECK(def_is(*u, "a"));
+    if (!param_decls.empty())
+      CHERRY_CHECK(u->def == param_decls[0]->def);
+  }
+
+  // Local uses have no def entry, but record the declaration token.
+  const auto local_uses = uses_with("total", "local total:");
+  CHERRY_CHECK(local_uses.size() >= 2);
+  for (const auto *u : local_uses) {
+    CHERRY_CHECK(u->def == pit::sema::def_id::none);
+    CHERRY_CHECK(u->def_file == file);
+    CHERRY_CHECK(token_text_of(u->def_token) == "total");
+    CHERRY_CHECK(u->def_token != u->token);
+  }
+
+  // Top-level const.
+  const auto global_uses = uses_with("K", "global K:");
+  CHERRY_CHECK(global_uses.size() == 1);
+  for (const auto *u : global_uses) {
+    CHERRY_CHECK(def_is(*u, "K"));
+    CHERRY_CHECK(def_kind_is(*u, pit::sema::def_kind::const_));
+  }
+
+  // Every field use (access and struct literal) points at the field decl.
+  const auto field_uses = uses_with("x", "field x:");
+  CHERRY_CHECK(field_uses.size() >= 3);
+  for (const auto *u : field_uses) {
+    CHERRY_CHECK(def_is(*u, "x"));
+    CHERRY_CHECK(def_kind_is(*u, pit::sema::def_kind::field));
+  }
+
+  // Instance method, static method, generic method, generic function.
+  const auto method_uses = uses_with("sum", "method sum of Point");
+  CHERRY_CHECK(method_uses.size() == 1);
+  for (const auto *u : method_uses) {
+    CHERRY_CHECK(def_is(*u, "sum"));
+    CHERRY_CHECK(def_kind_is(*u, pit::sema::def_kind::fn));
+  }
+  const auto static_uses = uses_with("make", "method make of Point");
+  CHERRY_CHECK(static_uses.size() == 1);
+  for (const auto *u : static_uses) {
+    CHERRY_CHECK(def_is(*u, "make"));
+    CHERRY_CHECK(def_kind_is(*u, pit::sema::def_kind::fn));
+  }
+  const auto generic_method_uses = uses_with("pick", "method");
+  CHERRY_CHECK(generic_method_uses.size() == 1);
+  for (const auto *u : generic_method_uses) {
+    CHERRY_CHECK(def_is(*u, "pick"));
+    CHERRY_CHECK(def_kind_is(*u, pit::sema::def_kind::fn));
+  }
+  const auto generic_fn_uses = uses_with("min", "fn min(");
+  CHERRY_CHECK(generic_fn_uses.size() >= 2);
+  for (const auto *u : generic_fn_uses) {
+    CHERRY_CHECK(def_is(*u, "min"));
+    CHERRY_CHECK(def_kind_is(*u, pit::sema::def_kind::fn));
+  }
+
+  // Captures (if-let and while-let): declaration token recorded, no def.
+  for (const auto *cap_name : {"v", "w"}) {
+    const std::string prefix = std::string("capture ") + cap_name + ":";
+    const auto cap_decls = uses_with(cap_name, prefix);
+    CHERRY_CHECK(cap_decls.size() == 1);
+    if (!cap_decls.empty()) {
+      CHERRY_CHECK(cap_decls[0]->token == cap_decls[0]->def_token);
+      CHERRY_CHECK(cap_decls[0]->def == pit::sema::def_id::none);
+      CHERRY_CHECK(cap_decls[0]->def_file == file);
+    }
+    const std::string use_prefix = std::string("local ") + cap_name + ":";
+    const auto cap_uses = uses_with(cap_name, use_prefix);
+    CHERRY_CHECK(!cap_uses.empty());
+    for (const auto *u : cap_uses) {
+      CHERRY_CHECK(u->def == pit::sema::def_id::none);
+      CHERRY_CHECK(u->def_file == file);
+      CHERRY_CHECK(token_text_of(u->def_token) == cap_name);
+      if (!cap_decls.empty())
+        CHERRY_CHECK(u->def_token == cap_decls[0]->def_token);
+    }
+  }
+
+  return cherry_test::report("driver-def-identity");
 }
 
 int test_method_sema() {
@@ -2361,6 +2576,7 @@ int main() {
   failures += test_for_float_char_runs();
   failures += test_sema_failures();
   failures += test_struct_sema();
+  failures += test_resolved_use_def_identity();
   failures += test_method_sema();
   failures += test_struct_runs();
   failures += test_struct_generic_runs();
