@@ -1,7 +1,9 @@
+#include <pit/sema/literal.hpp>
 #include <pit/sema/node_layout.hpp>
 #include <pit/sema/resolve.hpp>
 
 #include <charconv>
+#include <limits>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -273,27 +275,11 @@ private:
     if (_tree->tag(n) != node_tag::int_literal)
       return std::nullopt;
 
-    std::string digits;
-    for (char c : _text(_tree->main_token(n)))
-      if (c != '_')
-        digits += c;
-
-    int base = 10;
-    const char *begin = digits.data();
-    const char *end = begin + digits.size();
-    if (digits.size() > 2 && digits[0] == '0' &&
-        (digits[1] == 'x' || digits[1] == 'X')) {
-
-      base = 16;
-      begin += 2;
-    }
-
-    std::uint32_t value = 0;
-    const auto r = std::from_chars(begin, end, value, base);
-    if (r.ec != std::errc{} || r.ptr != end)
+    const auto value = parse_unsigned_literal(_text(_tree->main_token(n)));
+    if (!value || *value > std::numeric_limits<std::uint32_t>::max())
       return std::nullopt;
 
-    return value;
+    return static_cast<std::uint32_t>(*value);
   }
 
   type_id _resolve_type(node_id n) {

@@ -29,8 +29,9 @@ class parser {
 public:
   using token_type = lex::token_type;
 
-  explicit parser(std::span<const common::lexing::token> tokens) noexcept
-      : tokens_(tokens) {}
+  explicit parser(std::span<const common::lexing::token> tokens,
+                  std::string_view source_text = {}) noexcept
+      : tokens_(tokens), source_text_(source_text) {}
 
   parse_result parse();
 
@@ -39,9 +40,27 @@ private:
     parse_error error;
   };
 
+  // Recursion budget shared by the expression/type/block parsers: a
+  // single counter keeps deeply nested input a located parse error
+  // instead of a stack overflow.
+  static constexpr std::uint32_t kMaxDepth = 512;
+
+  struct depth_guard {
+    explicit depth_guard(parser &self) : self_(self) {
+      if (++self_.depth_ > kMaxDepth)
+        self_.fail("maximum nesting depth exceeded");
+    }
+    ~depth_guard() { --self_.depth_; }
+    depth_guard(const depth_guard &) = delete;
+    depth_guard &operator=(const depth_guard &) = delete;
+    parser &self_;
+  };
+
   std::span<const common::lexing::token> tokens_;
+  std::string_view source_text_{};
   ast::tree tree_;
   std::uint32_t index_{0};
+  std::uint32_t depth_{0};
 
   std::vector<ast::node_id> scratch_;
 
@@ -49,6 +68,10 @@ private:
   // and one `private {}`; duplicates are a parse error.
   bool saw_public_block_{false};
   bool saw_private_block_{false};
+
+  // True while parsing a bare (unparenthesized) condition: an empty
+  // `E { }` there is a body block, not a struct literal.
+  bool in_condition_{false};
 
   // --- token access -------------------------------------------------------
   const common::lexing::token &peek(std::uint32_t ahead = 0) const noexcept;
@@ -112,6 +135,7 @@ private:
   ast::node_id parse_error_value();
 
   bool starts_declaration() const noexcept;
+  bool is_type_start_token(std::uint32_t i) const noexcept;
   std::optional<std::uint32_t> scan_generic_end(std::uint32_t i) const noexcept;
 };
 

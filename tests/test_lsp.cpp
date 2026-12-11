@@ -56,6 +56,22 @@ int test_json_round_trip() {
       CHERRY_CHECK(pit::lsp::json::serialize(*v2) == again);
   }
 
+  {
+    // Deeply nested JSON is an error, not a stack overflow.
+    std::string deep(200000, '[');
+    deep.append(200000, ']');
+    CHERRY_CHECK(!pit::lsp::json::parse(deep).has_value());
+    std::string deep_obj;
+    for (int i = 0; i < 100000; ++i)
+      deep_obj += "{\"a\":";
+    deep_obj += "1";
+    for (int i = 0; i < 100000; ++i)
+      deep_obj += "}";
+    CHERRY_CHECK(!pit::lsp::json::parse(deep_obj).has_value());
+    // Modest nesting still parses.
+    CHERRY_CHECK(pit::lsp::json::parse("[[[[1]]]]").has_value());
+  }
+
   CHERRY_CHECK(!pit::lsp::json::parse("{bad}").has_value());
   CHERRY_CHECK(!pit::lsp::json::parse("[1,]").has_value());
   CHERRY_CHECK(!pit::lsp::json::parse("\"\\q\"").has_value());
@@ -165,6 +181,61 @@ int test_hover() {
   return cherry_test::report("lsp-hover");
 }
 
+int test_parse_diagnostic_location() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // A parse error on line 2 (0-based line 1) must not report (0,0).
+  const std::string_view bad_parse =
+      "fn f(): void {\n"
+      "  x = ;\n"
+      "}\n";
+
+  std::ostringstream input;
+  input << request(1, "initialize", "{}");
+  input << did_open("file:///p.pit", bad_parse);
+  input << request(2, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const std::string log = out.str();
+  CHERRY_CHECK(log.find("\"line\":1") != std::string::npos);
+
+  return cherry_test::report("lsp-parse-loc");
+}
+
+int test_hex_array_lengths() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Hex/underscore array lengths agree between resolve (signature) and
+  // check (body): the document is clean, diagnostics publish empty.
+  const std::string_view text =
+      "fn f(u8[0x10] x): void {\n"
+      "  let y = 0 as u8[1_0]*;\n"
+      "  let z = 0 as u8[0x8]*;\n"
+      "}\n";
+
+  std::ostringstream input;
+  input << request(1, "initialize", "{}");
+  input << did_open("file:///arr.pit", text);
+  input << request(2, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const std::string log = out.str();
+  CHERRY_CHECK(log.find("\"diagnostics\":[]") != std::string::npos);
+  CHERRY_CHECK(log.find("array length") == std::string::npos);
+
+  return cherry_test::report("lsp-array-len");
+}
+
 } // namespace
 
 int main() {
@@ -172,5 +243,7 @@ int main() {
   failures += test_json_round_trip();
   failures += test_session();
   failures += test_hover();
+  failures += test_parse_diagnostic_location();
+  failures += test_hex_array_lengths();
   return failures == 0 ? 0 : 1;
 }

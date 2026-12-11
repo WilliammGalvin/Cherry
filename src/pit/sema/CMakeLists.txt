@@ -22,6 +22,7 @@ target_sources(pit_sema PUBLIC
       diagnostic.hpp
       file_id.hpp
       intern_table.hpp
+      literal.hpp
       name.hpp
       node_layout.hpp
       resolve.hpp

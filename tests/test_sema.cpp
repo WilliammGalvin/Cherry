@@ -2,6 +2,7 @@
 
 #include <pit/sema/arena.hpp>
 #include <pit/sema/context.hpp>
+#include <pit/sema/literal.hpp>
 #include <pit/sema/intern_table.hpp>
 #include <pit/sema/scope.hpp>
 #include <pit/sema/type.hpp>
@@ -81,6 +82,26 @@ int test_scope_and_context() {
   return cherry_test::report("sema-scope");
 }
 
+int test_literal_parser() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  using pit::sema::parse_unsigned_literal;
+  CHERRY_CHECK(parse_unsigned_literal("42") == 42);
+  CHERRY_CHECK(parse_unsigned_literal("0xFF") == 255);
+  CHERRY_CHECK(parse_unsigned_literal("0X10") == 16);
+  CHERRY_CHECK(parse_unsigned_literal("1_000") == 1000);
+  CHERRY_CHECK(parse_unsigned_literal("0xFF_FF") == 65535);
+  CHERRY_CHECK(parse_unsigned_literal("18446744073709551615") ==
+               18446744073709551615ULL);
+  CHERRY_CHECK(!parse_unsigned_literal("18446744073709551616").has_value());
+  CHERRY_CHECK(!parse_unsigned_literal("").has_value());
+  CHERRY_CHECK(!parse_unsigned_literal("0x").has_value());
+  CHERRY_CHECK(!parse_unsigned_literal("12a").has_value());
+
+  return cherry_test::report("sema-literal");
+}
+
 } // namespace
 
 int main() {
@@ -88,5 +109,6 @@ int main() {
   failures += test_intern_table();
   failures += test_type_table();
   failures += test_scope_and_context();
+  failures += test_literal_parser();
   return failures == 0 ? 0 : 1;
 }
