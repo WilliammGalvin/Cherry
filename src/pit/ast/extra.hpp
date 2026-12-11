@@ -2,6 +2,7 @@
 
 #include <pit/ast/node.hpp>
 
+#include <cstdint>
 #include <type_traits>
 
 namespace pit::ast {
@@ -11,12 +12,18 @@ struct fn_extra {
   sub_range params;
   node_id return_type;
   sub_range attributes;
+  // Byte range of the preceding doc-comment block in the unit's source
+  // text (0/0 = none); rendered by consumers, not interpreted here.
+  std::uint32_t doc_begin;
+  std::uint32_t doc_end;
 };
 
 struct struct_extra {
   sub_range generic_params;
   sub_range fields;
   sub_range attributes;
+  std::uint32_t doc_begin;
+  std::uint32_t doc_end;
 };
 
 struct impl_extra {

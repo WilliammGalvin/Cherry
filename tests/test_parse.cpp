@@ -22,7 +22,7 @@ pit::parse::parse_result parse_text(std::string_view text,
     return std::unexpected(pit::parse::parse_error{"lex failed", 0, 1, 1});
   held = lx.tokens();
   const std::span<const common::lexing::token> view(held.data(), held.size());
-  pit::parse::parser p{view, text};
+  pit::parse::parser p{view, text, lx.doc_comments()};
   return p.parse();
 }
 
@@ -850,6 +850,101 @@ int test_task11_probes() {
   return cherry_test::report("parse-task11");
 }
 
+int test_doc_comments() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  struct doc_range {
+    std::uint32_t begin{0};
+    std::uint32_t end{0};
+  };
+  std::vector<common::lexing::token> held;
+  common::io::source_info info;
+  const auto doc_of = [&](std::string_view text,
+                          std::size_t item) -> doc_range {
+    auto res = parse_text(text, held, info);
+    if (!res || item >= res->items().size())
+      return {};
+    const auto root = res->items()[item];
+    if (res->tag(root) == pit::ast::node_tag::struct_decl) {
+      const auto e =
+          res->extra<pit::ast::struct_extra>(res->lhs_extra(root));
+      return {e.doc_begin, e.doc_end};
+    }
+    const auto e = res->extra<pit::ast::fn_extra>(res->lhs_extra(root));
+    return {e.doc_begin, e.doc_end};
+  };
+
+  // Doc block before a fn attaches as one first..last range.
+  {
+    const std::string_view text =
+        "/// Adds one.\n/// More.\nfn add(a: i32): i32 { return a; }\n";
+    const auto d = doc_of(text, 0);
+    CHERRY_CHECK(d.begin == 0);
+    CHERRY_CHECK(d.end == 23);
+    CHERRY_CHECK(text.substr(d.begin, d.end - d.begin) ==
+                 "/// Adds one.\n/// More.");
+  }
+  // Block doc before a struct attaches.
+  {
+    const std::string_view text = "/** A point. */\nstruct P { x: i32; }\n";
+    const auto d = doc_of(text, 0);
+    CHERRY_CHECK(d.begin == 0);
+    CHERRY_CHECK(d.end == 15);
+  }
+  // Doc before an impl method attaches to the method, not the impl.
+  {
+    const std::string_view text =
+        "struct C { n: i32; }\n"
+        "impl C {\n"
+        "  /// Gets n.\n"
+        "  fn get(self): i32 { return self.n; }\n"
+        "}\n";
+    auto res = parse_text(text, held, info);
+    CHERRY_CHECK(res.has_value());
+    if (res && res->items().size() == 2) {
+      const auto impl = res->items()[1];
+      const auto ie =
+          res->extra<pit::ast::impl_extra>(res->lhs_extra(impl));
+      const auto methods = res->range<pit::ast::node_id>(ie.methods);
+      CHERRY_CHECK(methods.size() == 1);
+      if (methods.size() == 1) {
+        const auto fe =
+            res->extra<pit::ast::fn_extra>(res->lhs_extra(methods[0]));
+        const auto at = static_cast<std::uint32_t>(text.find("/// Gets n."));
+        CHERRY_CHECK(fe.doc_begin == at);
+        CHERRY_CHECK(fe.doc_end == at + 11);
+      }
+    }
+  }
+  // A plain comment between doc and decl does not break attachment.
+  {
+    const auto d = doc_of("/// Doc.\n// plain\nfn f(): void { return; }\n", 0);
+    CHERRY_CHECK(d.begin == 0);
+    CHERRY_CHECK(d.end == 8);
+  }
+  // Doc before an extern fn attaches.
+  {
+    const auto d = doc_of("/// Extern doc.\nextern fn puts(s: *u8): i32;\n", 0);
+    CHERRY_CHECK(d.begin == 0);
+    CHERRY_CHECK(d.end == 15);
+  }
+  // Doc inside a body attaches to nothing.
+  {
+    const auto d = doc_of("fn f(): void {\n/// inner\nreturn;\n}\n", 0);
+    CHERRY_CHECK(d.begin == 0 && d.end == 0);
+  }
+  // Trailing doc at EOF attaches to nothing; no doc stays 0/0.
+  {
+    const auto d = doc_of("fn f(): void { return; }\n/// trailing\n", 0);
+    CHERRY_CHECK(d.begin == 0 && d.end == 0);
+    const auto plain = doc_of("fn f(): void { return; }\n", 0);
+    CHERRY_CHECK(plain.begin == 0 && plain.end == 0);
+  }
+
+  return cherry_test::report("parse-doc-comments");
+}
+
 } // namespace
 
 int main() {
@@ -868,5 +963,6 @@ int main() {
   failures += test_cast_and_ptr_expr();
   failures += test_depth_and_locations();
   failures += test_task11_probes();
+  failures += test_doc_comments();
   return failures == 0 ? 0 : 1;
 }

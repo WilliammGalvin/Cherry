@@ -271,9 +271,50 @@ ast::node_id parser::parse_top_level(visibility ctx, bool prefixed) {
   return parse_decl();
 }
 
+std::pair<std::uint32_t, std::uint32_t> parser::take_preceding_doc() {
+  std::uint32_t decl_off = UINT32_MAX;
+  if (index_ < tokens_.size())
+    decl_off = tokens_[index_].offset;
+  std::uint32_t prev_end = 0;
+  if (index_ > 0) {
+    const auto &prev = tokens_[index_ - 1];
+    prev_end = prev.offset + prev.length;
+  }
+  std::uint32_t begin = 0;
+  std::uint32_t end = 0;
+  bool have_doc = false;
+  while (doc_index_ < docs_.size()) {
+    const lex::doc_comment &d = docs_[doc_index_];
+    if (d.offset < prev_end) {
+      ++doc_index_;
+      continue;
+    }
+    if (d.offset + d.length > decl_off)
+      break;
+    if (!have_doc) {
+      begin = d.offset;
+      have_doc = true;
+    }
+    end = d.offset + d.length;
+    ++doc_index_;
+  }
+  return {begin, end};
+}
+
+std::pair<std::uint32_t, std::uint32_t> parser::take_pending_doc() {
+  if (!pending_doc_set_)
+    return take_preceding_doc();
+  pending_doc_set_ = false;
+  return {pending_doc_begin_, pending_doc_end_};
+}
+
 // --- declarations -----------------------------------------------------------
 
 ast::node_id parser::parse_decl() {
+  const auto pending = take_preceding_doc();
+  pending_doc_begin_ = pending.first;
+  pending_doc_end_ = pending.second;
+  pending_doc_set_ = true;
   if (check(token_type::kw_func))
     return parse_fn_decl();
   if (check(token_type::kw_extern))
@@ -424,6 +465,7 @@ ast::sub_range parser::parse_param_list() {
 }
 
 ast::node_id parser::parse_fn_decl() {
+  const auto [doc_begin, doc_end] = take_pending_doc();
   expect(token_type::kw_func, "'fn'");
   const auto name = expect(token_type::identifier, "function name");
   const auto generics = parse_generic_params();
@@ -434,12 +476,14 @@ ast::node_id parser::parse_fn_decl() {
   const auto body = parse_block();
 
   const auto extra = tree_.add_extra(ast::fn_extra{
-      generics, params, return_type, {params.end, params.end}});
+      generics, params, return_type, {params.end, params.end}, doc_begin,
+      doc_end});
   return tree_.add(ast::node_tag::fn_decl, name,
                    static_cast<ast::node_id>(extra), body);
 }
 
 ast::node_id parser::parse_extern_fn() {
+  const auto [doc_begin, doc_end] = take_pending_doc();
   expect(token_type::kw_func, "'fn'");
   const auto name = expect(token_type::identifier, "function name");
   const auto params = parse_param_list();
@@ -450,7 +494,7 @@ ast::node_id parser::parse_extern_fn() {
 
   const auto extra = tree_.add_extra(ast::fn_extra{
       {params.start, params.start}, params, return_type,
-      {params.end, params.end}});
+      {params.end, params.end}, doc_begin, doc_end});
   return tree_.add(ast::node_tag::extern_fn, name,
                    static_cast<ast::node_id>(extra), ast::node_id::none);
 }
@@ -461,6 +505,7 @@ ast::node_id parser::parse_extern_decl() {
 }
 
 ast::node_id parser::parse_struct_decl() {
+  const auto [doc_begin, doc_end] = take_pending_doc();
   expect(token_type::kw_struct, "'struct'");
   const auto name = expect(token_type::identifier, "struct name");
   const auto generics = parse_generic_params();
@@ -476,7 +521,8 @@ ast::node_id parser::parse_struct_decl() {
 
   const auto empty =
       tree_.add_range(std::span{scratch_}.subspan(scratch_.size()));
-  const auto extra = tree_.add_extra(ast::struct_extra{generics, fields, empty});
+  const auto extra = tree_.add_extra(
+      ast::struct_extra{generics, fields, empty, doc_begin, doc_end});
   return tree_.add(ast::node_tag::struct_decl, name,
                    static_cast<ast::node_id>(extra));
 }
@@ -510,6 +556,7 @@ ast::node_id parser::parse_field() {
 }
 
 ast::node_id parser::parse_impl_decl() {
+  (void)take_pending_doc(); // impls carry no doc fields in v1
   const auto impl_tok = expect(token_type::kw_impl, "'impl'");
   const auto generics = parse_generic_params();
   const auto target = parse_type();
@@ -551,6 +598,7 @@ ast::node_id parser::parse_impl_decl() {
 }
 
 ast::node_id parser::parse_method_decl() {
+  const auto [doc_begin, doc_end] = take_pending_doc();
   expect(token_type::kw_func, "'fn'");
   const auto name = expect(token_type::identifier, "method name");
   const auto generics = parse_generic_params();
@@ -571,7 +619,8 @@ ast::node_id parser::parse_method_decl() {
   const auto body = parse_block();
 
   const auto extra = tree_.add_extra(ast::fn_extra{
-      generics, params, return_type, {params.end, params.end}});
+      generics, params, return_type, {params.end, params.end}, doc_begin,
+      doc_end});
   return tree_.add(ast::node_tag::fn_decl, name,
                    static_cast<ast::node_id>(extra), body);
 }

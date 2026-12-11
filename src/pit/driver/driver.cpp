@@ -121,7 +121,12 @@ run_lexer(common::io::source_manager &sm, common::io::source_id source) {
     return std::unexpected(user_errors(1));
   }
 
-  return lex_output{source, lx.tokens()};
+  lex_output out;
+  out.source = source;
+  out.tokens = lx.tokens();
+  out.docs = std::vector<lex::doc_comment>(lx.doc_comments().begin(),
+                                           lx.doc_comments().end());
+  return out;
 }
 
 std::expected<parse_output, compile_result>
@@ -131,8 +136,8 @@ run_parser(common::io::source_manager &sm, common::io::source_id source) {
   if (!lexed)
     return std::unexpected(lexed.error());
 
-  parse::parser parser(
-      std::span<const common::lexing::token>(lexed->tokens), info.text);
+  parse::parser parser(std::span<const common::lexing::token>(lexed->tokens),
+                       info.text, std::span<const lex::doc_comment>(lexed->docs));
   auto parsed = parser.parse();
   if (!parsed) {
     const auto &err = parsed.error();

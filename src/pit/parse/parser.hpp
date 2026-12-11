@@ -2,6 +2,7 @@
 
 #include <common/lexing/token.hpp>
 #include <pit/ast/tree.hpp>
+#include <pit/lex/lexer.hpp>
 #include <pit/lex/token_type.hpp>
 
 #include <cstdint>
@@ -30,8 +31,9 @@ public:
   using token_type = lex::token_type;
 
   explicit parser(std::span<const common::lexing::token> tokens,
-                  std::string_view source_text = {}) noexcept
-      : tokens_(tokens), source_text_(source_text) {}
+                  std::string_view source_text = {},
+                  std::span<const lex::doc_comment> docs = {}) noexcept
+      : tokens_(tokens), source_text_(source_text), docs_(docs) {}
 
   parse_result parse();
 
@@ -58,6 +60,13 @@ private:
 
   std::span<const common::lexing::token> tokens_;
   std::string_view source_text_{};
+  // Lexer doc-comment sidecar (source order); consumed via doc_index_.
+  std::span<const lex::doc_comment> docs_{};
+  std::size_t doc_index_{0};
+  // Doc range captured by parse_decl dispatch for the decl being parsed.
+  std::uint32_t pending_doc_begin_{0};
+  std::uint32_t pending_doc_end_{0};
+  bool pending_doc_set_{false};
   ast::tree tree_;
   std::uint32_t index_{0};
   std::uint32_t depth_{0};
@@ -77,6 +86,14 @@ private:
   // Records `height` for `id`, failing with the shared depth message
   // when it exceeds the budget.
   void set_height(ast::node_id id, std::uint32_t height);
+
+  // Consumes the contiguous doc-comment group immediately preceding the
+  // current token (no emitted token between group and decl), returning
+  // its [begin, end) byte range, or {0, 0} when there is none.
+  std::pair<std::uint32_t, std::uint32_t> take_preceding_doc();
+  // Pending doc captured by parse_decl dispatch, consumed by the decl
+  // parsers that record docs (fn/extern/struct/method).
+  std::pair<std::uint32_t, std::uint32_t> take_pending_doc();
 
   std::vector<ast::node_id> scratch_;
 

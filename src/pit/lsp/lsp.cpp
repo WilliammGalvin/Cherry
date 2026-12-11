@@ -228,7 +228,7 @@ void analyze_document(document &doc) {
 
   pit::parse::parser parser(std::span<const common::lexing::token>(
                                 doc.tokens.data(), doc.tokens.size()),
-                            doc.text);
+                            doc.text, lx.doc_comments());
   auto parsed = parser.parse();
   if (!parsed) {
     const auto &err = parsed.error();

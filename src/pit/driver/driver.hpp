@@ -4,6 +4,7 @@
 #include <common/lexing/token.hpp>
 #include <pit/ast/tree.hpp>
 #include <pit/driver/options.hpp>
+#include <pit/lex/lexer.hpp>
 #include <pit/driver/result.hpp>
 
 #include <expected>
@@ -22,6 +23,7 @@ namespace pit::driver {
 struct lex_output {
   common::io::source_id source;
   std::vector<common::lexing::token> tokens;
+  std::vector<lex::doc_comment> docs;
 };
 
 struct parse_output {
