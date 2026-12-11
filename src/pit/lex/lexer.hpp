@@ -13,6 +13,17 @@
 
 namespace pit::lex {
 
+// A doc comment found while skipping trivia, in source order. `offset` is
+// the byte offset of the first '/' and `length` covers the whole comment:
+// for a line doc (`/// ...`) it runs from the first '/' to just before
+// '\n'; for a block doc it includes the opening `/**` and closing `*/`.
+// `block` is true for `/** ... */` docs, false for `///` line docs.
+struct doc_comment {
+  std::uint32_t offset;
+  std::uint32_t length;
+  bool block;
+};
+
 class lexer {
 public:
   using token_list = std::vector<common::lexing::token>;
@@ -32,6 +43,10 @@ public:
 
   const token_list &tokens() const noexcept { return _tokens; }
 
+  std::span<const doc_comment> doc_comments() const noexcept {
+    return _doc_comments;
+  }
+
 private:
   using lex_result = std::expected<void, common::lexing::lex_error>;
 
@@ -40,6 +55,7 @@ private:
   std::span<const char> _text;
   common::cursor::cursor<char> _cursor;
   token_list _tokens{};
+  std::vector<doc_comment> _doc_comments{};
 
   lex_result _lex_identifier_or_keyword();
 
@@ -71,6 +87,7 @@ private:
   void _reset() noexcept {
     _cursor.reset();
     _tokens.clear();
+    _doc_comments.clear();
   }
 
   lex_result _skip_comments_and_whitespace();

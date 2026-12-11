@@ -453,11 +453,33 @@ lexer::lex_result lexer::_skip_comments_and_whitespace() {
     _cursor.advance_while(is_whitespace);
 
     if (_cursor.starts_with("//")) {
+      const auto start = static_cast<std::uint32_t>(_cursor.offset());
+      // Line doc: exactly three slashes. `////` (a fourth '/') is a plain
+      // comment; `///` at end of input or before '\n' is still a doc.
+      const auto *third = _cursor.try_peek(2);
+      const auto *fourth = _cursor.try_peek(3);
+      const bool is_doc = third != nullptr && *third == '/' &&
+                          (fourth == nullptr || *fourth != '/');
       _cursor.advance_while([](char c) { return c != '\n'; });
+      if (is_doc) {
+        const auto end = static_cast<std::uint32_t>(_cursor.offset());
+        _doc_comments.push_back(doc_comment{start, end - start, false});
+      }
       continue;
     }
 
     if (_cursor.starts_with("/*")) {
+      const auto start = static_cast<std::uint32_t>(_cursor.offset());
+      // Block doc rule: `/**` whose fourth character is not '*', except
+      // the empty comment `/**/` which stays plain. So `/*** ... */` and
+      // `/**/` are never doc comments, while `/** ... */` (even with '/'
+      // as the fourth character, e.g. `/** / */`) is. Block docs nest
+      // exactly like plain block comments, and an unterminated block doc
+      // is the same error as an unterminated plain block comment.
+      const auto *fourth = _cursor.try_peek(3);
+      const bool is_doc = _cursor.starts_with("/**") &&
+                          !_cursor.starts_with("/**/") &&
+                          (fourth == nullptr || *fourth != '*');
       const lex_error unterminated =
           _error_here(lex_error_kind::unterminated_block_comment);
       _cursor.advance(2);
@@ -482,6 +504,10 @@ lexer::lex_result lexer::_skip_comments_and_whitespace() {
         _cursor.advance();
       }
 
+      if (is_doc) {
+        const auto end = static_cast<std::uint32_t>(_cursor.offset());
+        _doc_comments.push_back(doc_comment{start, end - start, true});
+      }
       continue;
     }
 
