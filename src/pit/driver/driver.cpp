@@ -82,27 +82,13 @@ run_parser(common::io::source_manager &sm, common::io::source_id source) {
     return std::unexpected(lexed.error());
 
   parse::parser parser(
-      std::span<const common::lexing::token>(lexed->tokens));
+      std::span<const common::lexing::token>(lexed->tokens), info.text);
   auto parsed = parser.parse();
   if (!parsed) {
     const auto &err = parsed.error();
-    const auto text = sm.get_source(source).text;
-    std::uint32_t line = 1;
-    std::uint32_t col = 1;
-    const std::uint32_t stop =
-        err.offset < text.size() ? err.offset
-                                 : static_cast<std::uint32_t>(text.size());
-    for (std::uint32_t i = 0; i < stop; ++i) {
-      if (text[i] == '\n') {
-        ++line;
-        col = 1;
-      } else {
-        ++col;
-      }
-    }
     std::fprintf(stderr, "%.*s:%u:%u: error: %s\n",
-                 static_cast<int>(info.path.size()), info.path.data(), line,
-                 col, err.message.c_str());
+                 static_cast<int>(info.path.size()), info.path.data(),
+                 err.line, err.column, err.message.c_str());
     return std::unexpected(user_errors(1));
   }
 

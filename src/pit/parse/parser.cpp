@@ -135,8 +135,22 @@ ast::token_id parser::expect(token_type type, std::string_view what) {
 
 void parser::fail(std::string message) const {
   const common::lexing::token &tok = peek();
+  std::uint32_t line = 1;
+  std::uint32_t column = 1;
+  const std::uint32_t stop =
+      tok.offset < source_text_.size()
+          ? tok.offset
+          : static_cast<std::uint32_t>(source_text_.size());
+  for (std::uint32_t i = 0; i < stop; ++i) {
+    if (source_text_[i] == '\n') {
+      ++line;
+      column = 1;
+    } else {
+      ++column;
+    }
+  }
   throw error_signal{
-      parse_error{std::move(message), tok.offset, 1, 1}};
+      parse_error{std::move(message), tok.offset, line, column}};
 }
 
 // --- entry point ------------------------------------------------------------
@@ -157,6 +171,8 @@ parse_result parser::parse() {
 }
 
 ast::node_id parser::parse_top_level() {
+  const depth_guard guard{*this};
+  (void)guard;
   // `public { ... }` groups declarations without introducing a scope.
   // `private { ... }` is the explicit spelling of the default: without a
   // scope the declarations are file-private. Visibility is not enforced
@@ -536,6 +552,8 @@ ast::node_id parser::parse_param() {
 }
 
 ast::node_id parser::parse_type() {
+  const depth_guard guard{*this};
+  (void)guard;
   if (check(token_type::question)) {
     const auto tok = advance();
     const auto inner = parse_type();
@@ -600,6 +618,8 @@ ast::node_id parser::parse_type() {
 // --- statements -------------------------------------------------------------
 
 ast::node_id parser::parse_block() {
+  const depth_guard guard{*this};
+  (void)guard;
   const auto brace = expect(token_type::left_brace, "'{'");
 
   const auto mark = scratch_.size();
@@ -898,6 +918,8 @@ ast::node_id parser::parse_condition() {
 }
 
 ast::node_id parser::parse_if() {
+  const depth_guard guard{*this};
+  (void)guard;
   const auto tok = expect(token_type::kw_if, "'if'");
   const auto condition = parse_condition();
 
@@ -996,6 +1018,8 @@ ast::node_id parser::parse_cast() {
 }
 
 ast::node_id parser::parse_binary(int min_precedence) {
+  const depth_guard guard{*this};
+  (void)guard;
   ast::node_id lhs = parse_cast();
 
   while (true) {
@@ -1038,6 +1062,8 @@ ast::node_id parser::parse_jump_operand() {
 }
 
 ast::node_id parser::parse_unary() {
+  const depth_guard guard{*this};
+  (void)guard;
   if (check(token_type::kw_try)) {
     const auto tok = advance();
     return tree_.add(ast::node_tag::try_expr, tok, parse_unary());

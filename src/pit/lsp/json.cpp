@@ -14,6 +14,18 @@ struct parser {
   std::string_view text;
   std::size_t pos{0};
   std::string error;
+  unsigned depth{0};
+
+  static constexpr unsigned kMaxDepth = 512;
+
+  struct depth_guard {
+    explicit depth_guard(parser &self) : self_(self), ok_(++self_.depth <= kMaxDepth) {}
+    ~depth_guard() { --self_.depth; }
+    depth_guard(const depth_guard &) = delete;
+    depth_guard &operator=(const depth_guard &) = delete;
+    parser &self_;
+    bool ok_;
+  };
 
   bool fail(std::string_view message) {
     error = std::string(message) + " at offset " + std::to_string(pos);
@@ -82,6 +94,11 @@ struct parser {
   }
 
   std::expected<value, std::string> parse_object() {
+    const depth_guard guard{*this};
+    if (!guard.ok_) {
+      fail("nesting too deep");
+      return std::unexpected(error);
+    }
     ++pos; // '{'
     object out;
     skip_ws();
@@ -116,6 +133,11 @@ struct parser {
   }
 
   std::expected<value, std::string> parse_array() {
+    const depth_guard guard{*this};
+    if (!guard.ok_) {
+      fail("nesting too deep");
+      return std::unexpected(error);
+    }
     ++pos; // '['
     array out;
     skip_ws();

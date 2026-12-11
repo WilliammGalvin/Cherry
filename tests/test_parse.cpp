@@ -22,7 +22,7 @@ pit::parse::parse_result parse_text(std::string_view text,
     return std::unexpected(pit::parse::parse_error{"lex failed", 0, 1, 1});
   held = lx.tokens();
   const std::span<const common::lexing::token> view(held.data(), held.size());
-  pit::parse::parser p{view};
+  pit::parse::parser p{view, text};
   return p.parse();
 }
 
@@ -576,6 +576,69 @@ int test_cast_and_ptr_expr() {
   return cherry_test::report("parse-cast-ptr");
 }
 
+int test_depth_and_locations() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::vector<common::lexing::token> held;
+  common::io::source_info info;
+
+  // A located parse error reports its real line/column, not 1:1. The
+  // offending token is on line 3 ("  return ;;;" is fine; the bad token
+  // below is the second ';' target missing expression... use a missing
+  // operand on line 3).
+  const auto located = parse_text("fn f(): void {\n"
+                                  "  i32 x = 1;\n"
+                                  "  x = ;\n"
+                                  "}\n",
+                                  held, info);
+  CHERRY_CHECK(!located.has_value());
+  if (!located) {
+    CHERRY_CHECK(located.error().line == 3);
+    CHERRY_CHECK(located.error().to_str().rfind("3:", 0) == 0);
+  }
+
+  // Pathologically deep nesting is a located parse error, not a crash.
+  {
+    std::string deep = "fn f(): i32 { return ";
+    deep.append(200000, '(');
+    deep += "1";
+    deep.append(200000, ')');
+    deep += "; }";
+    const auto res = parse_text(deep, held, info);
+    CHERRY_CHECK(!res.has_value());
+    if (!res)
+      CHERRY_CHECK(res.error().message.find("depth") != std::string::npos ||
+                   res.error().message.find("nesting") != std::string::npos);
+  }
+  {
+    // Long unary chains are bounded too.
+    std::string deep = "fn f(): i32 { return ";
+    deep.append(200000, '!');
+    deep += "x; }";
+    CHERRY_CHECK(!parse_text(deep, held, info).has_value());
+  }
+  {
+    // Long else-if chains are bounded too.
+    std::string deep = "fn f(): void { if a { return; }";
+    for (int i = 0; i < 100000; ++i)
+      deep += " else if a { return; }";
+    deep += " }";
+    CHERRY_CHECK(!parse_text(deep, held, info).has_value());
+  }
+  // Modest nesting still parses.
+  {
+    std::string ok = "fn f(): i32 { return ";
+    ok.append(100, '(');
+    ok += "1";
+    ok.append(100, ')');
+    ok += "; }";
+    CHERRY_CHECK(parse_text(ok, held, info).has_value());
+  }
+
+  return cherry_test::report("parse-depth-loc");
+}
+
 } // namespace
 
 int main() {
@@ -592,5 +655,6 @@ int main() {
   failures += test_optional_expr();
   failures += test_error_union();
   failures += test_cast_and_ptr_expr();
+  failures += test_depth_and_locations();
   return failures == 0 ? 0 : 1;
 }

@@ -29,8 +29,9 @@ class parser {
 public:
   using token_type = lex::token_type;
 
-  explicit parser(std::span<const common::lexing::token> tokens) noexcept
-      : tokens_(tokens) {}
+  explicit parser(std::span<const common::lexing::token> tokens,
+                  std::string_view source_text = {}) noexcept
+      : tokens_(tokens), source_text_(source_text) {}
 
   parse_result parse();
 
@@ -39,9 +40,27 @@ private:
     parse_error error;
   };
 
+  // Recursion budget shared by the expression/type/block parsers: a
+  // single counter keeps deeply nested input a located parse error
+  // instead of a stack overflow.
+  static constexpr std::uint32_t kMaxDepth = 512;
+
+  struct depth_guard {
+    explicit depth_guard(parser &self) : self_(self) {
+      if (++self_.depth_ > kMaxDepth)
+        self_.fail("maximum nesting depth exceeded");
+    }
+    ~depth_guard() { --self_.depth_; }
+    depth_guard(const depth_guard &) = delete;
+    depth_guard &operator=(const depth_guard &) = delete;
+    parser &self_;
+  };
+
   std::span<const common::lexing::token> tokens_;
+  std::string_view source_text_{};
   ast::tree tree_;
   std::uint32_t index_{0};
+  std::uint32_t depth_{0};
 
   std::vector<ast::node_id> scratch_;
 
