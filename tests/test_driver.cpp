@@ -1774,6 +1774,55 @@ int test_unsigned_runs() {
       "}",
       11));
 
+  // Method-call result widening is unsigned (zext, not sext): a u32
+  // method result above the signed maximum widened to u64 must compare
+  // equal to its zero-extended value, not to 2^64-1.
+  CHERRY_CHECK(build_run(
+      "u32_method_widen.pit",
+      "struct C { n: u32; }\n"
+      "impl C { fn get(self): u32 { return self.n; } }\n"
+      "fn main(): i32 {\n"
+      "  C c = C { n: 4294967295 };\n"
+      "  u64 x = c.get();\n"
+      "  if x == 4294967295 { return 42; }\n"
+      "  return 1;\n"
+      "}",
+      42));
+  // A u64 method result compares unsigned directly.
+  CHERRY_CHECK(build_run(
+      "u64_method_gt.pit",
+      "struct C { n: u64; }\n"
+      "impl C { fn get(self): u64 { return self.n; } }\n"
+      "fn main(): i32 {\n"
+      "  C c = C { n: 18446744073709551615 };\n"
+      "  if c.get() > 5 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // Static-call result widening is unsigned.
+  CHERRY_CHECK(build_run(
+      "u32_static_widen.pit",
+      "struct C { n: u32; }\n"
+      "impl C { fn maxu(): u32 { return 4294967295; } }\n"
+      "fn main(): i32 {\n"
+      "  u64 x = C.maxu();\n"
+      "  if x == 4294967295 { return 42; }\n"
+      "  return 1;\n"
+      "}",
+      42));
+  // ?? payload from a method call widens unsigned.
+  CHERRY_CHECK(build_run(
+      "u32_method_coalesce.pit",
+      "struct C { n: u32; }\n"
+      "impl C { fn get(self): ?u32 { return self.n; } }\n"
+      "fn main(): i32 {\n"
+      "  C c = C { n: 4294967295 };\n"
+      "  u64 x = c.get() ?? 0;\n"
+      "  if x == 4294967295 { return 42; }\n"
+      "  return 1;\n"
+      "}",
+      42));
+
   // Out-of-range literals are still clean compile errors.
   CHERRY_CHECK(build_fail(
       "oor_i32.pit",

@@ -417,6 +417,33 @@ int test_unsigned_codegen() {
   ir = ir_of("fn f(a: i32): f64 { return a as f64; }", ok);
   CHERRY_CHECK(ok);
   CHERRY_CHECK(ir.find("sitofp") != std::string::npos);
+  // Method-call result widening is unsigned (zext, not sext).
+  ir = ir_of("struct C { n: u32; }\n"
+             "impl C { fn get(self): u32 { return self.n; } }\n"
+             "fn f(c: C): u64 { return c.get(); }",
+             ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("zext") != std::string::npos);
+  // Static-call result widening is unsigned.
+  ir = ir_of("struct C { n: u32; }\n"
+             "impl C { fn val(): u32 { return 7; } }\n"
+             "fn f(): u64 { return C.val(); }",
+             ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("zext") != std::string::npos);
+  // try payload widening is unsigned.
+  ir = ir_of("fn g(): !u32 { return 7; }\n"
+             "fn f(): !u64 { u64 x = try g(); return x; }",
+             ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("zext") != std::string::npos);
+  // ?? payload from a method call widens unsigned.
+  ir = ir_of("struct C { n: u32; }\n"
+             "impl C { fn get(self): ?u32 { return self.n; } }\n"
+             "fn f(c: C): u64 { return c.get() ?? 0; }",
+             ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("zext") != std::string::npos);
 
   return cherry_test::report("codegen-unsigned");
 }

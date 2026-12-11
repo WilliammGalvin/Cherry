@@ -727,6 +727,101 @@ private:
     return type_node_unsigned(found->second.type_node);
   }
 
+  // Struct type of a method-call receiver: an explicit type
+  // (`Type.m()` / `V<T>.m()`), a value expression of struct type, or a
+  // pointer to one. Mirrors emit_method_call's resolution without
+  // emitting; nullptr when not statically determinable.
+  llvm::StructType *receiver_struct_of(node_id recv) {
+    if (recv == node_id::none)
+      return nullptr;
+    const auto tag = _cur.tree->tag(recv);
+    if (tag == node_tag::type_name || tag == node_tag::type_generic) {
+      std::string error;
+      llvm::Type *ty = lower_type_node(recv, {}, {}, error);
+      return ty != nullptr ? llvm::dyn_cast<llvm::StructType>(ty) : nullptr;
+    }
+    if (llvm::StructType *st = static_struct_of(recv))
+      return st;
+    if (tag == node_tag::identifier) {
+      // Bare `Name.m()` static call: a struct name with no local slot.
+      const std::string name(spelling_of(recv));
+      if (lookup(name) == nullptr) {
+        const auto found_struct = _structs.find(name);
+        if (found_struct != _structs.end() &&
+            generic_count_of(found_struct->second) == 0) {
+          std::string error;
+          return instantiate_struct(found_struct->second, {}, error);
+        }
+      }
+    }
+    llvm::Type *vt = static_value_type(recv);
+    if (vt == nullptr)
+      return nullptr;
+    if (auto *st = llvm::dyn_cast<llvm::StructType>(vt))
+      return st;
+    if (vt->isPointerTy())
+      return llvm::dyn_cast<llvm::StructType>(static_pointee_of(recv));
+    return nullptr;
+  }
+
+  struct method_return_info {
+    node_id return_type{node_id::none};
+    std::uint32_t unit{0};
+    struct_layout layout;
+  };
+
+  // Return-type node of method `name` on struct `base`, with a copy of
+  // the receiver's layout (for generic env resolution). The returned
+  // type node belongs to `unit`'s tree; callers guard before reading it.
+  std::optional<method_return_info>
+  method_return_info_for(llvm::StructType *base, std::string_view name) {
+    const auto found_layout = _struct_layouts.find(base);
+    if (found_layout == _struct_layouts.end())
+      return std::nullopt;
+    const struct_layout layout = found_layout->second;
+    const std::string struct_name = struct_name_of(layout.entry);
+    const auto impls = _impls.find(struct_name);
+    if (impls == _impls.end())
+      return std::nullopt;
+    for (const impl_entry &impl : impls->second) {
+      unit_guard guard(*this, impl.unit);
+      const ast::tree *tree = _cur.tree;
+      const auto extra =
+          tree->extra<ast::impl_extra>(tree->lhs_extra(impl.decl));
+      for (node_id m : tree->range<node_id>(extra.methods)) {
+        if (tree->tag(m) != node_tag::fn_decl ||
+            spelling(tree->main_token(m)) != name)
+          continue;
+        const auto fe = tree->extra<ast::fn_extra>(tree->lhs_extra(m));
+        if (!tree->range<node_id>(fe.generic_params).empty())
+          continue; // generic methods arrive via generic_call nodes
+        return method_return_info{fe.return_type, impl.unit, layout};
+      }
+    }
+    return std::nullopt;
+  }
+
+  // Signedness of a method/static call's return type.
+  std::optional<bool> method_return_unsigned(llvm::StructType *base,
+                                             std::string_view name) {
+    auto info = method_return_info_for(base, name);
+    if (!info || info->return_type == node_id::none)
+      return std::nullopt;
+    unit_guard guard(*this, info->unit);
+    std::vector<std::string> saved_names = _env_names;
+    std::vector<llvm::Type *> saved_types = _env_types;
+    std::vector<std::optional<bool>> saved_unsigneds = _env_unsigneds;
+    _env_names = info->layout.generic_names;
+    _env_types = info->layout.args;
+    _env_unsigneds = info->layout.arg_unsigneds;
+    _env_unsigneds.resize(_env_names.size());
+    std::optional<bool> result = type_node_unsigned(info->return_type);
+    _env_names = std::move(saved_names);
+    _env_types = std::move(saved_types);
+    _env_unsigneds = std::move(saved_unsigneds);
+    return result;
+  }
+
   // Signedness of the pointee of a pointer-typed expression node.
   std::optional<bool> pointee_unsigned_of(node_id n) {
     if (n == node_id::none)
@@ -801,6 +896,18 @@ private:
       return node_unsigned(_cur.tree->lhs(n));
     case node_tag::call: {
       const node_id callee = _cur.tree->lhs(n);
+      if (_cur.tree->tag(callee) == node_tag::field_access) {
+        llvm::StructType *base = receiver_struct_of(_cur.tree->lhs(callee));
+        if (base == nullptr)
+          return std::nullopt;
+        auto info = method_return_info_for(base, spelling_of(callee));
+        if (!info || info->return_type == node_id::none)
+          return std::nullopt;
+        unit_guard guard(*this, info->unit);
+        if (_cur.tree->tag(info->return_type) != node_tag::type_pointer)
+          return std::nullopt;
+        return type_node_unsigned(_cur.tree->lhs(info->return_type));
+      }
       if (_cur.tree->tag(callee) != node_tag::identifier)
         return std::nullopt;
       const std::string name(spelling_of(callee));
@@ -1046,6 +1153,14 @@ private:
     }
     case node_tag::call: {
       const node_id callee = _cur.tree->lhs(n);
+      if (_cur.tree->tag(callee) == node_tag::field_access) {
+        // Method/static call: signedness of the resolved method's
+        // return type (method_return_unsigned unwraps ?T/!T payloads).
+        llvm::StructType *base = receiver_struct_of(_cur.tree->lhs(callee));
+        if (base == nullptr)
+          return std::nullopt;
+        return method_return_unsigned(base, spelling_of(callee));
+      }
       if (_cur.tree->tag(callee) != node_tag::identifier)
         return std::nullopt;
       const std::string name(spelling_of(callee));
@@ -1116,8 +1231,14 @@ private:
             return type_node_unsigned(_cur.tree->lhs(tn));
         }
       }
-      return std::nullopt;
+      // General lhs (call/field/deref/index/cast/try/...): its
+      // signedness already unwraps ?T payloads via type_node_unsigned.
+      return node_unsigned(lhs);
     }
+    case node_tag::try_expr:
+      // The result is the payload of the operand's error union;
+      // operand signedness unwraps !T to T via type_node_unsigned.
+      return node_unsigned(_cur.tree->lhs(n));
     default:
       return std::nullopt;
     }
