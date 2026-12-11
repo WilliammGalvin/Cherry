@@ -23,6 +23,9 @@ private {
 }
 
 public {
+  /// Allocates room for `count` values of `T` (at least one byte).
+  /// Fails with `error.out_of_memory` if the byte count overflows
+  /// or the allocation fails.
   fn alloc<T>(count: usize): !T* {
     let bytes: usize = try byte_count<T>(count);
     let p: u8* = libc.malloc(bytes);
@@ -32,6 +35,10 @@ public {
     return p as T*;
   }
 
+  /// Resizes the block at `ptr` to hold `count` values of `T`; the
+  /// block may move. Fails with `error.out_of_memory` if the byte
+  /// count overflows or reallocation fails, leaving the original
+  /// block unchanged.
   fn resize<T>(ptr: T*, count: usize): !T* {
     let bytes: usize = try byte_count<T>(count);
     let p: u8* = libc.realloc(ptr as u8*, bytes);
@@ -41,6 +48,8 @@ public {
     return p as T*;
   }
 
+  /// Frees a block returned by `alloc` or `resize`.
+  /// Freeing a null pointer does nothing.
   fn heap_free<T>(ptr: T*): void {
     libc.free(ptr as u8*);
   }
