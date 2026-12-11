@@ -1,0 +1,18 @@
+Pit standard library
+
+Copyright (c) 2026 William Galvin
+
+The Pit standard library in this directory is available under the
+terms of the Mozilla Public License 2.0 (MPL-2.0). The full license
+text is in LICENSES/MPL-2.0.txt at the repository root.
+
+In short: you may link this standard library into programs and
+distribute those programs under any terms you wish, but if you modify
+standard library files, your modifications must be released under the
+MPL-2.0 as well.
+
+Everything else in the Cherry repository (the compiler, build driver,
+tools, tests, and examples) is available under the GNU General Public
+License version 3 only (GPL-3.0-only); see the repository-root LICENSE.
+
+SPDX-License-Identifier: MPL-2.0

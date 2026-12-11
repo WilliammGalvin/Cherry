@@ -1,0 +1,37 @@
+Cherry licensing
+
+Copyright (c) 2026 William Galvin
+
+Cherry is free software, disclosed under a split license following the
+model of the Hare programming language:
+
+* The Cherry compiler, build driver (Orchard), tools, tests, and
+  examples -- everything except the Pit standard library -- are
+  available under the terms of the GNU General Public License version
+  3 only (GPL-3.0-only). The full license text is in
+  LICENSES/GPL-3.0.txt.
+
+  In short: you may use and redistribute Cherry, but any modified
+  version you distribute must be licensed under the GPL as well, with
+  its complete corresponding source.
+
+* The Pit standard library (stdlib/pit/std/) is available under the
+  terms of the Mozilla Public License 2.0 (MPL-2.0). The full license
+  text is in LICENSES/MPL-2.0.txt, and stdlib/pit/std/LICENSE contains
+  the same notice where the standard library lives.
+
+  In short: you may link the standard library into programs and
+  distribute those programs under any terms you wish, but if you
+  modify standard library files, your modifications must be released
+  under the MPL-2.0 as well.
+
+Programs written in the Pit language are not works based on Cherry
+merely by being compiled with it, and may be distributed under any
+terms.
+
+Dependencies keep their own licenses: petal and dotorchard are MIT
+licensed (Copyright (c) 2026 William Galvin), and LLVM is available
+under the Apache License 2.0 with LLVM Exceptions. Their notices
+remain in their respective repositories.
+
+SPDX-License-Identifier: GPL-3.0-only AND MPL-2.0

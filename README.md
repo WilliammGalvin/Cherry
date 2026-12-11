@@ -131,3 +131,12 @@ limitation), builds are whole-project rather than per-file cached, and the
 standard library is opt-in rather than linked by default. As a v0.1.0
 project with no legacy-compatibility constraints, expect the language and
 build surface to keep changing — deliberately, and in the open.
+
+## License
+
+Cherry uses a split license (following the Hare language model): the
+compiler, driver, and tools are GPL-3.0-only, while the Pit standard
+library is MPL-2.0 — you can link it into programs under any terms, but
+modifications to Cherry itself, and to the stdlib, stay open. Programs
+written in Pit may be distributed under any terms. See [LICENSE](LICENSE)
+for the full texts.
