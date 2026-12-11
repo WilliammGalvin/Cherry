@@ -52,7 +52,7 @@ target_sources(pit_codegen PUBLIC
 
 target_link_libraries(pit_codegen
     PUBLIC  pit::ast pit::lex ${pit_llvm_libs}
-    PRIVATE cherry::options)
+    PRIVATE cherry::options pit::sema)
 
 target_include_directories(pit_codegen SYSTEM PUBLIC ${LLVM_INCLUDE_DIRS})
 target_compile_definitions(pit_codegen PRIVATE ${LLVM_DEFINITIONS})

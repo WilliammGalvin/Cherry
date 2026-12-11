@@ -1401,6 +1401,144 @@ int test_global_alias_sizeof_runs() {
   return cherry_test::report("driver-global");
 }
 
+int test_unsigned_runs() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+
+  // Build-and-run oracle: the process exit code is the expected value.
+  auto build_run = [&](const char *name, std::string_view text,
+                       int expect_exit) {
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.emit = pit::driver::emit_kind::exe;
+    opts.input_paths.push_back(write_temp(name, text));
+    auto out = dir / name;
+    out.replace_extension("");
+    opts.output_path = out;
+    if (!pit::driver::compile(opts, sm).ok())
+      return false;
+    const std::string cmd = "'" + out.string() + "'";
+    const int status = std::system(cmd.c_str());
+    return WIFEXITED(status) && WEXITSTATUS(status) == expect_exit;
+  };
+  auto build_fail = [&](const char *name, std::string_view text) {
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.emit = pit::driver::emit_kind::exe;
+    opts.input_paths.push_back(write_temp(name, text));
+    auto out = dir / name;
+    out.replace_extension("");
+    opts.output_path = out;
+    return !pit::driver::compile(opts, sm).ok();
+  };
+
+  // u32 above the signed maximum compares greater than a small literal.
+  CHERRY_CHECK(build_run(
+      "u32_gt.pit",
+      "fn main(): i32 {\n"
+      "  u32 a = 3000000000;\n"
+      "  if a > 5 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // Unsigned division above the signed maximum.
+  CHERRY_CHECK(build_run(
+      "u32_div.pit",
+      "fn main(): i32 {\n"
+      "  u32 a = 3000000000;\n"
+      "  u32 b = 1000000000;\n"
+      "  u32 q = a / b;\n"
+      "  if q == 3 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // Unsigned remainder: 3000000001 = 7 * 428571428 + 5.
+  CHERRY_CHECK(build_run(
+      "u32_rem.pit",
+      "fn main(): i32 {\n"
+      "  u32 a = 3000000001;\n"
+      "  u32 r = a % 7;\n"
+      "  if r == 5 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // u64 max literal is accepted and compares above small values.
+  CHERRY_CHECK(build_run(
+      "u64_max.pit",
+      "fn main(): i32 {\n"
+      "  u64 m = 18446744073709551615;\n"
+      "  if m > 5 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // u64 division of u64 max by 3.
+  CHERRY_CHECK(build_run(
+      "u64_div.pit",
+      "fn main(): i32 {\n"
+      "  u64 a = 18446744073709551615;\n"
+      "  u64 q = a / 3;\n"
+      "  if q == 6148914691236517205 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // u64 -> f64 conversion is unsigned (UIToFP), not signed-wrapped.
+  CHERRY_CHECK(build_run(
+      "u64_f64.pit",
+      "fn main(): i32 {\n"
+      "  u64 big = 18446744073709551615;\n"
+      "  f64 d = big as f64;\n"
+      "  if d > 1.0e19 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // f64 -> u32 conversion is unsigned (FPToUI) above the signed maximum.
+  CHERRY_CHECK(build_run(
+      "f64_u32.pit",
+      "fn main(): i32 {\n"
+      "  f64 d = 3000000000.0;\n"
+      "  u32 u = d as u32;\n"
+      "  if u == 3000000000 as u32 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // u8 accepts 200 (above its signed interpretation).
+  CHERRY_CHECK(build_run(
+      "u8_200.pit",
+      "fn main(): i32 {\n"
+      "  u8 x = 200;\n"
+      "  return x as i32;\n"
+      "}",
+      200));
+  // i64 minimum literal parses and compares signed.
+  CHERRY_CHECK(build_run(
+      "i64_min.pit",
+      "fn main(): i32 {\n"
+      "  i64 lo = -9223372036854775808;\n"
+      "  if lo < -1 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+
+  // Out-of-range literals are still clean compile errors.
+  CHERRY_CHECK(build_fail(
+      "oor_i32.pit",
+      "fn main(): i32 {\n"
+      "  i32 x = 3000000000;\n"
+      "  return x;\n"
+      "}"));
+  CHERRY_CHECK(build_fail(
+      "oor_u8.pit",
+      "fn main(): i32 {\n"
+      "  u8 x = 300;\n"
+      "  return x as i32;\n"
+      "}"));
+
+  return cherry_test::report("driver-unsigned");
+}
+
 } // namespace
 
 int main() {
@@ -1435,5 +1573,6 @@ int main() {
   failures += test_generic_method_runs();
   failures += test_while_let_runs();
   failures += test_global_alias_sizeof_runs();
+  failures += test_unsigned_runs();
   return failures == 0 ? 0 : 1;
 }

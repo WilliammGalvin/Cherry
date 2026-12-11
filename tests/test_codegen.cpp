@@ -364,6 +364,63 @@ int test_codegen_errors() {
   return cherry_test::report("codegen-errors");
 }
 
+std::string ir_of(std::string_view text, bool &ok) {
+  auto f = lex_parse(text);
+  ok = f.parsed;
+  if (!ok)
+    return {};
+  llvm::LLVMContext ctx;
+  const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(), f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test"};
+  auto mod = pit::codegen::generate(ctx, in);
+  ok = mod.has_value();
+  if (!mod)
+    return {};
+  return print_module(**mod);
+}
+
+int test_unsigned_codegen() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  bool ok = false;
+  // Unsigned comparison predicates.
+  std::string ir = ir_of("fn f(a: u32, b: u32): bool { return a > b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("icmp ugt") != std::string::npos);
+  ir = ir_of("fn f(a: u64, b: u64): bool { return a <= b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("icmp ule") != std::string::npos);
+  // Unsigned division and remainder.
+  ir = ir_of("fn f(a: u32, b: u32): u32 { return a / b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("udiv") != std::string::npos);
+  ir = ir_of("fn f(a: u32, b: u32): u32 { return a % b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("urem") != std::string::npos);
+  // Signed division stays signed for signed types.
+  ir = ir_of("fn f(a: i32, b: i32): i32 { return a / b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("sdiv") != std::string::npos);
+  // u64 -> f64 uses uitofp; f64 -> u32 uses fptoui.
+  ir = ir_of("fn f(a: u64): f64 { return a as f64; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("uitofp") != std::string::npos);
+  ir = ir_of("fn f(a: f64): u32 { return a as u32; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("fptoui") != std::string::npos);
+  // i32 -> f64 keeps sitofp.
+  ir = ir_of("fn f(a: i32): f64 { return a as f64; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("sitofp") != std::string::npos);
+
+  return cherry_test::report("codegen-unsigned");
+}
+
 int test_native_datalayout_sizeof() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -407,5 +464,6 @@ int main() {
   failures += test_wasm_triple();
   failures += test_codegen_errors();
   failures += test_native_datalayout_sizeof();
+  failures += test_unsigned_codegen();
   return failures == 0 ? 0 : 1;
 }
