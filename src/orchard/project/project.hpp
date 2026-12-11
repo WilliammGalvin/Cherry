@@ -5,17 +5,27 @@
 #include <orchard/dot/load.hpp>
 #include <orchard/project/manifest.hpp>
 #include <orchard/project/module.hpp>
+#include <string>
 #include <vector>
 
 namespace orchard {
 
-enum class project_error {
-  invalid_root_path,
-  manifest_not_found,
-  manifest_parse_error,
-  manifest_invalid,
-  src_directory_not_found,
-  entry_not_found,
+// A scan failure: a machine-readable kind plus a human-readable message
+// (a rendered dotorchard diagnostic for parse/conversion failures, or a
+// `path: error: ...` line for filesystem failures). Internal API — the
+// only consumers are the orchard CLI handlers.
+struct project_error {
+  enum class code {
+    invalid_root_path,
+    manifest_not_found,
+    manifest_parse_error,
+    manifest_invalid,
+    src_directory_not_found,
+    entry_not_found,
+  };
+
+  code kind{code::manifest_invalid};
+  std::string message;
 };
 
 class project {

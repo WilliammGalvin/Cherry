@@ -32,6 +32,14 @@ bool force_rebuild(const petal::command_context &ctx) {
   return ctx.flag("force");
 }
 
+// Project-load failures carry a rendered diagnostic (or a path:line
+// message); they go to stderr, never stdout.
+void print_project_error(const project_error &err) {
+  std::fprintf(stderr, "error: %s", err.message.c_str());
+  if (err.message.empty() || err.message.back() != '\n')
+    std::fprintf(stderr, "\n");
+}
+
 std::optional<pit::driver::build_target>
 parse_target(const petal::command_context &ctx) {
   const auto value = ctx.value("target");
@@ -118,7 +126,7 @@ build_result do_build(const build_request &req) {
   const auto tgt = req.target;
   project proj(root);
   if (auto res = proj.scan(); !res) {
-    std::puts("error: cannot load project");
+    print_project_error(res.error());
     return {2, {}};
   }
 
@@ -261,7 +269,7 @@ process.exitCode = rc & 0xff;
 int cmd_check(const petal::command_context &ctx) {
   project proj(project_dir(ctx));
   if (auto res = proj.scan(); !res) {
-    std::puts("error: cannot load project");
+    print_project_error(res.error());
     return 2;
   }
 
@@ -281,21 +289,21 @@ int cmd_build(const petal::command_context &ctx) {
   req.force = force_rebuild(ctx);
   const auto tgt = parse_target(ctx);
   if (!tgt.has_value()) {
-    std::printf("error: unknown target '%s' (expected native or wasm32)\n",
+    std::fprintf(stderr, "error: unknown target '%s' (expected native or wasm32)\n",
                  std::string(ctx.value("target").value_or("")).c_str());
     return 2;
   }
   req.target = *tgt;
   const auto emit = parse_emit(ctx);
   if (!emit.has_value()) {
-    std::printf("error: unknown emit kind '%s' (expected exe, obj, or ir)\n",
+    std::fprintf(stderr, "error: unknown emit kind '%s' (expected exe, obj, or ir)\n",
                  std::string(ctx.value("emit").value_or("")).c_str());
     return 2;
   }
   req.emit = *emit;
   const auto opt = parse_opt(ctx);
   if (!opt.has_value()) {
-    std::printf("error: unknown opt level '%s' (expected 0-3)\n",
+    std::fprintf(stderr, "error: unknown opt level '%s' (expected 0-3)\n",
                  std::string(ctx.value("opt").value_or("")).c_str());
     return 2;
   }
@@ -315,7 +323,7 @@ int cmd_lsp(const petal::command_context &) {
 
 int cmd_run(const petal::command_context &ctx) {  const auto tgt = parse_target(ctx);
   if (!tgt.has_value()) {
-    std::printf("error: unknown target '%s' (expected native or wasm32)\n",
+    std::fprintf(stderr, "error: unknown target '%s' (expected native or wasm32)\n",
                  std::string(ctx.value("target").value_or("")).c_str());
     return 2;
   }

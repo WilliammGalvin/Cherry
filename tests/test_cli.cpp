@@ -3,6 +3,7 @@
 #include <orchard/cli/cli.hpp>
 
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -23,31 +24,43 @@ const char *fixture_dir() {
   return dir.c_str();
 }
 
-// Handlers print to stdout directly (petal handlers receive no stream),
-// so capture fd 1 around the call and fold it into `out`.
+// Handlers print directly to stdout/stderr (petal handlers receive no
+// stream), so capture fds 1 and 2 around the call: fd 1 folds into
+// `out`, fd 2 folds into `err` (after anything petal itself wrote).
 int invoke(std::ostringstream &out, std::ostringstream &err,
            std::initializer_list<const char *> args) {
-  int fds[2] = {-1, -1};
-  if (::pipe(fds) != 0)
+  int fds_out[2] = {-1, -1};
+  int fds_err[2] = {-1, -1};
+  if (::pipe(fds_out) != 0 || ::pipe(fds_err) != 0)
     return 99;
   std::fflush(stdout);
-  const int saved = ::dup(STDOUT_FILENO);
-  ::dup2(fds[1], STDOUT_FILENO);
-  ::close(fds[1]);
+  std::fflush(stderr);
+  const int saved_out = ::dup(STDOUT_FILENO);
+  const int saved_err = ::dup(STDERR_FILENO);
+  ::dup2(fds_out[1], STDOUT_FILENO);
+  ::dup2(fds_err[1], STDERR_FILENO);
+  ::close(fds_out[1]);
+  ::close(fds_err[1]);
 
   std::vector<const char *> argv(args);
   const int rc = orchard::cli::app::run(static_cast<int>(argv.size()),
                                         argv.data(), out, err);
 
   std::fflush(stdout);
-  ::dup2(saved, STDOUT_FILENO);
-  ::close(saved);
+  std::fflush(stderr);
+  ::dup2(saved_out, STDOUT_FILENO);
+  ::dup2(saved_err, STDERR_FILENO);
+  ::close(saved_out);
+  ::close(saved_err);
 
   char buf[4096];
   ssize_t got = 0;
-  while ((got = ::read(fds[0], buf, sizeof(buf))) > 0)
+  while ((got = ::read(fds_out[0], buf, sizeof(buf))) > 0)
     out.write(buf, static_cast<std::streamsize>(got));
-  ::close(fds[0]);
+  ::close(fds_out[0]);
+  while ((got = ::read(fds_err[0], buf, sizeof(buf))) > 0)
+    err.write(buf, static_cast<std::streamsize>(got));
+  ::close(fds_err[0]);
   return rc;
 }
 
@@ -198,6 +211,83 @@ int test_run_fixture() {
   return cherry_test::report("cli-run");
 }
 
+void write_file(const std::filesystem::path &path, std::string_view text) {
+  std::filesystem::create_directories(path.parent_path());
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out << text;
+}
+
+std::filesystem::path make_temp_project(const char *name,
+                                        std::string_view manifest) {
+  const auto root =
+      std::filesystem::temp_directory_path() / "cherry-cli" / name;
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+  std::filesystem::create_directories(root / "src");
+  write_file(root / "build.orchard", manifest);
+  write_file(root / "src" / "main.pit", "fn main(): i32 { return 0; }\n");
+  return root;
+}
+
+int test_manifest_diagnostics() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  struct case_t {
+    const char *name;
+    std::string_view manifest;
+    const char *needle;
+  };
+  const case_t cases[] = {
+      {"empty-project", "project = \"\";\nentry = \"main.pit\";\n", "project"},
+      {"escape-project", "project = \"../x\";\nentry = \"main.pit\";\n",
+       "project"},
+      {"abs-project", "project = \"/tmp/abs\";\nentry = \"main.pit\";\n",
+       "project"},
+      {"empty-entry", "project = \"s\";\nentry = \"\";\n", "entry"},
+      {"escape-source-dir",
+       "project = \"s\";\nsource_dir = \"../\";\nentry = \"main.pit\";\n",
+       "source_dir"},
+  };
+  for (const auto &tc : cases) {
+    const auto root = make_temp_project(tc.name, tc.manifest);
+    std::ostringstream out, err;
+    CHERRY_CHECK(invoke(out, err, {"orchard", "check", root.string().c_str()}) ==
+                 2);
+    // Diagnostics go to stderr, never as the old stdout line.
+    CHERRY_CHECK(err.str().find("error") != std::string::npos);
+    CHERRY_CHECK(err.str().find(tc.needle) != std::string::npos);
+    CHERRY_CHECK(err.str().find("build.orchard") != std::string::npos);
+    CHERRY_CHECK(out.str().find("cannot load project") == std::string::npos);
+    CHERRY_CHECK(out.str().find("error") == std::string::npos);
+  }
+
+  // Entry naming a directory: stderr diagnostic naming the entry path.
+  {
+    const auto root = make_temp_project(
+        "dir-entry", "project = \"s\";\nentry = \"subdir\";\n");
+    std::filesystem::create_directories(root / "src" / "subdir");
+    std::ostringstream out, err;
+    CHERRY_CHECK(invoke(out, err, {"orchard", "check", root.string().c_str()}) ==
+                 2);
+    CHERRY_CHECK(err.str().find("error") != std::string::npos);
+    CHERRY_CHECK(err.str().find("subdir") != std::string::npos);
+  }
+
+  // Build reports the same class of failure on stderr with exit 2.
+  {
+    const auto root = make_temp_project(
+        "empty-project-build", "project = \"\";\nentry = \"main.pit\";\n");
+    std::ostringstream out, err;
+    CHERRY_CHECK(invoke(out, err, {"orchard", "build", root.string().c_str()}) ==
+                 2);
+    CHERRY_CHECK(err.str().find("project") != std::string::npos);
+    CHERRY_CHECK(out.str().find("cannot load project") == std::string::npos);
+  }
+
+  return cherry_test::report("cli-manifest");
+}
+
 } // namespace
 
 int main() {
@@ -207,5 +297,6 @@ int main() {
   failures += test_check_fixture();
   failures += test_build_fixture();
   failures += test_run_fixture();
+  failures += test_manifest_diagnostics();
   return failures == 0 ? 0 : 1;
 }
