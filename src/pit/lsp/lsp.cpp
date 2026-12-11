@@ -62,8 +62,15 @@ struct diagnostic {
   std::string message;
 };
 
+// One hover/navigation target recorded during body checking. `def`/
+// `def_file`/`def_token` identify the declaration (copied from
+// pit::sema::resolved_use): locals and captures have `def == none` but
+// still record their declaration token so definition/references work.
 struct resolution {
   ast::token_id token{ast::token_id::none};
+  pit::sema::def_id def{pit::sema::def_id::none};
+  pit::sema::file_id def_file{pit::sema::file_id::none};
+  ast::token_id def_token{ast::token_id::none};
   std::string detail;
 };
 
@@ -456,6 +463,204 @@ const resolution *resolve_at(const unit &u, position p) {
   return best;
 }
 
+// Index of the (non-empty) token covering `p`, if any. Mirrors the
+// coverage test in resolve_at.
+std::optional<std::uint32_t> token_at_position(const unit &u, position p) {
+  if (!u.parsed)
+    return std::nullopt;
+  const auto starts = line_starts(u.text);
+  const std::uint32_t off = position_to_offset(p, u.text, starts);
+  std::optional<std::uint32_t> found;
+  for (std::uint32_t i = 0; i < u.tokens.size(); ++i) {
+    const auto &tok = u.tokens[i];
+    if (tok.length == 0)
+      continue;
+    if (tok.offset <= off && off < tok.offset + tok.length)
+      found = i;
+  }
+  return found;
+}
+
+// True when two resolutions name the same declaration: by def-table id
+// when both have one, otherwise by declaration (file, token) — the
+// only identity locals and captures carry.
+bool same_target(const resolution &target, const resolution &candidate) {
+  if (target.def != pit::sema::def_id::none &&
+      candidate.def != pit::sema::def_id::none)
+    return target.def == candidate.def;
+  return target.def_token != ast::token_id::none &&
+         candidate.def_token == target.def_token &&
+         candidate.def_file == target.def_file;
+}
+
+// The resolution a definition/references request operates on: the use
+// at `p`, or — when `p` sits on a declaration token that sema did not
+// record as a use (locals, fields) — a recorded use of that same
+// declaration, whose def fields identify the target. `unit_index` is
+// the unit's 0-based snapshot index (file_id is index + 1).
+std::optional<resolution> target_at(const unit &u, std::size_t unit_index,
+                                    position p) {
+  if (const resolution *res = resolve_at(u, p))
+    return *res;
+  const auto tok = token_at_position(u, p);
+  if (!tok)
+    return std::nullopt;
+  const auto file =
+      static_cast<pit::sema::file_id>(static_cast<std::uint32_t>(unit_index) +
+                                      1);
+  for (const auto &res : u.resolutions) {
+    if (res.def_file == file &&
+        res.def_token == static_cast<ast::token_id>(*tok))
+      return res;
+  }
+  return std::nullopt;
+}
+
+value location_to_json(const std::string &uri, const range &r) {
+  return value(object{{"uri", value(uri)}, {"range", range_to_json(r)}});
+}
+
+// Base type name of an impl target (`Vec<T>`, `Foo*`, ...), walked down
+// wrapper type nodes to the underlying type_name token.
+std::string type_base_name(const unit &u, ast::node_id n) {
+  const auto &tree = u.tree;
+  for (int guard = 0; guard < 64 && n != ast::node_id::none; ++guard) {
+    switch (tree.tag(n)) {
+    case ast::node_tag::type_name: {
+      const auto i = static_cast<std::uint32_t>(tree.main_token(n));
+      if (i < u.tokens.size())
+        return std::string(token_text(u.tokens[i], u.text));
+      return {};
+    }
+    case ast::node_tag::type_generic:
+    case ast::node_tag::type_pointer:
+    case ast::node_tag::type_optional:
+    case ast::node_tag::type_error_union:
+    case ast::node_tag::type_array:
+      n = tree.lhs(n);
+      break;
+    default:
+      return {};
+    }
+  }
+  return {};
+}
+
+std::string node_name_text(const unit &u, ast::node_id n) {
+  const auto i = static_cast<std::uint32_t>(u.tree.main_token(n));
+  if (i >= u.tokens.size())
+    return {};
+  return std::string(token_text(u.tokens[i], u.text));
+}
+
+// LSP SymbolKind values used for the outline.
+constexpr long long kSymbolFunction = 12;
+constexpr long long kSymbolMethod = 6;
+constexpr long long kSymbolStruct = 23;
+// Task-specified kind for const/static declarations. (The LSP standard
+// numbers Constant as 14; 21 is the value the T6 brief prescribes.)
+constexpr long long kSymbolConstant = 21;
+
+value symbol_to_json(const std::string &name, long long kind, const range &r,
+                     array children) {
+  object sym{{"name", value(name)},
+             {"kind", value(kind)},
+             {"range", range_to_json(r)},
+             {"selectionRange", range_to_json(r)}};
+  if (!children.empty())
+    sym["children"] = value(std::move(children));
+  return value(std::move(sym));
+}
+
+// Hierarchical outline for one unit from its top-level tree items:
+// functions and constants at top level, impl methods nested under the
+// struct they target (matched by base type name), and methods of impls
+// with no matching struct in this file at top level. v1: `range` and
+// `selectionRange` are both the name-token range (widening `range` to
+// the declaration keyword is a later refinement); struct fields are
+// not listed.
+value document_symbols_json(const unit &u) {
+  array out;
+  if (!u.parsed)
+    return value(std::move(out));
+  const auto &tree = u.tree;
+  const auto starts = line_starts(u.text);
+
+  const auto name_range = [&](ast::node_id n) {
+    const auto i = static_cast<std::uint32_t>(tree.main_token(n));
+    if (i >= u.tokens.size())
+      return range{{0, 0}, {0, 0}};
+    return token_range(u.tokens[i], u.text, starts);
+  };
+
+  std::unordered_map<std::string, std::vector<ast::node_id>> methods_by_base;
+  std::vector<std::string> struct_names;
+  for (ast::node_id n : tree.items()) {
+    if (tree.tag(n) == ast::node_tag::struct_decl)
+      struct_names.push_back(node_name_text(u, n));
+  }
+  for (ast::node_id n : tree.items()) {
+    if (tree.tag(n) != ast::node_tag::impl_decl)
+      continue;
+    const auto extra =
+        tree.extra<ast::impl_extra>(tree.lhs_extra(n));
+    auto &methods = methods_by_base[type_base_name(u, extra.target_type)];
+    for (ast::node_id m : tree.range<ast::node_id>(extra.methods))
+      methods.push_back(m);
+  }
+  const auto has_struct = [&](const std::string &name) {
+    return std::find(struct_names.begin(), struct_names.end(), name) !=
+           struct_names.end();
+  };
+
+  for (ast::node_id n : tree.items()) {
+    switch (tree.tag(n)) {
+    case ast::node_tag::fn_decl:
+      out.push_back(symbol_to_json(node_name_text(u, n), kSymbolFunction,
+                                   name_range(n), {}));
+      break;
+    case ast::node_tag::extern_fn:
+      out.push_back(symbol_to_json(node_name_text(u, n), kSymbolFunction,
+                                   name_range(n), {}));
+      break;
+    case ast::node_tag::const_decl:
+    case ast::node_tag::static_decl:
+      out.push_back(symbol_to_json(node_name_text(u, n), kSymbolConstant,
+                                   name_range(n), {}));
+      break;
+    case ast::node_tag::struct_decl: {
+      array children;
+      const auto found = methods_by_base.find(node_name_text(u, n));
+      if (found != methods_by_base.end()) {
+        for (ast::node_id m : found->second)
+          children.push_back(symbol_to_json(node_name_text(u, m),
+                                            kSymbolMethod, name_range(m),
+                                            {}));
+        // A second struct with the same name (duplicate definition)
+        // does not repeat the methods.
+        methods_by_base.erase(found);
+      }
+      out.push_back(symbol_to_json(node_name_text(u, n), kSymbolStruct,
+                                   name_range(n), std::move(children)));
+      break;
+    }
+    case ast::node_tag::impl_decl: {
+      const auto extra =
+          tree.extra<ast::impl_extra>(tree.lhs_extra(n));
+      if (has_struct(type_base_name(u, extra.target_type)))
+        break; // nested under its struct above
+      for (ast::node_id m : tree.range<ast::node_id>(extra.methods))
+        out.push_back(symbol_to_json(node_name_text(u, m), kSymbolMethod,
+                                     name_range(m), {}));
+      break;
+    }
+    default:
+      break;
+    }
+  }
+  return value(std::move(out));
+}
+
 class server {
 public:
   server(std::istream &in, std::ostream &out, std::string_view version)
@@ -654,6 +859,56 @@ private:
     return std::nullopt;
   }
 
+  // Snapshot index of the unit serving `uri` (open buffer or imported
+  // from disk), if any.
+  std::optional<std::size_t> find_unit_index(std::string_view uri) const {
+    for (std::size_t i = 0; i < _program.units.size(); ++i) {
+      if (_program.units[i].uri == uri)
+        return i;
+    }
+    return std::nullopt;
+  }
+
+  // Declaration location for a resolution target, when its def token
+  // is known: the def file's unit uri and the token's range there.
+  // File ids are 1-based snapshot indices (see build_program).
+  bool def_location(const resolution &target, std::string &uri_out,
+                    range &range_out) const {
+    const auto file = static_cast<std::uint32_t>(target.def_file);
+    if (file == 0 || file > _program.units.size())
+      return false;
+    const unit &def_unit = _program.units[file - 1];
+    const auto idx = static_cast<std::uint32_t>(target.def_token);
+    if (idx >= def_unit.tokens.size())
+      return false;
+    uri_out = def_unit.uri;
+    range_out = token_range(def_unit.tokens[idx], def_unit.text,
+                            line_starts(def_unit.text));
+    return true;
+  }
+
+  // textDocument/position params -> uri + position, or false when any
+  // part is absent or mistyped (callers answer null/empty, never an
+  // error, matching the hover discipline).
+  bool parse_position_params(const object &p, std::string &uri,
+                             position &pos) const {
+    const value *doc = value_find(p, "textDocument");
+    const value *uri_v = doc != nullptr ? value_find(*doc, "uri") : nullptr;
+    const value *pos_v = value_find(p, "position");
+    if (uri_v == nullptr || !uri_v->is_string() || pos_v == nullptr ||
+        !pos_v->is_object())
+      return false;
+    const value *line = value_find(pos_v->as_object(), "line");
+    const value *ch = value_find(pos_v->as_object(), "character");
+    std::uint32_t line_no = 0;
+    std::uint32_t col_no = 0;
+    if (!json_u32(line, line_no) || !json_u32(ch, col_no))
+      return false;
+    uri = uri_v->as_string();
+    pos = position{line_no, col_no};
+    return true;
+  }
+
   // Build a fresh whole-program snapshot from the open buffers:
   // lex/parse each seed, expand `@import`s (disk text for unopened
   // files, buffer text winning for open ones, canonical dedup making
@@ -843,7 +1098,8 @@ private:
                                 text_fns[ui], &uses);
         for (const auto &use : uses)
           units[ui].resolutions.push_back(
-              resolution{use.token, "```pit\n" + use.detail + "\n```"});
+              resolution{use.token, use.def, use.def_file, use.def_token,
+                         "```pit\n" + use.detail + "\n```"});
       }
     }
     scope.pop();
@@ -936,6 +1192,9 @@ private:
                                   value(object{
                                       {"textDocumentSync", value(1LL)},
                                       {"hoverProvider", value(true)},
+                                       {"definitionProvider", value(true)},
+                                       {"referencesProvider", value(true)},
+                                       {"documentSymbolProvider", value(true)},
                                   })},
                                  {"serverInfo",
                                   value(object{{"name", value("pit-lsp")},
@@ -1058,6 +1317,109 @@ private:
                                       {"value", value(res->detail)}})}});
           }
         }
+      }
+      if (is_request)
+        send_response(*id, result);
+      return true;
+    }
+
+    if (name == "textDocument/definition") {
+      value result(nullptr);
+      std::string uri;
+      position pos;
+      if (parse_position_params(p, uri, pos)) {
+        if (const auto idx = find_unit_index(uri)) {
+          if (const auto target =
+                  target_at(_program.units[*idx], *idx, pos)) {
+            std::string def_uri;
+            range def_bounds{{0, 0}, {0, 0}};
+            if (def_location(*target, def_uri, def_bounds))
+              result = location_to_json(def_uri, def_bounds);
+          }
+        }
+      }
+      if (is_request)
+        send_response(*id, result);
+      return true;
+    }
+    if (name == "textDocument/references") {
+      array locations;
+      std::string uri;
+      position pos;
+      std::optional<resolution> target;
+      if (parse_position_params(p, uri, pos)) {
+        if (const auto idx = find_unit_index(uri))
+          target = target_at(_program.units[*idx], *idx, pos);
+      }
+      if (target &&
+          (target->def != pit::sema::def_id::none ||
+           target->def_token != ast::token_id::none)) {
+        bool include_decl = false;
+        if (const value *ctx = value_find(p, "context");
+            ctx != nullptr && ctx->is_object()) {
+          if (const value *inc = value_find(*ctx, "includeDeclaration");
+              inc != nullptr && inc->is_bool())
+            include_decl = inc->as_bool();
+        }
+        struct found_loc {
+          std::string uri;
+          range bounds;
+        };
+        std::vector<found_loc> found;
+        bool saw_decl = false;
+        const auto def_file_no =
+            static_cast<std::uint32_t>(target->def_file);
+        for (std::size_t ui = 0; ui < _program.units.size(); ++ui) {
+          const unit &u = _program.units[ui];
+          const auto starts = line_starts(u.text);
+          for (const auto &res : u.resolutions) {
+            if (!same_target(*target, res))
+              continue;
+            const bool is_decl =
+                static_cast<std::uint32_t>(ui) + 1 == def_file_no &&
+                res.token == target->def_token;
+            if (is_decl) {
+              saw_decl = true;
+              if (!include_decl)
+                continue;
+            }
+            const auto ti = static_cast<std::uint32_t>(res.token);
+            if (ti >= u.tokens.size())
+              continue;
+            found.push_back(found_loc{
+                u.uri, token_range(u.tokens[ti], u.text, starts)});
+          }
+        }
+        if (include_decl && !saw_decl) {
+          std::string def_uri;
+          range def_bounds{{0, 0}, {0, 0}};
+          if (def_location(*target, def_uri, def_bounds))
+            found.push_back(
+                found_loc{std::move(def_uri), def_bounds});
+        }
+        std::sort(found.begin(), found.end(),
+                  [](const found_loc &a, const found_loc &b) {
+                    if (a.uri != b.uri)
+                      return a.uri < b.uri;
+                    if (a.bounds.start.line != b.bounds.start.line)
+                      return a.bounds.start.line < b.bounds.start.line;
+                    return a.bounds.start.character <
+                           b.bounds.start.character;
+                  });
+        for (auto &loc : found)
+          locations.push_back(location_to_json(loc.uri, loc.bounds));
+      }
+      if (is_request)
+        send_response(*id, value(std::move(locations)));
+      return true;
+    }
+    if (name == "textDocument/documentSymbol") {
+      value result = value(array{});
+      const value *doc = value_find(p, "textDocument");
+      const value *uri_v = doc != nullptr ? value_find(*doc, "uri") : nullptr;
+      if (uri_v != nullptr && uri_v->is_string()) {
+        if (const auto idx = find_unit_index(uri_v->as_string()))
+          result = document_symbols_json(_program.units[*idx]);
       }
       if (is_request)
         send_response(*id, result);
