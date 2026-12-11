@@ -1844,6 +1844,42 @@ int test_inferred_pointee() {
   return cherry_test::report("driver-inferred-pointee");
 }
 
+int test_assignment_sequencing() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Compound assignment evaluates the lvalue address exactly once.
+  // Pinned sequencing: RHS value first ('R'), then the address ('I').
+  CHERRY_CHECK(build_run_output(
+      "compound_once",
+      "extern fn putchar(i32 c): i32;\n"
+      "extern fn malloc(usize n): u8*;\n"
+      "fn idx(): i32 { putchar(73); return 0; }\n"
+      "fn rhs(): i32 { putchar(82); return 5; }\n"
+      "fn main(): i32 {\n"
+      "  let p: *u8 = malloc(16);\n"
+      "  *(p + idx()) += rhs();\n"
+      "  return *(p + 0) as i32;\n"
+      "}",
+      "RI", 5));
+  // Plain assignment to a deref evaluates the value first ('V'),
+  // then the address ('I').
+  CHERRY_CHECK(build_run_output(
+      "plain_value_first",
+      "extern fn putchar(i32 c): i32;\n"
+      "extern fn malloc(usize n): u8*;\n"
+      "fn idxp(): i32 { putchar(73); return 0; }\n"
+      "fn valp(): i32 { putchar(86); return 65; }\n"
+      "fn main(): i32 {\n"
+      "  let p: *u8 = malloc(16);\n"
+      "  *(p + idxp()) = valp() as u8;\n"
+      "  return *(p + 0) as i32;\n"
+      "}",
+      "VI", 65));
+
+  return cherry_test::report("driver-assign-seq");
+}
+
 } // namespace
 
 int main() {
@@ -1887,5 +1923,6 @@ int main() {
   failures += test_global_validation();
   failures += test_slice_layout();
   failures += test_inferred_pointee();
+  failures += test_assignment_sequencing();
   return failures == 0 ? 0 : 1;
 }

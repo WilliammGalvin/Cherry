@@ -2521,6 +2521,52 @@ private:
       if (_cur.tree->tag(target) == node_tag::field_access ||
           _cur.tree->tag(target) == node_tag::index ||
           _cur.tree->tag(target) == node_tag::deref) {
+        // Sequencing pin: the RHS value is evaluated BEFORE the
+        // lvalue address. Compound assignment (parser-desugared
+        // `lhs op= rhs` sharing the target node) evaluates the
+        // address exactly once: RHS first, then address, load,
+        // combine with the preloaded value, store. Literal
+        // none/error/string values need the target type up front,
+        // have no side effects, and keep address-first emission.
+        const node_tag vtag = _cur.tree->tag(value);
+        const bool is_compound =
+            (vtag == node_tag::add || vtag == node_tag::sub ||
+             vtag == node_tag::mul || vtag == node_tag::div ||
+             vtag == node_tag::rem) &&
+            _cur.tree->lhs(value) == target;
+        if (is_compound) {
+          llvm::Value *rhs_v =
+              emit_value(_cur.tree->rhs(value), builder, error);
+          if (rhs_v == nullptr)
+            return false;
+          address addr;
+          if (!emit_address(target, builder, error, addr))
+            return false;
+          llvm::Value *loaded = builder.CreateLoad(addr.pointee, addr.ptr);
+          llvm::Value *v = emit_binop_values(vtag, loaded, rhs_v, target,
+                                             _cur.tree->rhs(value), builder,
+                                             error);
+          if (v == nullptr)
+            return false;
+          v = cast_int(v, addr.pointee, lvalue_unsigned(target),
+                       node_unsigned(value), error);
+          if (v == nullptr) {
+            error += " in assignment to field";
+            return false;
+          }
+          builder.CreateStore(v, addr.ptr);
+          return true;
+        }
+        const bool needs_address_first =
+            vtag == node_tag::none_literal ||
+            vtag == node_tag::error_value ||
+            vtag == node_tag::string_literal;
+        llvm::Value *precomputed = nullptr;
+        if (!needs_address_first) {
+          precomputed = emit_value(value, builder, error);
+          if (precomputed == nullptr)
+            return false;
+        }
         address addr;
         if (!emit_address(target, builder, error, addr))
           return false;
@@ -2547,7 +2593,9 @@ private:
           builder.CreateStore(sv, addr.ptr);
           return true;
         }
-        llvm::Value *v = emit_value(value, builder, error);
+        llvm::Value *v = precomputed != nullptr
+                             ? precomputed
+                             : emit_value(value, builder, error);
         if (v == nullptr)
           return false;
         v = cast_int(v, addr.pointee, lvalue_unsigned(target),
@@ -3728,6 +3776,121 @@ private:
     return builder.CreateLoad(struct_type, slot, "lit.val");
   }
 
+  // Binary operation on already-emitted operands (shared by
+  // emit_value and compound assignment, which preloads the lvalue).
+  llvm::Value *emit_binop_values(node_tag op_tag, llvm::Value *lhs,
+                                 llvm::Value *rhs, node_id lhs_node,
+                                 node_id rhs_node, llvm::IRBuilder<> &builder,
+                                 std::string &error) {
+      const bool tag_is_add = op_tag == node_tag::add;
+      const bool tag_is_sub = op_tag == node_tag::sub;
+      const bool lhs_ptr = lhs->getType()->isPointerTy();
+      const bool rhs_ptr = rhs->getType()->isPointerTy();
+      if (lhs_ptr || rhs_ptr) {
+        node_id pnode = node_id::none;
+        llvm::Value *base = nullptr;
+        llvm::Value *index = nullptr;
+        bool negate = false;
+        if (lhs_ptr && !rhs_ptr && (tag_is_add || tag_is_sub)) {
+          base = lhs;
+          index = rhs;
+          pnode = lhs_node;
+          negate = tag_is_sub;
+        } else if (!lhs_ptr && rhs_ptr && tag_is_add) {
+          base = rhs;
+          index = lhs;
+          pnode = rhs_node;
+        } else {
+          error = "pointer arithmetic needs + or - with an integer offset";
+          return nullptr;
+        }
+        if (!index->getType()->isIntegerTy()) {
+          error = "pointer offset must be an integer";
+          return nullptr;
+        }
+        llvm::Type *elem = static_pointee_of(pnode);
+        if (elem == nullptr) {
+          error = "cannot determine the element type here; bind the pointer first";
+          return nullptr;
+        }
+        if (negate) {
+          llvm::Value *zero =
+              llvm::ConstantInt::get(index->getType(), 0, true);
+          index = builder.CreateSub(zero, index);
+        }
+        return builder.CreateInBoundsGEP(elem, base, index);
+      }
+      if (!is_numeric_type(lhs->getType()) ||
+          !is_numeric_type(rhs->getType())) {
+        error = "arithmetic needs numbers";
+        return nullptr;
+      }
+      if (is_float_type(lhs->getType()) ||
+          is_float_type(rhs->getType())) {
+        // Widest float: f32 op f32 stays f32 (matches sema).
+        llvm::Type *fty =
+            (lhs->getType()->isDoubleTy() || rhs->getType()->isDoubleTy())
+                ? llvm::Type::getDoubleTy(_ctx)
+                : llvm::Type::getFloatTy(_ctx);
+        lhs = cast_value(lhs, fty, std::nullopt, node_unsigned(lhs_node),
+                         error);
+        if (lhs == nullptr)
+          return nullptr;
+        rhs = cast_value(rhs, fty, std::nullopt, node_unsigned(rhs_node),
+                         error);
+        if (rhs == nullptr)
+          return nullptr;
+        switch (op_tag) {
+        case node_tag::add:
+          return builder.CreateFAdd(lhs, rhs);
+        case node_tag::sub:
+          return builder.CreateFSub(lhs, rhs);
+        case node_tag::mul:
+          return builder.CreateFMul(lhs, rhs);
+        case node_tag::div:
+          return builder.CreateFDiv(lhs, rhs);
+        default:
+          return builder.CreateFRem(lhs, rhs);
+        }
+      }
+      // Promote to the widest operand type (never truncate to LHS) and
+      // use unsigned division/remainder for unsigned common types.
+      {
+        const unsigned lw = lhs->getType()->getIntegerBitWidth();
+        const unsigned rw = rhs->getType()->getIntegerBitWidth();
+        const std::optional<bool> lu = node_unsigned(lhs_node);
+        const std::optional<bool> ru = node_unsigned(rhs_node);
+        bool arith_unsigned = false;
+        if (lw > rw)
+          arith_unsigned = lu.value_or(false);
+        else if (rw > lw)
+          arith_unsigned = ru.value_or(false);
+        else
+          arith_unsigned = lu.value_or(false) || ru.value_or(false);
+        llvm::Type *common_ty = llvm::Type::getIntNTy(_ctx, std::max(lw, rw));
+        lhs = cast_value(lhs, common_ty, arith_unsigned, lu, error);
+        if (lhs == nullptr)
+          return nullptr;
+        rhs = cast_value(rhs, common_ty, arith_unsigned, ru, error);
+        if (rhs == nullptr)
+          return nullptr;
+        switch (op_tag) {
+        case node_tag::add:
+          return builder.CreateAdd(lhs, rhs);
+        case node_tag::sub:
+          return builder.CreateSub(lhs, rhs);
+        case node_tag::mul:
+          return builder.CreateMul(lhs, rhs);
+        case node_tag::div:
+          return arith_unsigned ? builder.CreateUDiv(lhs, rhs)
+                                : builder.CreateSDiv(lhs, rhs);
+        default:
+          return arith_unsigned ? builder.CreateURem(lhs, rhs)
+                                : builder.CreateSRem(lhs, rhs);
+        }
+      }
+  }
+
   llvm::Value *emit_value(node_id n, llvm::IRBuilder<> &builder,
                           std::string &error) {
     _err_node = n;
@@ -4168,113 +4331,9 @@ private:
       llvm::Value *rhs = emit_value(_cur.tree->rhs(n), builder, error);
       if (rhs == nullptr)
         return nullptr;
-      const bool tag_is_add = _cur.tree->tag(n) == node_tag::add;
-      const bool tag_is_sub = _cur.tree->tag(n) == node_tag::sub;
-      const bool lhs_ptr = lhs->getType()->isPointerTy();
-      const bool rhs_ptr = rhs->getType()->isPointerTy();
-      if (lhs_ptr || rhs_ptr) {
-        node_id pnode = node_id::none;
-        llvm::Value *base = nullptr;
-        llvm::Value *index = nullptr;
-        bool negate = false;
-        if (lhs_ptr && !rhs_ptr && (tag_is_add || tag_is_sub)) {
-          base = lhs;
-          index = rhs;
-          pnode = _cur.tree->lhs(n);
-          negate = tag_is_sub;
-        } else if (!lhs_ptr && rhs_ptr && tag_is_add) {
-          base = rhs;
-          index = lhs;
-          pnode = _cur.tree->rhs(n);
-        } else {
-          error = "pointer arithmetic needs + or - with an integer offset";
-          return nullptr;
-        }
-        if (!index->getType()->isIntegerTy()) {
-          error = "pointer offset must be an integer";
-          return nullptr;
-        }
-        llvm::Type *elem = static_pointee_of(pnode);
-        if (elem == nullptr) {
-          error = "cannot determine the element type here; bind the pointer first";
-          return nullptr;
-        }
-        if (negate) {
-          llvm::Value *zero =
-              llvm::ConstantInt::get(index->getType(), 0, true);
-          index = builder.CreateSub(zero, index);
-        }
-        return builder.CreateInBoundsGEP(elem, base, index);
-      }
-      if (!is_numeric_type(lhs->getType()) ||
-          !is_numeric_type(rhs->getType())) {
-        error = "arithmetic needs numbers";
-        return nullptr;
-      }
-      if (is_float_type(lhs->getType()) ||
-          is_float_type(rhs->getType())) {
-        // Widest float: f32 op f32 stays f32 (matches sema).
-        llvm::Type *fty =
-            (lhs->getType()->isDoubleTy() || rhs->getType()->isDoubleTy())
-                ? llvm::Type::getDoubleTy(_ctx)
-                : llvm::Type::getFloatTy(_ctx);
-        lhs = cast_value(lhs, fty, std::nullopt, node_unsigned(_cur.tree->lhs(n)),
-                         error);
-        if (lhs == nullptr)
-          return nullptr;
-        rhs = cast_value(rhs, fty, std::nullopt, node_unsigned(_cur.tree->rhs(n)),
-                         error);
-        if (rhs == nullptr)
-          return nullptr;
-        switch (_cur.tree->tag(n)) {
-        case node_tag::add:
-          return builder.CreateFAdd(lhs, rhs);
-        case node_tag::sub:
-          return builder.CreateFSub(lhs, rhs);
-        case node_tag::mul:
-          return builder.CreateFMul(lhs, rhs);
-        case node_tag::div:
-          return builder.CreateFDiv(lhs, rhs);
-        default:
-          return builder.CreateFRem(lhs, rhs);
-        }
-      }
-      // Promote to the widest operand type (never truncate to LHS) and
-      // use unsigned division/remainder for unsigned common types.
-      {
-        const unsigned lw = lhs->getType()->getIntegerBitWidth();
-        const unsigned rw = rhs->getType()->getIntegerBitWidth();
-        const std::optional<bool> lu = node_unsigned(_cur.tree->lhs(n));
-        const std::optional<bool> ru = node_unsigned(_cur.tree->rhs(n));
-        bool arith_unsigned = false;
-        if (lw > rw)
-          arith_unsigned = lu.value_or(false);
-        else if (rw > lw)
-          arith_unsigned = ru.value_or(false);
-        else
-          arith_unsigned = lu.value_or(false) || ru.value_or(false);
-        llvm::Type *common_ty = llvm::Type::getIntNTy(_ctx, std::max(lw, rw));
-        lhs = cast_value(lhs, common_ty, arith_unsigned, lu, error);
-        if (lhs == nullptr)
-          return nullptr;
-        rhs = cast_value(rhs, common_ty, arith_unsigned, ru, error);
-        if (rhs == nullptr)
-          return nullptr;
-        switch (_cur.tree->tag(n)) {
-        case node_tag::add:
-          return builder.CreateAdd(lhs, rhs);
-        case node_tag::sub:
-          return builder.CreateSub(lhs, rhs);
-        case node_tag::mul:
-          return builder.CreateMul(lhs, rhs);
-        case node_tag::div:
-          return arith_unsigned ? builder.CreateUDiv(lhs, rhs)
-                                : builder.CreateSDiv(lhs, rhs);
-        default:
-          return arith_unsigned ? builder.CreateURem(lhs, rhs)
-                                : builder.CreateSRem(lhs, rhs);
-        }
-      }
+      return emit_binop_values(_cur.tree->tag(n), lhs, rhs,
+                               _cur.tree->lhs(n), _cur.tree->rhs(n), builder,
+                               error);
     }
     default:
       error = "expression is not supported yet";
