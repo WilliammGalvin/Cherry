@@ -364,6 +364,35 @@ int test_codegen_errors() {
   return cherry_test::report("codegen-errors");
 }
 
+int test_native_datalayout_sizeof() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Native modules must carry a real target datalayout: with an empty
+  // layout @size_of(P{u8, i64}) computes 12 instead of the padded 16.
+  auto f = lex_parse("struct P { a: u8; b: i64; }\n"
+                     "fn sz(): usize { return @size_of(P); }");
+  CHERRY_CHECK(f.parsed);
+
+  llvm::LLVMContext ctx;
+  const pit::codegen::unit_input unit_vec[] = {{
+      &f.tree,
+      std::span<const common::lexing::token>(f.tokens.data(),
+                                             f.tokens.size()),
+      f.info.text,
+  }};
+  pit::codegen::codegen_input in{unit_vec, "test"};
+  auto mod = pit::codegen::generate(ctx, in);
+  CHERRY_CHECK(mod.has_value());
+  if (mod) {
+    const std::string ir = print_module(**mod);
+    CHERRY_CHECK(ir.find("target datalayout") != std::string::npos);
+    CHERRY_CHECK(ir.find("ret i64 16") != std::string::npos);
+  }
+
+  return cherry_test::report("codegen-native-dl");
+}
+
 } // namespace
 
 int main() {
@@ -377,5 +406,6 @@ int main() {
   failures += test_bool_logic();
   failures += test_wasm_triple();
   failures += test_codegen_errors();
+  failures += test_native_datalayout_sizeof();
   return failures == 0 ? 0 : 1;
 }

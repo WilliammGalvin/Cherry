@@ -21,6 +21,10 @@
 #include <llvm/IR/Type.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/IR/CFG.h>
+#include <llvm/MC/TargetRegistry.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Target/TargetMachine.h>
+#include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
 
@@ -1070,7 +1074,7 @@ private:
     if (!emit_block(body, builder, ret_ty, name, error))
       return false;
 
-    if (builder.GetInsertBlock()->getTerminator() == nullptr) {
+    if (!builder.GetInsertBlock()->hasTerminator()) {
       llvm::Type *payload = nullptr;
       if (ret_ty->isVoidTy() ||
           (error_union_payload(ret_ty, payload) && payload->isVoidTy())) {
@@ -1498,7 +1502,7 @@ private:
     if (!emit_block(body, builder, ret_ty, name, error))
       return false;
 
-    if (builder.GetInsertBlock()->getTerminator() == nullptr) {
+    if (!builder.GetInsertBlock()->hasTerminator()) {
       llvm::Type *payload = nullptr;
       if (ret_ty->isVoidTy() ||
           (error_union_payload(ret_ty, payload) && payload->isVoidTy())) {
@@ -1534,7 +1538,7 @@ private:
     for (node_id stmt : _cur.tree->range<node_id>(_cur.tree->data_range(block))) {
       if (!emit_stmt(stmt, builder, ret_ty, fn_name, error))
         return false;
-      if (builder.GetInsertBlock()->getTerminator() != nullptr)
+      if (builder.GetInsertBlock()->hasTerminator())
         break; // dead code after return is ignored for now
     }
     return true;
@@ -1934,7 +1938,7 @@ private:
       builder.SetInsertPoint(then_bb);
       if (!emit_block(_cur.tree->rhs(stmt), builder, ret_ty, fn_name, error))
         return false;
-      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+      if (!builder.GetInsertBlock()->hasTerminator())
         builder.CreateBr(merge_bb);
       builder.SetInsertPoint(merge_bb);
       return true;
@@ -1960,7 +1964,7 @@ private:
       builder.SetInsertPoint(then_bb);
       if (!emit_block(extra.then_block, builder, ret_ty, fn_name, error))
         return false;
-      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+      if (!builder.GetInsertBlock()->hasTerminator())
         builder.CreateBr(merge_bb);
       builder.SetInsertPoint(else_bb);
       // `else if` chains store another if as the else branch, not a block.
@@ -1972,7 +1976,7 @@ private:
         if (!emit_block(extra.else_block, builder, ret_ty, fn_name, error))
           return false;
       }
-      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+      if (!builder.GetInsertBlock()->hasTerminator())
         builder.CreateBr(merge_bb);
       builder.SetInsertPoint(merge_bb);
       return true;
@@ -2001,7 +2005,7 @@ private:
       _loops.pop_back();
       if (!ok)
         return false;
-      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+      if (!builder.GetInsertBlock()->hasTerminator())
         builder.CreateBr(cond_bb);
       builder.SetInsertPoint(exit_bb);
       return true;
@@ -2055,7 +2059,7 @@ private:
       _loops.pop_back();
       if (!ok)
         return false;
-      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+      if (!builder.GetInsertBlock()->hasTerminator())
         builder.CreateBr(cond_bb);
       builder.SetInsertPoint(exit_bb);
       return true;
@@ -2067,7 +2071,7 @@ private:
       if (!emit_stmt(_cur.tree->lhs(stmt), builder, ret_ty, fn_name,
                      error))
         return false;
-      if (builder.GetInsertBlock()->getTerminator() != nullptr) {
+      if (builder.GetInsertBlock()->hasTerminator()) {
         error = "for-loop initializer must not return";
         return false;
       }
@@ -2095,12 +2099,12 @@ private:
       _loops.pop_back();
       if (!body_ok)
         return false;
-      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+      if (!builder.GetInsertBlock()->hasTerminator())
         builder.CreateBr(step_bb);
       builder.SetInsertPoint(step_bb);
       if (!emit_stmt(extra.step, builder, ret_ty, fn_name, error))
         return false;
-      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+      if (!builder.GetInsertBlock()->hasTerminator())
         builder.CreateBr(cond_bb);
       builder.SetInsertPoint(exit_bb);
       return true;
@@ -2582,7 +2586,7 @@ private:
         return false;
       if (!emit_block(extra.then_block, builder, ret_ty, fn_name, error))
         return false;
-      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+      if (!builder.GetInsertBlock()->hasTerminator())
         builder.CreateBr(merge_bb);
     }
     if (has_else) {
@@ -2594,7 +2598,7 @@ private:
                              error)) {
         return false;
       }
-      if (builder.GetInsertBlock()->getTerminator() == nullptr)
+      if (!builder.GetInsertBlock()->hasTerminator())
         builder.CreateBr(merge_bb);
     }
     builder.SetInsertPoint(merge_bb);
@@ -3619,7 +3623,7 @@ private:
     if (!emit_block(body, builder, ret_ty, name, error))
       return false;
 
-    if (builder.GetInsertBlock()->getTerminator() == nullptr) {
+    if (!builder.GetInsertBlock()->hasTerminator()) {
       llvm::Type *payload = nullptr;
       if (ret_ty->isVoidTy() ||
           (error_union_payload(ret_ty, payload) && payload->isVoidTy())) {
@@ -3874,8 +3878,23 @@ generate(llvm::LLVMContext &ctx, const codegen_input &in) {
     // Canonical wasm32 data layout (matches clang's default).
     mod->setDataLayout("e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128");
   } else {
-    mod->setTargetTriple(
-        llvm::Triple(llvm::sys::getDefaultTargetTriple()));
+    const llvm::Triple triple(llvm::sys::getDefaultTargetTriple());
+    mod->setTargetTriple(triple);
+    // Real native datalayout from the host target machine, mirroring the
+    // wasm branch above: an empty layout computes struct sizes without
+    // ABI padding (@size_of(P{u8, i64}) was 12 instead of 16).
+    llvm::InitializeNativeTarget();
+    std::string tm_error;
+    const llvm::Target *target =
+        llvm::TargetRegistry::lookupTarget(triple, tm_error);
+    if (target != nullptr) {
+      const llvm::TargetOptions options;
+      std::unique_ptr<llvm::TargetMachine> tm(
+          target->createTargetMachine(triple, llvm::sys::getHostCPUName(),
+                                      {}, options, std::nullopt));
+      if (tm)
+        mod->setDataLayout(tm->createDataLayout());
+    }
   }
   generator gen(ctx, mod.get());
 
