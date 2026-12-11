@@ -1852,7 +1852,7 @@ private:
     if (!emit_block(body, builder, ret_ty, name, error))
       return false;
 
-    if (!builder.GetInsertBlock()->hasTerminator()) {
+    if (builder.GetInsertBlock()->getTerminatorOrNull() == nullptr) {
       llvm::Type *payload = nullptr;
       if (ret_ty->isVoidTy() ||
           (error_union_payload(ret_ty, payload) && payload->isVoidTy())) {
@@ -2331,7 +2331,7 @@ private:
     if (!emit_block(body, builder, ret_ty, name, error))
       return false;
 
-    if (!builder.GetInsertBlock()->hasTerminator()) {
+    if (builder.GetInsertBlock()->getTerminatorOrNull() == nullptr) {
       llvm::Type *payload = nullptr;
       if (ret_ty->isVoidTy() ||
           (error_union_payload(ret_ty, payload) && payload->isVoidTy())) {
@@ -2390,11 +2390,11 @@ private:
         _defer_frames.pop_back();
         return false;
       }
-      if (builder.GetInsertBlock()->hasTerminator())
+      if (builder.GetInsertBlock()->getTerminatorOrNull() != nullptr)
         break; // dead code after return is ignored for now
     }
     bool ok = true;
-    if (!builder.GetInsertBlock()->hasTerminator())
+    if (builder.GetInsertBlock()->getTerminatorOrNull() == nullptr)
       ok = emit_deferred_range(builder, my_frame, false, error);
     _defer_frames.pop_back();
     return ok;
@@ -2851,7 +2851,7 @@ private:
       builder.SetInsertPoint(then_bb);
       if (!emit_block(_cur.tree->rhs(stmt), builder, ret_ty, fn_name, error))
         return false;
-      if (!builder.GetInsertBlock()->hasTerminator())
+      if (builder.GetInsertBlock()->getTerminatorOrNull() == nullptr)
         builder.CreateBr(merge_bb);
       builder.SetInsertPoint(merge_bb);
       return true;
@@ -2877,7 +2877,7 @@ private:
       builder.SetInsertPoint(then_bb);
       if (!emit_block(extra.then_block, builder, ret_ty, fn_name, error))
         return false;
-      if (!builder.GetInsertBlock()->hasTerminator())
+      if (builder.GetInsertBlock()->getTerminatorOrNull() == nullptr)
         builder.CreateBr(merge_bb);
       builder.SetInsertPoint(else_bb);
       // `else if` chains store another if as the else branch, not a block.
@@ -2889,7 +2889,7 @@ private:
         if (!emit_block(extra.else_block, builder, ret_ty, fn_name, error))
           return false;
       }
-      if (!builder.GetInsertBlock()->hasTerminator())
+      if (builder.GetInsertBlock()->getTerminatorOrNull() == nullptr)
         builder.CreateBr(merge_bb);
       builder.SetInsertPoint(merge_bb);
       return true;
@@ -2918,7 +2918,7 @@ private:
       _loops.pop_back();
       if (!ok)
         return false;
-      if (!builder.GetInsertBlock()->hasTerminator())
+      if (builder.GetInsertBlock()->getTerminatorOrNull() == nullptr)
         builder.CreateBr(cond_bb);
       builder.SetInsertPoint(exit_bb);
       return true;
@@ -2972,7 +2972,7 @@ private:
       _loops.pop_back();
       if (!ok)
         return false;
-      if (!builder.GetInsertBlock()->hasTerminator())
+      if (builder.GetInsertBlock()->getTerminatorOrNull() == nullptr)
         builder.CreateBr(cond_bb);
       builder.SetInsertPoint(exit_bb);
       return true;
@@ -2984,7 +2984,7 @@ private:
       if (!emit_stmt(_cur.tree->lhs(stmt), builder, ret_ty, fn_name,
                      error))
         return false;
-      if (builder.GetInsertBlock()->hasTerminator()) {
+      if (builder.GetInsertBlock()->getTerminatorOrNull() != nullptr) {
         error = "for-loop initializer must not return";
         return false;
       }
@@ -3012,12 +3012,12 @@ private:
       _loops.pop_back();
       if (!body_ok)
         return false;
-      if (!builder.GetInsertBlock()->hasTerminator())
+      if (builder.GetInsertBlock()->getTerminatorOrNull() == nullptr)
         builder.CreateBr(step_bb);
       builder.SetInsertPoint(step_bb);
       if (!emit_stmt(extra.step, builder, ret_ty, fn_name, error))
         return false;
-      if (!builder.GetInsertBlock()->hasTerminator())
+      if (builder.GetInsertBlock()->getTerminatorOrNull() == nullptr)
         builder.CreateBr(cond_bb);
       builder.SetInsertPoint(exit_bb);
       return true;
@@ -3673,7 +3673,7 @@ private:
         return false;
       if (!emit_block(extra.then_block, builder, ret_ty, fn_name, error))
         return false;
-      if (!builder.GetInsertBlock()->hasTerminator())
+      if (builder.GetInsertBlock()->getTerminatorOrNull() == nullptr)
         builder.CreateBr(merge_bb);
     }
     if (has_else) {
@@ -3685,7 +3685,7 @@ private:
                              error)) {
         return false;
       }
-      if (!builder.GetInsertBlock()->hasTerminator())
+      if (builder.GetInsertBlock()->getTerminatorOrNull() == nullptr)
         builder.CreateBr(merge_bb);
     }
     builder.SetInsertPoint(merge_bb);
@@ -4781,7 +4781,7 @@ private:
     if (!emit_block(body, builder, ret_ty, name, error))
       return false;
 
-    if (!builder.GetInsertBlock()->hasTerminator()) {
+    if (builder.GetInsertBlock()->getTerminatorOrNull() == nullptr) {
       llvm::Type *payload = nullptr;
       if (ret_ty->isVoidTy() ||
           (error_union_payload(ret_ty, payload) && payload->isVoidTy())) {
