@@ -2763,6 +2763,10 @@ private:
       builder.SetInsertPoint(exit_bb);
       return true;
     }
+    case node_tag::block: {
+      // Bare block statement: same scoping as a statement block.
+      return emit_block(stmt, builder, ret_ty, fn_name, error);
+    }
     case node_tag::defer_stmt: {
       _defer_stack.push_back(deferred_action{_cur.tree->lhs(stmt), false});
       return true;

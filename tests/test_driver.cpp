@@ -1711,6 +1711,25 @@ int test_float_suffix() {
   return cherry_test::report("driver-float-suffix");
 }
 
+int test_bare_block() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  CHERRY_CHECK(build_run_exit(
+      "bare_block",
+      "fn main(): i32 {\n"
+      "  i32 r = 0;\n"
+      "  {\n"
+      "    i32 inner = 41;\n"
+      "    r = inner;\n"
+      "  }\n"
+      "  return r + 1;\n"
+      "}",
+      42));
+
+  return cherry_test::report("driver-bare-block");
+}
+
 } // namespace
 
 int main() {
@@ -1749,5 +1768,6 @@ int main() {
   failures += test_call_arg_conversions();
   failures += test_binop_promotion();
   failures += test_float_suffix();
+  failures += test_bare_block();
   return failures == 0 ? 0 : 1;
 }
