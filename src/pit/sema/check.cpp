@@ -573,7 +573,7 @@ private:
   type_id subst_type(type_id t, std::span<const type_id> args) {
     if (is_error(t) || !_cx.types.is_compound(t))
       return t;
-    const type_info &ti = _cx.types.info(t);
+    const type_info ti = _cx.types.info(t);
     switch (ti.kind) {
     case type_kind::generic_param: {
       if (ti.length < args.size())
@@ -718,7 +718,7 @@ private:
   bool is_u8_slice(type_id t) {
     if (!_cx.types.is_struct(t))
       return false;
-    const type_info &ti = _cx.types.info(t);
+    const type_info ti = _cx.types.info(t);
     const def &sd = _cx.defs.get(ti.def);
     if (sd.name != _cx.names.intern("slice"))
       return false;
@@ -733,7 +733,7 @@ private:
       return true;
     // Unwrap optional/error-union: `return 1` from `!usize` checks against `usize`.
     if (_cx.types.is_compound(want)) {
-      const type_info &ti = _cx.types.info(want);
+      const type_info ti = _cx.types.info(want);
       if (ti.kind == type_kind::optional ||
           ti.kind == type_kind::error_union)
         return literal_compatible(init, ti.elem);
@@ -762,7 +762,7 @@ private:
       return true;
     if (!_cx.types.is_compound(want))
       return false;
-    const type_info &ti = _cx.types.info(want);
+    const type_info ti = _cx.types.info(want);
     // `!?T` is an error union whose payload is optional.
     if (ti.kind == type_kind::error_union &&
         _cx.types.is_compound(ti.elem) &&
@@ -821,7 +821,7 @@ private:
   }
 
   const def *lookup_field(type_id struct_type, token_id field_tok) {
-    const type_info &ti = _cx.types.info(struct_type);
+    const type_info ti = _cx.types.info(struct_type);
     const def &sd = _cx.defs.get(ti.def);
     const name_id fname = intern_token(field_tok);
     for (const def &f :
@@ -840,7 +840,7 @@ private:
     }
     note_use(field_tok, "field " + std::string(_text(field_tok)) + ": " +
                             _cx.type_name(f->type));
-    const type_info &ti = _cx.types.info(struct_type);
+    const type_info ti = _cx.types.info(struct_type);
     if (ti.args_count == 0)
       return f->type;
     return subst_type(f->type, _cx.types.args(struct_type));
@@ -1201,7 +1201,7 @@ private:
       const def &d = _cx.defs.get(id);
       if (d.kind != def_kind::impl_)
         continue;
-      const type_info &iti = _cx.types.info(d.type);
+      const type_info iti = _cx.types.info(d.type);
       if (iti.def != struct_def)
         continue;
       for (const def &m : _cx.defs.slice(d.first_child, d.child_count)) {
@@ -1237,7 +1237,7 @@ private:
             "cannot call an associated function on a non-struct");
       return type_id::error;
     }
-    const type_info &bti = _cx.types.info(st);
+    const type_info bti = _cx.types.info(st);
     const std::span<const type_id> struct_args =
         bti.args_count == 0 ? std::span<const type_id>{}
                             : _cx.types.args(st);
@@ -1426,7 +1426,7 @@ private:
       return type_id::error;
     }
 
-    const type_info &bti = _cx.types.info(navigable);
+    const type_info bti = _cx.types.info(navigable);
     const def &sd = _cx.defs.get(bti.def);
     const std::span<const type_id> struct_args =
         bti.args_count == 0 ? std::span<const type_id>{}
@@ -1534,8 +1534,8 @@ private:
       return type_id::error;
     }
 
-    const type_info &ti = _cx.types.info(st);
-    const def &sd = _cx.defs.get(ti.def);
+    const type_info ti = _cx.types.info(st);
+    const def sd = _cx.defs.get(ti.def);
     std::vector<char> seen(sd.child_count, 0);
 
     const auto inits =
@@ -1669,7 +1669,7 @@ private:
           error(method_tok, "cannot call method on non-struct value");
           return type_id::error;
         }
-        const type_info &bti = _cx.types.info(navigable);
+        const type_info bti = _cx.types.info(navigable);
         if (bti.args_count != 0) {
           error(_tree.main_token(n),
                 "generic methods on generic structs are not supported yet");

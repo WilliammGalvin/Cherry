@@ -551,7 +551,7 @@ private:
 
   void _require_complete(type_id t, token_id at) {
     while (_cx.types.is_compound(t)) {
-      const type_info &ti = _cx.types.info(t);
+      const type_info ti = _cx.types.info(t);
       switch (ti.kind) {
       case type_kind::array:
       case type_kind::optional:
