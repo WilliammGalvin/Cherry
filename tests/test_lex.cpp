@@ -28,6 +28,27 @@ std::vector<token_type> lex_types(std::string_view text) {
   return out;
 }
 
+struct doc_lex {
+  bool ok{false};
+  std::vector<pit::lex::doc_comment> docs;
+  std::vector<token_type> types;
+  std::vector<common::lexing::token> tokens;
+};
+
+doc_lex lex_with_docs(std::string_view text) {
+  common::io::source_info info;
+  auto lx = make_lexer(text, info);
+  doc_lex out;
+  out.ok = static_cast<bool>(lx.lex());
+  if (!out.ok)
+    return out;
+  out.docs.assign(lx.doc_comments().begin(), lx.doc_comments().end());
+  out.tokens = lx.tokens();
+  for (const auto &tok : lx.tokens())
+    out.types.push_back(static_cast<token_type>(tok.type));
+  return out;
+}
+
 int test_keywords_identifiers() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -317,6 +338,206 @@ int test_symbols_comments_directives() {
   return cherry_test::report("lex-symbols");
 }
 
+int test_doc_comments() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // `///` line docs are emitted in source order with offset at the first
+  // '/', length covering the `///` prefix up to (but excluding) '\n'.
+  {
+    const std::string_view text = "/// one\n///two\nfn x\n";
+    const auto r = lex_with_docs(text);
+    CHERRY_CHECK(r.ok);
+    CHERRY_CHECK(r.docs.size() == 2);
+    if (r.docs.size() == 2) {
+      CHERRY_CHECK(r.docs[0].offset == 0);
+      CHERRY_CHECK(r.docs[0].length == 7);
+      CHERRY_CHECK(!r.docs[0].block);
+      CHERRY_CHECK(text.substr(r.docs[0].offset, r.docs[0].length) ==
+                   "/// one");
+      CHERRY_CHECK(r.docs[1].offset == 8);
+      CHERRY_CHECK(r.docs[1].length == 6);
+      CHERRY_CHECK(!r.docs[1].block);
+      CHERRY_CHECK(text.substr(r.docs[1].offset, r.docs[1].length) ==
+                   "///two");
+      CHERRY_CHECK(r.docs[0].offset < r.docs[1].offset);
+    }
+    CHERRY_CHECK(r.types.size() == 3);
+    if (r.types.size() == 3) {
+      CHERRY_CHECK(r.types[0] == token_type::kw_func);
+      CHERRY_CHECK(r.types[1] == token_type::identifier);
+      CHERRY_CHECK(r.types[2] == token_type::eof);
+    }
+  }
+  // Bare `///` before a newline and at EOF are line docs of length 3+.
+  {
+    const std::string_view text = "///\nfn x\n";
+    const auto r = lex_with_docs(text);
+    CHERRY_CHECK(r.ok);
+    CHERRY_CHECK(r.docs.size() == 1);
+    if (r.docs.size() == 1) {
+      CHERRY_CHECK(r.docs[0].offset == 0);
+      CHERRY_CHECK(r.docs[0].length == 3);
+      CHERRY_CHECK(!r.docs[0].block);
+      CHERRY_CHECK(text.substr(r.docs[0].offset, r.docs[0].length) == "///");
+    }
+  }
+  {
+    const std::string_view text = "fn x\n/// tail";
+    const auto r = lex_with_docs(text);
+    CHERRY_CHECK(r.ok);
+    CHERRY_CHECK(r.docs.size() == 1);
+    if (r.docs.size() == 1) {
+      CHERRY_CHECK(r.docs[0].offset == 5);
+      CHERRY_CHECK(!r.docs[0].block);
+      CHERRY_CHECK(text.substr(r.docs[0].offset, r.docs[0].length) ==
+                   "/// tail");
+    }
+  }
+  // `////` (four or more slashes) is a plain comment, not a doc comment.
+  {
+    const auto r = lex_with_docs("//// not doc\nfn x\n");
+    CHERRY_CHECK(r.ok);
+    CHERRY_CHECK(r.docs.empty());
+    CHERRY_CHECK(r.types.size() == 3);
+    if (r.types.size() == 3) {
+      CHERRY_CHECK(r.types[0] == token_type::kw_func);
+      CHERRY_CHECK(r.types[2] == token_type::eof);
+    }
+    const auto r5 = lex_with_docs("///// also not\n");
+    CHERRY_CHECK(r5.ok);
+    CHERRY_CHECK(r5.docs.empty());
+  }
+  // Single block doc spanning the whole `/** ... */` including delimiters.
+  {
+    const std::string_view text = "/** block doc */ fn x\n";
+    const auto r = lex_with_docs(text);
+    CHERRY_CHECK(r.ok);
+    CHERRY_CHECK(r.docs.size() == 1);
+    if (r.docs.size() == 1) {
+      CHERRY_CHECK(r.docs[0].offset == 0);
+      CHERRY_CHECK(r.docs[0].block);
+      CHERRY_CHECK(text.substr(r.docs[0].offset, r.docs[0].length) ==
+                   "/** block doc */");
+    }
+  }
+  // A nested `/* */` inside a block doc does not end it: one entry spans
+  // the whole outer comment.
+  {
+    const std::string_view text = "/** outer /* inner */ outer */ fn x\n";
+    const auto r = lex_with_docs(text);
+    CHERRY_CHECK(r.ok);
+    CHERRY_CHECK(r.docs.size() == 1);
+    if (r.docs.size() == 1) {
+      CHERRY_CHECK(r.docs[0].offset == 0);
+      CHERRY_CHECK(r.docs[0].block);
+      CHERRY_CHECK(text.substr(r.docs[0].offset, r.docs[0].length) ==
+                   "/** outer /* inner */ outer */");
+    }
+    CHERRY_CHECK(r.types.size() == 3);
+  }
+  // `/**/` (the empty block comment) and `/*** ... */` are plain comments.
+  {
+    const auto r = lex_with_docs("/**/ fn x\n");
+    CHERRY_CHECK(r.ok);
+    CHERRY_CHECK(r.docs.empty());
+    CHERRY_CHECK(r.types.size() == 3);
+    const auto r2 = lex_with_docs("/*** not doc */ fn x\n");
+    CHERRY_CHECK(r2.ok);
+    CHERRY_CHECK(r2.docs.empty());
+    const auto r3 = lex_with_docs("/**** not doc */ fn x\n");
+    CHERRY_CHECK(r3.ok);
+    CHERRY_CHECK(r3.docs.empty());
+    const auto r4 = lex_with_docs("/***/ fn x\n");
+    CHERRY_CHECK(r4.ok);
+    CHERRY_CHECK(r4.docs.empty());
+  }
+  // `/**` followed by '/' is a doc when it is not the empty `/**/`: the
+  // fourth character being '/' alone does not disqualify it.
+  {
+    const std::string_view text = "/** / */ fn x\n";
+    const auto r = lex_with_docs(text);
+    CHERRY_CHECK(r.ok);
+    CHERRY_CHECK(r.docs.size() == 1);
+    if (r.docs.size() == 1) {
+      CHERRY_CHECK(r.docs[0].block);
+      CHERRY_CHECK(text.substr(r.docs[0].offset, r.docs[0].length) ==
+                   "/** / */");
+    }
+  }
+  // Plain `//` and `/* */` comments produce no entries.
+  {
+    const auto r =
+        lex_with_docs("// plain\n/* plain */ fn x /* nested /* in */ */\n");
+    CHERRY_CHECK(r.ok);
+    CHERRY_CHECK(r.docs.empty());
+    CHERRY_CHECK(r.types.size() == 3);
+  }
+  // Unterminated block docs are the usual unterminated-block-comment error.
+  {
+    const auto r = lex_with_docs("/** nope");
+    CHERRY_CHECK(!r.ok);
+    const auto r2 = lex_with_docs("/** outer /* inner */");
+    CHERRY_CHECK(!r2.ok);
+  }
+  // Doc comments interleaved with code stay in source order and the token
+  // stream (types and offsets) is unchanged by their presence.
+  {
+    const std::string_view text = "fn a\n/// doc a\n/** doc b */\nfn b\n";
+    const auto r = lex_with_docs(text);
+    CHERRY_CHECK(r.ok);
+    CHERRY_CHECK(r.docs.size() == 2);
+    if (r.docs.size() == 2) {
+      CHERRY_CHECK(r.docs[0].offset == 5);
+      CHERRY_CHECK(r.docs[0].length == 9);
+      CHERRY_CHECK(!r.docs[0].block);
+      CHERRY_CHECK(text.substr(r.docs[0].offset, r.docs[0].length) ==
+                   "/// doc a");
+      CHERRY_CHECK(r.docs[1].offset == 15);
+      CHERRY_CHECK(r.docs[1].length == 12);
+      CHERRY_CHECK(r.docs[1].block);
+      CHERRY_CHECK(text.substr(r.docs[1].offset, r.docs[1].length) ==
+                   "/** doc b */");
+      CHERRY_CHECK(r.docs[0].offset < r.docs[1].offset);
+    }
+    CHERRY_CHECK(r.types.size() == 5);
+    if (r.types.size() == 5) {
+      CHERRY_CHECK(r.types[0] == token_type::kw_func);
+      CHERRY_CHECK(r.types[1] == token_type::identifier);
+      CHERRY_CHECK(r.types[2] == token_type::kw_func);
+      CHERRY_CHECK(r.types[3] == token_type::identifier);
+      CHERRY_CHECK(r.types[4] == token_type::eof);
+    }
+    CHERRY_CHECK(r.tokens.size() == 5);
+    if (r.tokens.size() == 5) {
+      CHERRY_CHECK(r.tokens[0].offset == 0 && r.tokens[0].length == 2);
+      CHERRY_CHECK(r.tokens[2].offset == 28 && r.tokens[2].length == 2);
+      CHERRY_CHECK(text.substr(r.tokens[2].offset, r.tokens[2].length) ==
+                   "fn");
+    }
+  }
+  // Doc-like text inside a string literal is not a comment at all.
+  {
+    const auto r = lex_with_docs("\"/// not a comment\" fn x\n");
+    CHERRY_CHECK(r.ok);
+    CHERRY_CHECK(r.docs.empty());
+    CHERRY_CHECK(!r.types.empty() &&
+                 r.types[0] == token_type::string_literal);
+  }
+  // Re-lexing the same lexer resets the sidecar instead of appending.
+  {
+    common::io::source_info info;
+    auto lx = make_lexer("/// once\nfn x\n", info);
+    CHERRY_CHECK(static_cast<bool>(lx.lex()));
+    CHERRY_CHECK(lx.doc_comments().size() == 1);
+    CHERRY_CHECK(static_cast<bool>(lx.lex()));
+    CHERRY_CHECK(lx.doc_comments().size() == 1);
+    CHERRY_CHECK(lx.tokens().size() == 3);
+  }
+
+  return cherry_test::report("lex-doc-comments");
+}
+
 } // namespace
 
 int main() {
@@ -326,5 +547,6 @@ int main() {
   failures += test_number_literals();
   failures += test_char_literals();
   failures += test_symbols_comments_directives();
+  failures += test_doc_comments();
   return failures == 0 ? 0 : 1;
 }
