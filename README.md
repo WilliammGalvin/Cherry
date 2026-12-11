@@ -1,7 +1,23 @@
 # Cherry
 
-Cherry is a small compiled language and its build driver. The language is
-**Pit**; the build system and CLI driver is **Orchard**.
+Cherry is a small compiled language and its build driver, curated by
+William Galvin as a long-term passion project. The language is **Pit**;
+the build system and CLI driver is **Orchard**. Projects are configured
+with `build.orchard` manifests (via `orchard::dot`, intended to become
+Cherry's first-class configuration format), and the `orchard` CLI is built
+on `petal`.
+
+Cherry is designed first around its author's taste — creative but
+professional systems work by a low-latency/systems developer, meant to be
+clever, unique and fun while being used for real projects. It is a curated
+experience rather than a committee design: William is currently its sole
+contributor and curator, and the long-term intent is a public ecosystem
+that others can build on and contribute to. Cherry began as his first
+language project in high school, returned at the end of his second year of
+university as a simple Pit-to-C transpiler compiled with Clang, and grew
+piece by piece into a compiler. That origin sets its principles: freedom
+from legacy compatibility, runnable growth one stage at a time, smallness
+over completeness — keep the features worth keeping, leave out the rest.
 
 ```pit
 extern fn puts(*u8 s): i32;
@@ -13,34 +29,35 @@ fn main(): i32 {
 ```
 
 ```
-$ orchard build examples/print_hello
+$ ./build/tools/orchard build examples/print_hello
 built examples/print_hello/build/print_hello
 $ ./examples/print_hello/build/print_hello
 hello pit
 ```
 
 The same source also compiles to WebAssembly, where `extern fn`
-declarations become host imports:
+declarations become host imports. `orchard run --target wasm32` executes
+it through an embedded node host (node required):
 
 ```
-$ orchard build --target wasm32 examples/print_hello
-$ node examples/print_hello/run-wasm.mjs examples/print_hello/build/print_hello.wasm
-hello pit
-[wasm] exit: 42
+$ ./build/tools/orchard run --target wasm32 examples/print_hello
 ```
-(`print_hello` returns 42, so the node host exits 42.)
+
+Standard-library modules are opt-in via `--std`. For example:
+
+```
+$ ./build/tools/orchard run examples/hello_std --std stdlib/pit/std/src
+hello std
+```
 
 ## Requirements
 
-- CMake 3.28+, a C++23 compiler (GCC 13+ or Clang 17+), `clang` and
-  `wasm-ld` on `PATH` (used as link drivers), LLVM 17 through 23 dev
-  files (configure rejects versions below 17 or 24 and above), and
-  `node` 18+ (only for running wasm targets).
+- CMake 3.28+, a C++23 compiler (GCC 13+ or Clang 17+), `clang` on `PATH`
+  (used as the link driver), LLVM 22 dev files, and `node` 18+ (only for
+  running wasm targets).
 - The `orchard::dot` (`.orchard` files) and `petal::petal` (CLI) libraries
-  are pinned to dotorchard v1.0.1 and petal v2.0.0. A checkout under
-  `../dependencies/` is used when present but must match the pinned
-  version (configure fails otherwise); otherwise they are fetched from
-  GitHub automatically (needs network on first configure).
+  are picked up from `../dependencies/` when present, otherwise fetched
+  from GitHub automatically (needs network on first configure).
 
 ## Build and test
 
@@ -51,29 +68,19 @@ ctest --test-dir build --output-on-failure
 ./build/tools/orchard --help
 ```
 
-With no `-DCMAKE_BUILD_TYPE`, CMake leaves the build type empty (no
-optimization or debug flags); use `Debug` for development and `Release`
-for shipped binaries (CI tests `Release`). Treat warnings as errors
-with `-DCHERRY_WARNINGS_AS_ERRORS=ON`.
-
 Useful `orchard` commands (run from the repo root):
 
 ```sh
 ./build/tools/orchard check examples/print_hello   # manifest + modules
 ./build/tools/orchard build examples/print_hello   # native exe
 ./build/tools/orchard run examples/print_hello     # build if stale, then run
-./build/tools/orchard run --target wasm32 examples/print_hello  # embedded node host
-./build/tools/orchard build --target wasm32 examples/print_hello
+./build/tools/orchard run examples/print_hello --target wasm32
+./build/tools/orchard run examples/std_demo --std stdlib/pit/std/src
 ./build/tools/orchard build --emit ir examples/print_hello   # dump LLVM IR
 ./build/tools/orchard build --dump-tokens --dump-ast examples/print_hello
-./build/tools/orchard run --std stdlib/pit/std/src examples/hello_std
 ```
 
-Rebuilds are stamp-based: a stamp beside each artifact records the
-build flags (`--opt`/`--target`/`--std`/`--dump-ir`) and every compiled
-input, so changing any of them (or deleting a source) rebuilds instead
-of reporting "up to date". Sema runs in full before codegen on every
-build.
+Treat warnings as errors with `-DCHERRY_WARNINGS_AS_ERRORS=ON`.
 
 ## Editor support
 
@@ -93,38 +100,34 @@ signature or local type under the cursor.
 ## Layout
 
 - `src/pit/` — the Pit compiler: `lex` → `parse` → `ast` → `sema` →
-  `codegen` (LLVM), plus `driver/` which orchestrates file compilation.
+  `codegen` (LLVM), plus `driver/` and the `lsp/` language server.
 - `src/orchard/` — project loading (`build.orchard` manifests via
   dotorchard) and the petal-based `orchard` CLI.
 - `src/common/` — shared cursor, I/O (`source_manager`), and lexing
   primitives.
-- `tests/` — twelve assert-based CTest binaries (`test_cursor`,
-  `test_cli`, `test_io`, `test_lex`, `test_ast`, `test_parse`,
-  `test_sema`, `test_driver`, `test_codegen`, `test_project`,
-  `test_lsp`, `test_stdlib`), no external framework.
-- `examples/` — thirteen runnable projects (see
-  [examples/README.md](examples/README.md)), including `build_sys_test`
-  (build-system fixture) and `print_hello` (C-interop demo, native + wasm).
-- `stdlib/` — the Pit standard library, linked into builds only via the
-  CLI: pass `--std stdlib/pit/std/src` so `@import` can resolve modules
-  there. There is no implicit/default std root discovery (deferred
-  design decision; manifests are still converted by the hand-written
-  `from_value` in `manifest.hpp`).
+- `tests/` — assert-based CTest binaries, no external framework.
+- `examples/` — a runnable collection, one feature per program (see
+  `examples/README.md` for the index); `build_sys_test` is the
+  build-system fixture and `print_hello` is the C-interop demo.
+- `stdlib/pit/std/` — the Pit standard library (`core`, `alloc`,
+  `collections`, `text`, `io`, `os`, `sys`), selected with `--std`.
 
-See [AGENTS.md](AGENTS.md) for contributor notes: exact commands, target
-conventions, and the current language subset.
+See [AGENTS.md](AGENTS.md) for the project's identity, principles, exact
+commands, and target conventions.
 
 ## Status (v0.1.0)
 
-Working end to end: functions, `extern fn`, params, locals with block
-scoping, `if`/`else`, `while`/`for` with `break`/`continue`, integer and
-float arithmetic, comparisons, short-circuit logic, strings and chars —
-compiled to native executables and `wasm32-unknown-unknown` modules.
-Unsigned arithmetic, comparisons, division, and conversions follow the
-unsigned type's semantics. File-visibility (`public`/`private`) and
-`const` locals are enforced by sema, and executables require
-`fn main(): i32`.
+Exercised by the tests and examples on the current development branch:
+functions and `extern fn` C interop, params and locals with block scoping,
+`if`/`else`, `while`/`for` with `break`/`continue`, integer and float
+arithmetic, comparisons and short-circuit logic, strings and chars,
+modules via `@import`, structs with `impl` blocks and methods, generics,
+optionals, and error unions (`try`, `defer`, `errdefer`) — compiled to
+native executables and `wasm32-unknown-unknown` modules, with the standard
+library available through `--std`.
 
-Known limits: no `main` arguments (and `orchard run` does not forward
-program arguments), whole-project rebuilds only (no per-file caching),
-stdlib discovery is CLI-only via `--std` (see Layout above).
+Known limits: unsigned comparisons use signed predicates (documented
+limitation), builds are whole-project rather than per-file cached, and the
+standard library is opt-in rather than linked by default. As a v0.1.0
+project with no legacy-compatibility constraints, expect the language and
+build surface to keep changing — deliberately, and in the open.

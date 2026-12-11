@@ -1,36 +1,68 @@
 # AGENTS.md — Cherry monorepo
 
 CMake C++23 monorepo: `pit` (language compiler) + `orchard` (build driver).
-Active development branches are `develop` and the integration branch
-`clownfish` (feature work lands on topic branches merged there, mirrored
-in CI). CMake files are the source of truth. `docs/` was removed
-(recreated elsewhere) — do not re-add prose docs here.
+`develop` is the mainline branch (`origin/HEAD` -> `origin/develop`); feature
+work happens on separate worktree branches. There is no `dev/pit` branch (it
+survives only as a stale CI trigger). CMake files are the source of truth.
+`docs/` was removed (recreated elsewhere) — do not re-add prose docs here.
+
+## Identity
+
+Cherry is William Galvin's long-term passion project and an expression of him
+as a developer: creative but professional, real high-complexity systems work
+by a low-latency/systems developer — not a toy, and not a generic accumulation
+of features. It is a curated experience, in the spirit of Omarchy: designed
+first with William's taste in mind, coherent and opinionated, and meant to be
+clever, unique and fun while being used for real projects. William is
+currently the sole contributor and curator. Cherry is public, though, and is
+intended to grow a public repository system that invites others to contribute
+ecosystem content around the language.
+
+Origins: Cherry began as William's first language project in high school and
+made little progress. It returned at the end of his second year of university
+as a transpiler from simple syntax to C, compiled with Clang, and grew into a
+compiler through incremental work at each stage. The pipeline made it
+possible to build the language piece by piece, and William grew to love both
+that process and the study of programming languages. This story is the
+inspiration that should shape future documentation, the website and the
+README (kept outside this repo; see above on `docs/`).
+
+Principles that should guide future work:
+
+- Freedom from legacy: no legacy-compatibility constraints; leave room for
+  forethought and creativity, and for redesigning what no longer fits.
+- Piece-by-piece growth: build in stages that stay runnable, as the
+  transpiler grew into the compiler — no big-bang rewrites.
+- Smallness over completeness: keep the features William enjoys from the
+  languages he has encountered through passion projects and deliberate
+  learning, and leave out the ones he does not. The ecosystem is shaped
+  around what he thinks works best.
+- A coherent first-party ecosystem: Pit and Orchard develop together with
+  `petal` and `dotorchard`; `dotorchard` is intended to become Cherry's
+  first-class configuration format in the future (`build.orchard`).
+- Interop and portability: C interop (`extern fn`) and native + wasm32
+  targets are defining capabilities, not afterthoughts.
+
+Naming and visuals: the names already in use — Cherry (the whole), Pit (the
+language), Orchard (the build driver), petal (the CLI library) — set a
+direction future ecosystem names should fit, where natural and professional
+rather than cute. Visual identity (palette, logo, typography) is open and
+undecided: do not present invented visuals as settled.
 
 ## Build
 
-- Requires LLVM 17 through 23 (`src/pit/codegen/CMakeLists.txt` does
-  `find_package(LLVM REQUIRED CONFIG)` plus an explicit guard rejecting
-  `<17` or `>=24`: a `17...23` version-range request cannot be used
-  because `LLVMConfigVersion.cmake` only accepts an exact major.minor
-  match). The upper bound moves only when a newer LLVM passes CI
-  (currently CI covers 22 and 23).
-- Requires `orchard::dot` (dot.orchard) and `petal::petal` (CLI), pinned
-  to dotorchard v1.0.1 and petal v2.0.0. Root `CMakeLists.txt` uses
-  `../dependencies/dotorchard` and `../dependencies/petal` when present
-  (offline-friendly) but fails configure if their versions do not match
-  the pins; otherwise FetchContent from GitHub at those tags.
+- Requires LLVM (`src/pit/codegen/CMakeLists.txt` does `find_package(LLVM REQUIRED CONFIG)` — no version pinned in CMake; CI installs LLVM/clang/lld 22).
+- Requires `orchard::dot` (dot.orchard) and `petal::petal` (CLI). Root
+  `CMakeLists.txt` uses `../dependencies/dotorchard` and `../dependencies/petal`
+  when present (offline-friendly), else FetchContent from GitHub
+  (`WilliammGalvin/dotorchard@v1.0.0`, `WilliammGalvin/petal@v0.3.0`).
 - Configure once, rebuild incrementally (existing `build/` uses Unix Makefiles):
   - `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug`
   - `cmake --build build -j"$(nproc)"`
   - `ctest --test-dir build --output-on-failure`
-
-  With no `-DCMAKE_BUILD_TYPE` the build type stays empty (no `-O`/`-g`
-  flags); `Debug` is the development default, `Release` is what ships
-  and what the CI build-test jobs run.
-- `include(CTest)` is at the root; `tests/CMakeLists.txt` registers 12
-  CTest binaries (no GTest, no network): test_cursor, test_cli,
-  test_io, test_lex, test_ast, test_parse, test_sema, test_driver,
-  test_codegen, test_project, test_lsp, test_stdlib.
+- `include(CTest)` is at the root; `tests/CMakeLists.txt` registers 12 CTest
+  binaries (no GTest, no network): cursor, cli, io, lex, ast, parse, sema,
+  driver, codegen, project, lsp, stdlib.
 - Warnings are strict: `-Wall -Wextra -Wpedantic -Wconversion` via
   `cherry::options`. New code must be warning-clean, including implicit
   conversions. `-DCHERRY_WARNINGS_AS_ERRORS=ON` promotes to errors (CI uses
@@ -48,173 +80,237 @@ in CI). CMake files are the source of truth. `docs/` was removed
 - `orchard --version` is single-sourced from the CMake project version
   (`CHERRY_VERSION` compile definition on `orchard::cli`); never hardcode
   it again.
-- `build/`, `.cache/`, `Testing/`, `install/` are gitignored build
-  artifacts; never commit them.
+- `build/`, `.cache/`, `Testing/` are gitignored build artifacts; never commit
+  them.
 
 ## Targets & includes
 
 - Alias convention: `cherry::options`, `common::*`, `pit::*`, `orchard::*`,
   plus external `orchard::dot` and `petal::petal`. Link aliases, never raw
   library names.
-- Headers are exported via `FILE_SET HEADERS` with `BASE_DIRS src`, so include
+- Headers are exported via `FILE_SET HEADERS` with
+  `BASE_DIRS ${PROJECT_SOURCE_DIR}/src`, so include
   cross-module headers as `<common/io/source_manager.hpp>`,
   `<pit/lex/lexer.hpp>`, `<orchard/project/project.hpp>` — not relative paths.
 - `pit::compiler` aggregates lexer + ast + parser + sema only. It does **not**
-  include `pit::codegen` or `pit::driver` — link those explicitly when needed.
+  include `pit::codegen`, `pit::driver`, or `pit::lsp` — link those explicitly
+  when needed. (Nothing in-tree links `pit::compiler`; tests link stages
+  directly.)
 - `common::cursor` is a real INTERFACE target (predicates + cursor). `pit::lex`
   links `common::lexing common::cursor common::io`.
-- `pit::driver` is built (`driver.cpp` + `emit.cpp` + `dump.cpp` +
-  `sema.cpp` + `driver.hpp`/`options.hpp`/`result.hpp`) and wraps the
-  `run_lexer` → `run_parser` → sema → codegen → clang pipeline over
-  `common::io::source_manager`: sema runs in full before codegen on
-  every build. `orchard build` drives it and writes
-  `<root>/build/<project>` (plus suffixes per target/emit, below).
+- `pit::driver` is built (`driver.cpp` + `sema.cpp` + `emit.cpp` + `dump.cpp`;
+  headers `driver.hpp`/`options.hpp`/`result.hpp`) and wraps lex → parse +
+  `@import` expansion → whole-program sema (`analyze_all`) → codegen → LLVM
+  opt → clang over `common::io::source_manager`. `orchard build` passes the
+  scanned inputs and an explicit output `<root>/build/<project>`; the
+  standalone driver API derives its output from the first input instead.
+  `exe` output requires an LLVM `main`.
 - CLI parsing is `petal::petal` (`orchard::cli` in `src/orchard/cli/`). petal
   configs are `constexpr` structs whose option/positional arrays must have
   static storage duration (`inline constexpr` at namespace scope in
   `cli.hpp`); a plain local `constexpr` array breaks the span. The CLI config
   header is shared by the binary and `test_cli`, so both exercise the same
   dispatch.
-- Every library keeps a (usually empty) `debug/` subdir for future
-  pretty-printers. Only `pit::lexer_debug` has content and it just re-exports
-  `pit::lex` keyword helpers. Link debug targets from tools/tests only.
+- Some libraries keep a `debug/` subdir for future pretty-printers, mostly
+  empty placeholders (`common/io`, `pit/{ast,parse,sema,codegen}`;
+  `pit/driver/debug` is orphaned — never added as a subdirectory). Only two
+  have content: `pit::lexer_debug` re-exports `pit::lex` keyword helpers, and
+  `common::lexing_debug` pretty-prints `lex_error` (caret rendering). Link
+  debug targets from tools/tests only (currently nothing does).
 
 ## Layout
 
 - `src/common/` — `lexing/` (generic token/error), `cursor/` (span cursor +
   predicates), `io/` (block-allocator `source_manager`). The old hand-rolled
   `common/cli/` was deleted; CLI parsing is entirely `petal`.
-- `src/pit/` — pipeline order: `lex` → `parse` → `ast` → `sema` → `codegen`,
-  plus `driver/` (orchestrates lex/parse/codegen/link over files). Stage
-  boundaries mirror the directories.
-- `src/orchard/` — `project/` (manifest via `orchard::dot` + `.pit` discovery)
-  and `cli/` (`cli.hpp` petal config + `cli.cpp` handlers, built as
-  `orchard::cli`). The old hand-rolled `manifest/` lexer/parser were deleted;
-  `.orchard` parsing is entirely `orchard::dot`.
-- `tools/orchard.cpp` is just `return orchard::cli::run(argc, argv)`. The
-  `check`/`build`/`run`/`lsp` commands live in `src/orchard/cli/`;
-  `--help`, `<cmd> --help`, `--force`/`-f`, `--target <native|wasm32>`,
-  `--emit <exe|obj|ir>`, `--opt <0-3>`, `--dump-tokens/--dump-ast/--dump-ir`,
-  `--std <dir>`, and `--version` come free from petal (note: `--opt`,
-  `--emit`, and dump flags exist only on `build`; `run` takes `--force`,
-  `--target`, and `--std`). Artifact naming is shared with the driver
-  (`pit::driver::artifact_path_for`): `build` writes
-  `<root>/build/<project>` for a native exe, `<project>.wasm` for a wasm
-  exe, `<project>.o` / `<project>-wasm.o` for obj, and `<project>.ll` /
-  `<project>-wasm.ll` for ir (wasm obj/ir never collide with native
-  ones); `--dump-ir` writes the IR to `<output>.ll` (appended, never
-  extension-replaced). Freshness is stamp-based: each artifact has a
-  `<output>.stamp` recording target/emit/opt/std/dump-ir plus every
-  compiled input (path + mtime, including `@import`-expanded files), so
-  flag changes, edited imports, and deleted sources rebuild instead of
-  falsely reporting "up to date". `run` builds if stale, then execs the
-  native binary or runs wasm through the embedded node host
-  (`run --target wasm32`), forwarding exit codes (`128 + signo` on
-  signal death). `lsp` runs the Pit language server on stdio (see below).
-- `tests/` — 12 executables + `support/test.hpp` (CHECK macros, no
-  framework). Fixtures are inline or under temp dirs; the repo fixture
-  is `examples/build_sys_test/`. `test_driver` includes a build-and-run
-  case (`return 42` → exit 42); `test_codegen` checks IR text for
-  `@main`; `test_cli` drives the real petal CLI
-  (`help`/`--version`/`check`/`build`/`run`, stdout/stderr captured);
-  `test_stdlib` gates the exact 34-file std inventory (lex + parse
-  only — the full-std IR build is a CI step, not CTest).
+- `src/pit/` — pipeline order: `lex` → `parse` (produces the AST; there is no
+  separate AST stage) → `sema` → `codegen`, plus `driver/` (orchestrates
+  lex/parse/`@import` expansion/sema/codegen/opt/link over files) and `lsp/`
+  (the language server, `pit::lsp`). Stage boundaries mirror the directories.
+- `src/orchard/` — `project/` (manifest via `orchard::dot` + `.pit` discovery),
+  `cli/` (`cli.hpp` petal config + `cli.cpp` handlers, built as
+  `orchard::cli`), plus `config.hpp` (manifest filename/extension constants —
+  see the gotcha below on the extension list being unused). The old
+  hand-rolled `manifest/` lexer/parser were deleted; `.orchard` parsing is
+  entirely `orchard::dot`.
+- `tools/orchard.cpp` is just `return orchard::cli::run(argc, argv)` (built as
+  `orchard`). The `check`/`build`/`run`/`lsp` commands live in
+  `src/orchard/cli/`; petal supplies help/`--help`, `<cmd> --help`,
+  `--version`, and dispatch, but every option is declared and parsed in
+  `cli.hpp`/`cli.cpp`: `build` takes `--force`/`-f`,
+  `--target <native|wasm32>`, `--emit <exe|obj|ir>`, `-O`/`--opt <0-3>`,
+  `--dump-tokens/--dump-ast/--dump-ir`, and `--std <dir>`; `run` takes only
+  `--force`/`-f`, `--target`, `--std` (always exe, O0, no dumps); `check` and
+  `lsp` take no options. `build` writes `<root>/build/<project>` (plus `.wasm`
+  for wasm32 exe, `.ll` for ir, `.o` for obj), skips as "up to date" when the
+  output exists and is at least as new as the manifest + scanned sources
+  (@imported files outside `source_dir` and `--std` roots are untracked), and
+  `run` builds if stale (either target), then fork/execs native (no args) or
+  runs wasm32 via an embedded temp node shim (bridges only
+  `env.puts`/`env.putchar`), forwarding exit status (signal → 128). `lsp`
+  runs the Pit language server on stdio (see below).
+- `tests/` — 12 executables + `support/test.hpp` (CHECK macros, no framework).
+  Fixtures are inline, under temp dirs, or `examples/build_sys_test/`.
+  `test_driver` includes build-and-run cases across the language (control
+  flow, structs/methods/generics, optionals, error unions/`defer`, pointers/
+  casts, globals/`@size_of`, extern `puts` stdout, wasm magic) plus
+  sema-failure and stop-after-stage cases — note its `@import` case passes
+  both files explicitly, so driver import expansion/`--std` is untested.
+  `test_codegen` checks IR text for `@main`; `test_cli` drives the real
+  petal CLI (`help`/`--version`/unknown/`check`/`build` variants/`run`
+  incl. wasm32-under-node; petal streams via `ostringstream` plus fd-1
+  capture for handler `printf`); `test_stdlib` lex/parses the canonical
+  stdlib tree.
 
 ## Pit language server
 
-- `src/pit/lsp/` implements a JSON-RPC 2.0 server over stdio (`pit::lsp`,
-  runnable as `orchard lsp`): full-sync `didOpen`/`didChange` with
-  `publishDiagnostics`, `hover`, `shutdown`/`exit`. No third-party JSON —
-  `json.{hpp,cpp}` is a hand-rolled value model, parser, and serializer.
-- Diagnostics come straight from the real pipeline: lexer errors, parser
-  errors, and sema diagnostics (converted to 0-based LSP ranges; the
-  note level maps to Information, severity 3, in `lsp.cpp`).
-- Hover resolves identifiers and call targets recorded during sema body
-  checking (`resolved_use` in `sema/check.hpp`, collected per document and
-  kept alive with the document's `sema_context`); rendered as a ```pit
-  code block, e.g. `extern fn puts(s: *u8): i32`.
-- Positions are converted between byte offsets and UTF-16 code units;
-  documents are keyed by URI and re-analyzed wholesale on every change.
-- `tests/test_lsp.cpp` drives `run(istream, ostream)` in-process with
-  scripted sessions (no subprocesses): JSON round-trip, a broken-then-fixed
-  file, hover on a call and on a definition, unknown-method handling.
-- The driver binary is the client-tested path: probe it with piped JSON
-  (`orchard lsp`), not the test harness, when behavior is in doubt.
+- `src/pit/lsp/` implements a JSON-RPC 2.0 server over stdio
+  (`pit::lsp::run(istream, ostream, version)`, runnable as `orchard lsp`):
+  `initialize` (full sync, hover provider, `serverInfo` "pit-lsp"/version) /
+  `initialized`, full-sync `didOpen`/`didChange` (first change only) /
+  `didClose` (erases the doc, publishes no clearing diagnostics) with
+  `publishDiagnostics`, `hover`, `shutdown`/`exit`; unknown requests get
+  `-32601` — there is no definition/references/completion. No third-party
+  JSON — `json.{hpp,cpp}` is a hand-rolled value model, parser, and
+  serializer.
+- Diagnostics are per single document, not whole-program: the LSP runs its
+  own lex → parse → single-file sema sequence and never follows `@import`
+  (a lex failure publishes only the lex error, a parse failure pre-empts
+  sema, and signature errors pre-empt body checking). Ranges are 0-based;
+  severity maps error → 1, warning → 2, note → Information (3).
+- Hover matches tokens recorded during sema body checking (`resolved_use`
+  in `sema/check.hpp`: fn definitions, params, locals/globals, fields,
+  methods, calls); detail strings are copied into per-document resolutions
+  (the document also retains its `sema_context` until reanalysis/close);
+  rendered as a ```pit code block, e.g. `extern fn puts(s: *u8): i32`.
+- Positions are byte offsets (UTF-16-correct only for ASCII); documents are
+  keyed by URI and re-analyzed wholesale on every change.
+- `tests/test_lsp.cpp` drives `run(istream, ostream, version)` in-process
+  with scripted sessions (no subprocesses): JSON round-trip,
+  initialize/shutdown/exit, a broken-then-fixed file, hover on a call and
+  on a definition, unknown-method handling.
+- Probe the `orchard lsp` binary with piped JSON when behavior is in doubt,
+  not just the test harness.
 
 ## Orchard / dot.orchard gotchas
 
 - Canonical manifest is `build.orchard` in the project root, dot syntax
-  (`key = value;`, `table { ... }`). `orchard::dot::load_path` rejects any
-  other extension, so `config.hpp` lists only `.orchard` — `build.orch` and
-  `orchard.toml` are legacy and are **not** discovered.
-- `orchard::project::scan()` loads via `dot::load_path`, converts with
-  `from_value<project_manifest>` (`src/orchard/project/manifest.hpp`):
+  (`key = value;`, `table { ... }`). Discovery scans the root only for stem
+  `build` (`config::project_manifest_filename`) with a hardcoded `.orchard`
+  extension in `project.cpp` — `config::project_manifest_extensions` lists
+  only `.orchard` but is currently unused, and `orchard::dot::load_path`
+  rejects any other extension. `build.orch` and `orchard.toml` are legacy
+  and are **not** discovered. Manifests must carry the `@orchard` directive
+  (first line), which `project::scan()` resolves via a custom resolver to
+  the tool-owned schema embedded at configure time from
+  `src/orchard/project/build.schema.orchard` (generated header, no sibling
+  schema per project); no directive (and no sibling schema) fails closed as
+  `manifest_parse_error`, while schema/content failures are
+  `manifest_invalid`.
+- `orchard::project::scan()` loads via
+  `dot::load_model_all<project_manifest>` with the `@orchard` resolver
+  (directive → embedded schema validation → `from_value_all` conversion;
+  all diagnostics aggregated and rendered, warnings to stderr), over the
+  `from_value`/`from_value_all` pair in
+  `src/orchard/project/manifest.hpp` (shared field reader + scalar
+  validation):
   `project` + `entry` required, `version` defaults to `0.0.1`, `source_dir`
-  defaults to `src`, `author` (string) and `authors` (list) merge. Unknown
-  keys are allowed (forward compatibility). `from_value`/`scan` validate
-  the scalars: `project` must be a non-empty single path component (no
-  `/`, `\`, `.`, `..`, or absolute), `entry` a non-empty relative path
-  naming an existing regular file under `source_dir`, and `source_dir` a
-  relative path lexically contained in the project root. Scan failures
-  carry a rendered dotorchard diagnostic (or a `path: error: ...`
-  message) in `project_error::message`; CLI handlers print it to stderr
-  and exit 2. `scan()` resets its state (`_scanned`, modules, manifest,
-  source map) at entry, so a failed rescan never leaves stale results.
-  `entry` is otherwise informational: linking keys off the `main`
-  symbol, and the driver rejects `exe` output unless it is
-  `fn main(): i32` (`obj`/`ir` emits are exempt).
-- `pit::sema` runs in full before codegen on every build
-  (`src/pit/sema/check.cpp`): signatures first, then body checking
-  (declared-before-use with block scoping, call arity/argument
-  compatibility, assignment and return compatibility, boolean
-  conditions, loop discipline, file visibility — cross-file use of
-  `private` declarations is rejected — const-local assignment, and
-  missing returns) — all reported as `path:line:col` diagnostics with
-  notes. Codegen errors carry the same locations via `format_location`.
-- `examples/` holds the runnable collection: 13 projects indexed in
-  `examples/README.md` (hello, countdown, fizzbuzz, factorial,
-  fibonacci, floats, chars, multi, print_hello, hello_std, std_demo,
-  std_modules, build_sys_test). `examples/build_sys_test/` is the
-  canonical fixture (dot manifest + `fn main(): i32` files).
-  `examples/pit/*.pit` are future-syntax sketches — don't use them as
-  parse fixtures. The stdlib under `stdlib/pit/std/` parses, sema-
-  checks, and builds to IR (CI step); it is linked into project builds
-  only via `--std stdlib/pit/std/src` (no implicit std root discovery —
-  the schema-pipeline adoption was deferred, manifests still use the
-  hand-written `from_value`).
-- `stdlib/pit/std/` has only the canonical `build.orchard` (the legacy
-  `orchard.toml` was removed; only `build.orchard` is read).
+  defaults to `src`, a non-empty `author` (string) merges before `authors`
+  (list). Unknown keys are allowed. Then it recursively collects sorted
+  `*.pit` under `source_dir` into a single module and fails with
+  `entry_not_found` unless `source_dir/entry` exists. `entry` is otherwise
+  informational: linking keys off the `main` symbol, and the driver rejects
+  `exe` output with no `main`.
+- `pit::sema` runs in full on every `orchard build`/`run` (in driver
+  `compile`, before codegen; `orchard check` only scans/prints the manifest,
+  and the LSP runs its own single-file pass): `driver/sema.cpp` collects all
+  files' top-level decls into one shared module scope, validates selective
+  `@import`s, resolves signatures (structs/impls/aliases/globals), then
+  checks bodies per file only if no errors so far. Body checking covers
+  declared-before-use locals with block scoping/shadowing (top-level names
+  are program-wide), call/method/generic arity + argument compatibility
+  (generic types substituted, placeholders otherwise permissive), struct
+  fields/literals, assignment/return/literal compatibility, `none`/
+  `error.X` acceptance, optionals (`?T`, `??`, if-let, while-let), error
+  unions (`!T`, `try`), `as` casts, `&`/`*`/index/field access (auto-deref),
+  `@size_of`, pointer arithmetic, boolean conditions, and loop discipline —
+  all as `path:line:col` diagnostics with notes. Generic static calls,
+  generic methods on generic structs, and qualified type paths (`mod.Type`)
+  are rejected. `public`/`private` blocks parse (at most one of each per
+  file) but visibility is **not enforced**: one flat scope, and `mod.name`
+  falls back to the bare global. Codegen errors carry the same locations
+  via `format_location`.
+- `examples/` holds the runnable collection (see `examples/README.md` for the
+  index: hello, countdown, fizzbuzz, factorial, fibonacci, floats, chars,
+  multi, print_hello — plus `hello_std`, `std_demo`, `std_modules`, which
+  need `--std stdlib/pit/std/src`). `examples/build_sys_test/` is the
+  canonical fixture (dot manifest + parseable `fn main(): i32 { return 0; }`
+  with unused `void` foo/bar helpers). `@import`/`?T`/`!T`/`try`/`let` now
+  parse, but `examples/pit/*.pit` sketches still don't all build (qualified
+  type paths like `text.string`, `!!` unwrap, `let sum: 64`) — check before
+  using them as fixtures.
+- `stdlib/pit/std/` is the canonical Pit stdlib: only `build.orchard`
+  (project `std`, entry `src/lib.pit`; the legacy `orchard.toml` was
+  removed) plus 34 `.pit` files under `src/` (`core`, `alloc`, `collections`,
+  `text`, `io`, `os`, `sys`), annotated with at most one `public {}` (and
+  `private {}` where used) per file — parsed, not enforced (see sema bullet).
+  It is selected with `--std stdlib/pit/std/src`, not linked by default;
+  `test_stdlib` lex/parses the tree (parse-only gate — full sema/codegen is
+  exercised via `orchard build stdlib/pit/std --emit ir` and the `--std`
+  demos).
 - `pit::lex` keyword table + `token_type_to_str` live in
-  `pit/lex/token_type.hpp` (`pit::lex` namespace). `pit::debug::lex` only
-  re-exports them — don't add new keyword logic in debug headers.
-- `pit::ast::tree` owns roots in `_roots` (`add_root`/`items`); `add_range`
-  takes `span<T>` (mutable or const), `add` has `(tag, tok, node)` /
-  `(tag, tok, node, node)` / `(tag, tok, extra, extra)` overloads, and
-  `operator[]` returns a `node` by value. `node_id::root == node_id::none == 0`
-  is intentional-ish; don't rely on distinguishing them.
-- `codegen` (`src/pit/codegen/`) supports: top-level `fn` + `extern fn`
-  decls, params, `const`/`var` locals with block scoping and shadowing,
-  `=`/`op=` assignment, integer and float arithmetic, string literals
-  (NUL-terminated globals), char literals, and `return`/expr statements;
-  `if`/`else` with merge blocks, `while`/`for` loops with `break`/`continue`
-  (for-steps run on `continue`). Types: `void`, `i32`/`i64`/`u32`/`u64`/`u8`,
-  `bool`, `f32`/`f64`, `*T` (mixed int/float converts like C; unsigned
-  comparisons, division, and conversions use unsigned semantics
-  end-to-end). One LLVM
-  module per whole program: `generate` takes all translation units,
-  declares every function first (so cross-file calls resolve), then emits
-  bodies — string globals get program-unique names. Two codegen targets:
-  native (host triple) and
-  wasm32 (`wasm32-unknown-unknown` + canonical datalayout, via `build
-  --target wasm32`). The wasm link is `clang -nostdlib --no-entry
-  --export-all --allow-undefined`, so `extern fn` decls become `env` imports
-  and every function is exported; `examples/print_hello/run-wasm.mjs` is the
-  minimal node host. Sema always runs before codegen (driver), so
-  constructs sema accepts must codegen or fail with a clean located
-  `user_error`, never a crash; no `dynamic_cast`/RTTI-dependent code
-  (LLVM is `-fno-rtti`). Emit kinds: `ir` writes `.ll`, `obj`/`exe` go
-  through `clang -x ir` in `emit.cpp`; names come from
-  `artifact_path_for` (wasm exe `.wasm`, wasm obj `-wasm.o`, wasm ir
-  `-wasm.ll` — never colliding with native artifacts).
-  Runnable C-interop demo:
-  `examples/print_hello/` (`extern fn puts`, params, locals, stdout).
+  `pit/lex/token_type.hpp` (`pit::lex` namespace; includes `public`/`private`,
+  `struct`/`impl`, `let`, `static`, `try`/`errdefer`/`defer`, `error`, `as`,
+  `type`, plus `none`/`true`/`false` literals — there is no `var` keyword).
+  `pit::debug::lex` only re-exports them — don't add new keyword logic in
+  debug headers. Only `@import`/`@size_of` are specialized directives; any
+  other `@word` lexes as a generic `directive` token the parser rejects
+  (there is no `@module`).
+- `pit::ast::tree` owns roots in `_roots` (`add_root`/`items`); the primary
+  `add(tag, main, node_data = {}, flags = 0)` plus `(tag, tok, node)` /
+  `(tag, tok, node, node)` / `(tag, tok, extra, extra)` overloads all take
+  optional `node_flags` (read separately via `flags(id)`; `operator[]`
+  returns a `node` by value excluding flags), and `add_range` takes
+  `span<T>` (mutable or const). Also available: `add_extra`/`extra<T>`/
+  `range`/`data_range`/`lhs_extra`/`rhs_extra` and `set_tag`/`set_data`/
+  `add_flags`. `node_id::root == node_id::none == 0` is intentional-ish;
+  don't rely on distinguishing them. Node tags/extra structs now cover
+  structs/impls/generics/optionals/error unions/imports/`let`/`defer` etc.;
+  several tags are reserved/dead (`type_path`, `unwrap`, `catch_expr`,
+  `directive`, `invalid`, the `assign_*` family — `op=` is built from
+  `add`/`sub`/... nodes) — check before using one.
+- `codegen` (`src/pit/codegen/codegen.cpp`): `generate` takes all units
+  into one LLVM module — pass 0 registers structs/impls/aliases/
+  `const`/`static` globals/error sets, pass 1 declares non-generic
+  `fn`/`extern fn`, pass 2 emits bodies (for-steps run on `continue`),
+  passes 3–4 lazily emit impl methods and generic instantiations (generic
+  structs, generic fns, receiver generic methods on non-generic impls;
+  mangled `name$T` / `pit.Name<T>`). Supports struct decls/literals/field
+  access (auto-deref), methods + static `Type.m()`/`V<T>.m()` calls,
+  `Type name`/`const`/`let` locals (block-scoped, shadowing — no `var`
+  keyword), `=`/`op=` to locals/globals/fields/index/deref, int/float/
+  pointer arithmetic, comparisons + short-circuit `&&`/`||`, `as` casts,
+  `@size_of`, string literals (NUL-terminated `__str_N` globals; a literal
+  targeting std `slice<u8>` lowers to `{ptr, len}`), char literals,
+  `if`/`else` + if-let, `while`/`while-let`/`for` with `break`/`continue`,
+  optionals (`?T`, `none`, `??` incl. `?? return/break/continue`), error
+  unions (`!T`, `error.X`, `try`), and fn-scoped `defer`/`errdefer`. Types:
+  `void`, `bool`, `i8`–`i128`/`u8`–`u128` (signed/unsigned share LLVM
+  widths), `isize`/`usize`, `f32`/`f64`, `error`, `*T`/`T*`, `[N]T`,
+  structs/aliases, `?T`, `!T` (mixed int/float converts like C; unsigned
+  compare/div/rem/casts still use signed ops — documented limitation). No
+  slicing syntax — stdlib uses a `slice<T>` struct + `sub()` method.
+- Codegen targets/emit: native (host triple) and wasm32
+  (`wasm32-unknown-unknown` + canonical datalayout, via `build --target
+  wasm32`). `emit.cpp` links via `clang -x ir` (`ir` writes `.ll`; wasm exe
+  adds `-nostdlib -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined`,
+  so `extern fn` decls become `env` imports and every function is exported;
+  the `obj` path omits those flags). Sema has already rejected errors
+  first; remaining codegen failures (generic static calls, generic methods
+  on generic structs, unbindable pointer element types, unknown
+  names/methods/fields) are located `user_errors` via `format_location`,
+  not crashes — note direct `test_codegen` calls bypass sema. No
+  `std::dynamic_cast` anywhere (`-fno-rtti` on `pit_codegen` only, and only
+  when LLVM was built without RTTI; LLVM's own `dyn_cast` is used freely).
+  Runnable C-interop demo: `examples/print_hello/` (`extern fn puts`,
+  params, locals, stdout; `run-wasm.mjs` is its node host).
