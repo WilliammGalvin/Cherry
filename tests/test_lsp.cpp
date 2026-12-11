@@ -1776,12 +1776,17 @@ int test_completion_members() {
     CHERRY_CHECK(!completion_has(*assoc_result, "count"));
     CHERRY_CHECK(!completion_has(*assoc_result, "inc"));
   }
-  // Call-result receiver (`Counter.create().`): empty in v1.
+  // Call-result receiver (`Counter.create().`): members of the
+  // returned Counter value (fields + receiver methods, no
+  // associated fns).
   const auto call_result_items = result_for_id(log, 6);
   CHERRY_CHECK(call_result_items.has_value());
-  if (call_result_items)
-    CHERRY_CHECK(call_result_items->is_array() &&
-                 call_result_items->as_array().empty());
+  if (call_result_items) {
+    CHERRY_CHECK(call_result_items->is_array());
+    CHERRY_CHECK(completion_has(*call_result_items, "value"));
+    CHERRY_CHECK(completion_has(*call_result_items, "inc"));
+    CHERRY_CHECK(!completion_has(*call_result_items, "create"));
+  }
   // Bare context lists the (documented) struct def itself.
   const auto bare_result = result_for_id(log, 7);
   CHERRY_CHECK(bare_result.has_value());
@@ -1892,6 +1897,84 @@ int test_completion_bare_and_malformed() {
   return cherry_test::report("lsp-completion-bare");
 }
 
+int test_multifile_unrelated_buffers() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Two unrelated projects open at once: each defines its own
+  // top-level `helper`, which must NOT collide across projects.
+  const auto dir_a = make_lsp_dir("unrelated-a");
+  const auto dir_b = make_lsp_dir("unrelated-b");
+  const std::string text_a =
+      "fn helper(): i32 { return 1; }\n"
+      "fn main(): i32 { return helper(); }\n";
+  const std::string text_b =
+      "fn helper(): i32 { return 2; }\n"
+      "fn main(): i32 { return helper(); }\n";
+  write_lsp_file(dir_a / "build.orchard",
+                 "@orchard\nproject = \"a\";\nentry = \"main.pit\";\n");
+  write_lsp_file(dir_b / "build.orchard",
+                 "@orchard\nproject = \"b\";\nentry = \"main.pit\";\n");
+  write_lsp_file(dir_a / "main.pit", text_a);
+  write_lsp_file(dir_b / "main.pit", text_b);
+  const std::string uri_a = uri_for_path(dir_a / "main.pit");
+  const std::string uri_b = uri_for_path(dir_b / "main.pit");
+
+  std::ostringstream input;
+  input << request(1, "initialize", "{}");
+  input << did_open(uri_a, text_a);
+  input << did_open(uri_b, text_b);
+  input << hover_request(2, uri_b, 1, 25);
+  input << request(3, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const std::string log = out.str();
+  CHERRY_CHECK(log.find("duplicate") == std::string::npos);
+  const auto hover = hover_value_for_id(log, 2);
+  CHERRY_CHECK(hover.has_value());
+  if (hover)
+    CHERRY_CHECK(hover->find("fn helper") != std::string::npos);
+
+  return cherry_test::report("lsp-multifile-unrelated-buffers");
+}
+
+int test_hover_unopened_file() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Hover for a file that was never didOpen'ed: the server loads it
+  // from disk on demand (with its @import) and answers.
+  const auto dir = make_lsp_dir("unopened");
+  write_lsp_file(dir / "build.orchard",
+                 "@orchard\nproject = \"u\";\nentry = \"main.pit\";\n");
+  write_lsp_file(dir / "helper.pit",
+                 "public fn answer(): i32 { return 42; }\n");
+  write_lsp_file(dir / "main.pit",
+                 "@import helper;\nfn main(): i32 { return answer(); }\n");
+  const std::string main_uri = uri_for_path(dir / "main.pit");
+
+  std::ostringstream input;
+  input << request(1, "initialize", "{}");
+  input << hover_request(2, main_uri, 1, 25);
+  input << request(3, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const auto hover = hover_value_for_id(out.str(), 2);
+  CHERRY_CHECK(hover.has_value());
+  if (hover)
+    CHERRY_CHECK(hover->find("fn answer") != std::string::npos);
+
+  return cherry_test::report("lsp-hover-unopened");
+}
+
 } // namespace
 
 int main() {
@@ -1926,5 +2009,7 @@ int main() {
   failures += test_hover_doc_std_stub();
   failures += test_completion_members();
   failures += test_completion_bare_and_malformed();
+  failures += test_multifile_unrelated_buffers();
+  failures += test_hover_unopened_file();
   return failures == 0 ? 0 : 1;
 }

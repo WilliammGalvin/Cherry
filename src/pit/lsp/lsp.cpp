@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -104,6 +105,8 @@ struct unit {
 struct program_analysis {
   std::unique_ptr<pit::sema::sema_context> cx;
   std::vector<unit> units;
+  // URIs diagnostics were last published for (clearing stale ones).
+  std::vector<std::string> published_order;
 };
 
 std::vector<std::uint32_t> line_starts(std::string_view text) {
@@ -835,9 +838,11 @@ std::string doc_for_resolution(const program_analysis &prog,
 // (params/globals/fields carry a structured def.type), a struct def
 // directly for bare type names, or — for locals with def == none —
 // the decl node at def_token whose type node names the struct.
-// Field chains then walk field defs. Call results, indexing, and
-// other receiver shapes yield an empty array in v1 (documented
-// limit), as does any receiver that resolves to a non-struct.
+// Field chains then walk field defs. Call-result receivers
+// (`make().`, `c.get().`, `make().field.`) resolve through the
+// callee's recorded return type; generic-call and indexing
+// receivers yield an empty array (documented limit), as does any
+// receiver that resolves to a non-struct.
 // Instance receivers offer fields + receiver-taking methods; bare
 // type receivers offer associated fns (methods without a receiver).
 //
@@ -998,6 +1003,87 @@ parse_receiver_chain(std::string_view text, std::uint32_t dot) {
   return segments;
 }
 
+struct receiver_expr {
+  // Pre-call chain (root .. callee name) when has_call, else the full
+  // identifier chain. `trailing` holds field segments after a call's
+  // closing paren (`make().field.` -> trailing [field]).
+  std::vector<receiver_segment> chain;
+  bool has_call{false};
+  std::vector<receiver_segment> trailing;
+};
+
+// Parse the receiver ending at the dot at `dot`: identifier/field
+// chains as in parse_receiver_chain, plus a trailing call
+// (`<chain>(args).` and `<chain>(args).field.`) resolved by the
+// callee's recorded return type. Paren matching scans raw text
+// (naive about strings/comments — documented v1 heuristic); generic
+// calls (`make<T>().`) and indexing receivers do not parse.
+std::optional<receiver_expr> parse_receiver_expr(std::string_view text,
+                                                 std::uint32_t dot) {
+  const auto skip_ws_back = [&](std::uint32_t pos) {
+    while (pos > 0 && is_space_tab(text[pos - 1]))
+      --pos;
+    return pos;
+  };
+  const auto matching_lparen = [&](std::uint32_t rparen_end)
+      -> std::optional<std::uint32_t> {
+    int depth = 0;
+    for (std::uint32_t i = rparen_end; i-- > 0;) {
+      const char c = text[i];
+      if (c == ')')
+        ++depth;
+      else if (c == '(' && --depth == 0)
+        return i;
+    }
+    return std::nullopt;
+  };
+
+  const std::uint32_t end = skip_ws_back(dot);
+  if (end > 0 && text[end - 1] == ')') {
+    const auto lparen = matching_lparen(end);
+    if (!lparen)
+      return std::nullopt;
+    auto chain = parse_receiver_chain(text, *lparen);
+    if (!chain || chain->empty())
+      return std::nullopt;
+    return receiver_expr{*chain, true, {}};
+  }
+
+  std::vector<receiver_segment> trailing_rev;
+  std::uint32_t pos = dot;
+  bool first = true;
+  while (true) {
+    pos = skip_ws_back(pos);
+    const std::uint32_t seg_end = pos;
+    while (pos > 0 && is_word_char(text[pos - 1]))
+      --pos;
+    if (pos == seg_end)
+      return std::nullopt;
+    if (text[pos] >= '0' && text[pos] <= '9')
+      return std::nullopt;
+    trailing_rev.push_back(receiver_segment{pos, seg_end});
+    pos = skip_ws_back(pos);
+    if (pos > 0 && text[pos - 1] == '.') {
+      --pos;
+      first = false;
+      continue;
+    }
+    if (pos > 0 && text[pos - 1] == ')' && !first) {
+      const auto lparen = matching_lparen(pos);
+      if (!lparen)
+        return std::nullopt;
+      auto chain = parse_receiver_chain(text, *lparen);
+      if (!chain || chain->empty())
+        return std::nullopt;
+      std::reverse(trailing_rev.begin(), trailing_rev.end());
+      return receiver_expr{*chain, true, trailing_rev};
+    }
+    break;
+  }
+  std::reverse(trailing_rev.begin(), trailing_rev.end());
+  return receiver_expr{trailing_rev, false, {}};
+}
+
 void append_impl_methods(array &out, const program_analysis &prog,
                          pit::sema::file_id current,
                          pit::sema::def_id struct_def, bool want_receiver) {
@@ -1033,6 +1119,32 @@ void append_impl_methods(array &out, const program_analysis &prog,
           doc_for_def(prog, method_id)));
     }
   }
+}
+
+// Fields + receiver methods of one struct def (shared tail of the
+// identifier-chain and call-receiver completion paths).
+void append_struct_members(array &out, const program_analysis &prog,
+                           pit::sema::file_id current,
+                           pit::sema::def_id final_def) {
+  const pit::sema::sema_context &cx = *prog.cx;
+  const pit::sema::def &sd = cx.defs.get(final_def);
+  const auto fields = cx.defs.slice(sd.first_child, sd.child_count);
+  for (std::size_t fi = 0; fi < fields.size(); ++fi) {
+    const pit::sema::def &field = fields[fi];
+    if (field.kind != pit::sema::def_kind::field)
+      continue;
+    const std::string_view label = cx.names.text(field.name);
+    if (label.empty())
+      continue;
+    const pit::sema::def_id field_id =
+        static_cast<pit::sema::def_id>(
+            static_cast<std::uint32_t>(sd.first_child) +
+            static_cast<std::uint32_t>(fi));
+    out.push_back(make_completion_item(
+        std::string(label), 5, type_detail(cx, field.type),
+        doc_for_def(prog, field_id)));
+  }
+  append_impl_methods(out, prog, current, final_def, true);
 }
 
 array member_completion_items(const program_analysis &prog, const unit &u,
@@ -1125,24 +1237,63 @@ array member_completion_items(const program_analysis &prog, const unit &u,
   if (!receiver_struct_def(cx, current_type, final_def))
     return array{};
 
-  const pit::sema::def &sd = cx.defs.get(final_def);
-  const auto fields = cx.defs.slice(sd.first_child, sd.child_count);
-  for (std::size_t fi = 0; fi < fields.size(); ++fi) {
-    const pit::sema::def &field = fields[fi];
-    if (field.kind != pit::sema::def_kind::field)
-      continue;
-    const std::string_view label = cx.names.text(field.name);
-    if (label.empty())
-      continue;
-    const pit::sema::def_id field_id =
-        static_cast<pit::sema::def_id>(
-            static_cast<std::uint32_t>(sd.first_child) +
-            static_cast<std::uint32_t>(fi));
-    out.push_back(make_completion_item(
-        std::string(label), 5, type_detail(cx, field.type),
-        doc_for_def(prog, field_id)));
+  append_struct_members(out, prog, current, final_def);
+  return out;
+}
+
+// Member completion when the receiver ends in a call:
+// `<callee>(...).` or `<callee>(...).field.`. The callee name token's
+// recorded resolution gives the fn/method def; its function type's
+// elem is the return type the trailing fields walk from.
+array member_completion_items_call(const program_analysis &prog,
+                                   const unit &u,
+                                   pit::sema::file_id current,
+                                   const receiver_expr &recv) {
+  array out;
+  if (prog.cx == nullptr || recv.chain.empty())
+    return out;
+  const pit::sema::sema_context &cx = *prog.cx;
+  const receiver_segment &call_seg = recv.chain.back();
+  const resolution *call_res = nullptr;
+  for (const auto &res : u.resolutions) {
+    const auto i = static_cast<std::uint32_t>(res.token);
+    if (i < u.tokens.size() && u.tokens[i].offset == call_seg.begin &&
+        u.tokens[i].length == call_seg.end - call_seg.begin)
+      call_res = &res;
   }
-  append_impl_methods(out, prog, current, final_def, true);
+  if (call_res == nullptr || !cx.defs.valid(call_res->def))
+    return out;
+  const pit::sema::def &callee = cx.defs.get(call_res->def);
+  if (!cx.types.is_compound(callee.type))
+    return out;
+  const pit::sema::type_info &fn_info = cx.types.info(callee.type);
+  if (fn_info.kind != pit::sema::type_kind::fn)
+    return out;
+  pit::sema::type_id current_type = fn_info.elem;
+  for (const receiver_segment &seg : recv.trailing) {
+    pit::sema::def_id owner{pit::sema::def_id::none};
+    if (!receiver_struct_def(cx, current_type, owner))
+      return array{};
+    const pit::sema::def &owner_def = cx.defs.get(owner);
+    const std::string_view want = std::string_view(u.text).substr(
+        seg.begin, seg.end - seg.begin);
+    bool found = false;
+    for (const pit::sema::def &field : cx.defs.slice(
+             owner_def.first_child, owner_def.child_count)) {
+      if (field.kind == pit::sema::def_kind::field &&
+          cx.names.text(field.name) == want) {
+        current_type = field.type;
+        found = true;
+        break;
+      }
+    }
+    if (!found)
+      return array{};
+  }
+  pit::sema::def_id final_def{pit::sema::def_id::none};
+  if (!receiver_struct_def(cx, current_type, final_def))
+    return array{};
+  append_struct_members(out, prog, current, final_def);
   return out;
 }
 
@@ -1347,8 +1498,9 @@ private:
   std::string _version;
   std::unordered_map<std::string, document> _docs;
   std::vector<std::string> _open_order;
-  program_analysis _program;
-  std::vector<std::string> _published_order;
+  // One snapshot per project group (see group_key_for_path): open
+  // buffers from unrelated projects never share a module scope.
+  std::map<std::string, program_analysis> _programs;
   std::optional<std::filesystem::path> _std_root_explicit;
   std::optional<std::filesystem::path> _workspace_root;
   std::optional<std::filesystem::path> _std_root;
@@ -1513,9 +1665,10 @@ private:
 
   // Snapshot index of the unit serving `uri` (open buffer or imported
   // from disk), if any.
-  std::optional<std::size_t> find_unit_index(std::string_view uri) const {
-    for (std::size_t i = 0; i < _program.units.size(); ++i) {
-      if (_program.units[i].uri == uri)
+  std::optional<std::size_t>
+  find_unit_index(const program_analysis &prog, std::string_view uri) const {
+    for (std::size_t i = 0; i < prog.units.size(); ++i) {
+      if (prog.units[i].uri == uri)
         return i;
     }
     return std::nullopt;
@@ -1524,12 +1677,12 @@ private:
   // Declaration location for a resolution target, when its def token
   // is known: the def file's unit uri and the token's range there.
   // File ids are 1-based snapshot indices (see build_program).
-  bool def_location(const resolution &target, std::string &uri_out,
-                    range &range_out) const {
+  bool def_location(const program_analysis &prog, const resolution &target,
+                    std::string &uri_out, range &range_out) const {
     const auto file = static_cast<std::uint32_t>(target.def_file);
-    if (file == 0 || file > _program.units.size())
+    if (file == 0 || file > prog.units.size())
       return false;
-    const unit &def_unit = _program.units[file - 1];
+    const unit &def_unit = prog.units[file - 1];
     const auto idx = static_cast<std::uint32_t>(target.def_token);
     if (idx >= def_unit.tokens.size())
       return false;
@@ -1561,16 +1714,81 @@ private:
     return true;
   }
 
+  // Project-group key for a file path: nearest ancestor directory
+  // containing build.orchard, else the workspace root when the path
+  // is under it, else the file's own directory. Pathless documents
+  // share the empty-key group. Open buffers in different groups are
+  // analyzed as separate programs (no cross-project name collisions);
+  // @import expansion still pulls files into the importer's group.
+  std::string group_key_for_path(const std::filesystem::path &path) const {
+    if (path.empty())
+      return {};
+    const auto canon = canonical_key(path);
+    for (auto dir = canon.parent_path();; dir = dir.parent_path()) {
+      std::error_code ec;
+      if (std::filesystem::is_regular_file(dir / "build.orchard", ec))
+        return canonical_key(dir).string();
+      if (!dir.has_parent_path() || dir.parent_path() == dir)
+        break;
+    }
+    if (_workspace_root) {
+      const auto ws = canonical_key(*_workspace_root);
+      const auto rel = canon.lexically_relative(ws);
+      if (!rel.empty() && *rel.begin() != std::filesystem::path(".."))
+        return ws.string();
+    }
+    return canon.parent_path().string();
+  }
+
+  std::string group_key_for_uri(const std::string &uri) const {
+    const auto path = uri_to_path(uri);
+    if (!path)
+      return {};
+    return group_key_for_path(*path);
+  }
+
+  // Load a never-opened file:// document from disk (hover/definition
+  // on an unopened file). Inserted like didOpen (a later didOpen
+  // buffer wins); false when the URI has no readable file.
+  bool load_document_from_disk(const std::string &uri) {
+    if (_docs.contains(uri))
+      return true;
+    const auto path = uri_to_path(uri);
+    if (!path)
+      return false;
+    std::string text;
+    if (!read_file_text(*path, text))
+      return false;
+    _open_order.push_back(uri);
+    _docs[uri].text = std::move(text);
+    return true;
+  }
+
+  // Snapshot for `uri`'s group, (re)building it when missing or
+  // empty. Loads unopened files from disk on demand first.
+  const program_analysis *ensure_program_for_uri(const std::string &uri) {
+    (void)load_document_from_disk(uri);
+    const std::string key = group_key_for_uri(uri);
+    auto it = _programs.find(key);
+    if (it == _programs.end() || it->second.units.empty()) {
+      rebuild_and_publish(key);
+      it = _programs.find(key);
+    }
+    return it == _programs.end() ? nullptr : &it->second;
+  }
+
   // Build a fresh whole-program snapshot from the open buffers:
   // lex/parse each seed, expand `@import`s (disk text for unopened
   // files, buffer text winning for open ones, canonical dedup making
   // cycles terminate), then run the driver's sema phases over one
   // shared context. Missing imports become per-file diagnostics and
   // never stop the remaining units from analyzing.
-  program_analysis build_program() {
+  program_analysis build_program(const std::string &group_key) {
     program_analysis prog;
     std::set<std::filesystem::path> seen;
     for (const auto &uri : _open_order) {
+      if (group_key_for_uri(uri) != group_key)
+        continue;
       const auto it = _docs.find(uri);
       if (it == _docs.end())
         continue;
@@ -1788,20 +2006,22 @@ private:
   // unit (open or imported from disk). URIs published last time that
   // no longer have a unit (closed, or no longer imported) get one
   // final empty publish so the client drops their squiggles.
-  void rebuild_and_publish() {
-    _program = build_program();
+  void rebuild_and_publish(const std::string &group_key) {
+    auto &prog = _programs[group_key];
+    std::vector<std::string> old_order = std::move(prog.published_order);
+    prog = build_program(group_key);
     std::set<std::string> current;
     std::vector<std::string> current_order;
-    for (const auto &u : _program.units) {
+    for (const auto &u : prog.units) {
       send_diagnostics(u.uri, u.diagnostics);
       if (current.insert(u.uri).second)
         current_order.push_back(u.uri);
     }
-    for (const auto &uri : _published_order) {
+    for (const auto &uri : old_order) {
       if (!current.contains(uri))
         send_diagnostics(uri, {});
     }
-    _published_order = std::move(current_order);
+    prog.published_order = std::move(current_order);
   }
 
   // Returns false when the server should stop after this message.
@@ -1892,7 +2112,7 @@ private:
         if (!_docs.contains(key))
           _open_order.push_back(key);
         _docs[key].text = text->as_string();
-        rebuild_and_publish();
+        rebuild_and_publish(group_key_for_uri(key));
       }
       return true;
     }
@@ -1919,7 +2139,7 @@ private:
         auto it = _docs.find(uri->as_string());
         if (changed && it != _docs.end()) {
           it->second.text = std::move(new_text);
-          rebuild_and_publish();
+          rebuild_and_publish(group_key_for_uri(uri->as_string()));
         }
       }
       return true;
@@ -1934,7 +2154,7 @@ private:
         // still imports it from disk) before forgetting it here.
         if (_docs.erase(uri->as_string()) != 0) {
           std::erase(_open_order, uri->as_string());
-          rebuild_and_publish();
+          rebuild_and_publish(group_key_for_uri(uri->as_string()));
         }
       }
       return true;
@@ -1944,15 +2164,16 @@ private:
       const value *doc = value_find(p, "textDocument");
       const auto *uri = doc != nullptr ? value_find(*doc, "uri") : nullptr;
       const auto *pos = value_find(p, "position");
-      const auto it = uri != nullptr && uri->is_string()
-                          ? _docs.find(uri->as_string())
-                          : _docs.end();
+      const program_analysis *prog = nullptr;
       const unit *hovered = nullptr;
-      if (it != _docs.end()) {
-        for (const auto &candidate : _program.units) {
-          if (candidate.uri == it->first) {
-            hovered = &candidate;
-            break;
+      if (uri != nullptr && uri->is_string()) {
+        prog = ensure_program_for_uri(uri->as_string());
+        if (prog != nullptr) {
+          for (const auto &candidate : prog->units) {
+            if (candidate.uri == uri->as_string()) {
+              hovered = &candidate;
+              break;
+            }
           }
         }
       }
@@ -1968,7 +2189,7 @@ private:
               resolve_at(*hovered, position{line_no, col_no});
           if (res != nullptr) {
             std::string text = res->detail;
-            if (std::string doc = doc_for_resolution(_program, *res);
+            if (std::string doc = doc_for_resolution(*prog, *res);
                 !doc.empty())
               text += "\n\n" + doc;
             result = value(object{
@@ -1993,13 +2214,16 @@ private:
       const auto *pos = value_find(p, "position");
       const unit *current_unit = nullptr;
       std::size_t current_index = 0;
-      if (uri != nullptr && uri->is_string() &&
-          _docs.contains(uri->as_string())) {
-        for (std::size_t ui = 0; ui < _program.units.size(); ++ui) {
-          if (_program.units[ui].uri == uri->as_string()) {
-            current_unit = &_program.units[ui];
-            current_index = ui;
-            break;
+      const program_analysis *prog = nullptr;
+      if (uri != nullptr && uri->is_string()) {
+        prog = ensure_program_for_uri(uri->as_string());
+        if (prog != nullptr) {
+          for (std::size_t ui = 0; ui < prog->units.size(); ++ui) {
+            if (prog->units[ui].uri == uri->as_string()) {
+              current_unit = &prog->units[ui];
+              current_index = ui;
+              break;
+            }
           }
         }
       }
@@ -2021,14 +2245,20 @@ private:
             const auto current_file =
                 static_cast<pit::sema::file_id>(current_index + 1);
             if (prefix_begin > 0 && text[prefix_begin - 1] == '.') {
-              if (const auto chain = parse_receiver_chain(
+              if (const auto recv = parse_receiver_expr(
                       text, prefix_begin - 1);
-                  chain.has_value() && !chain->empty())
-                result = member_completion_items(_program, *current_unit,
-                                                 current_file,
-                                                 chain->front(), *chain);
+                  recv.has_value()) {
+                if (recv->has_call)
+                  result = member_completion_items_call(
+                      *prog, *current_unit, current_file, *recv);
+                else if (!recv->chain.empty())
+                  result = member_completion_items(*prog, *current_unit,
+                                                   current_file,
+                                                   recv->chain.front(),
+                                                   recv->chain);
+              }
             } else {
-              result = bare_completion_items(_program, *current_unit,
+              result = bare_completion_items(*prog, *current_unit,
                                              current_file, off);
             }
           }
@@ -2044,13 +2274,16 @@ private:
       std::string uri;
       position pos;
       if (parse_position_params(p, uri, pos)) {
-        if (const auto idx = find_unit_index(uri)) {
-          if (const auto target =
-                  target_at(_program.units[*idx], *idx, pos)) {
-            std::string def_uri;
-            range def_bounds{{0, 0}, {0, 0}};
-            if (def_location(*target, def_uri, def_bounds))
-              result = location_to_json(def_uri, def_bounds);
+        const program_analysis *prog = ensure_program_for_uri(uri);
+        if (prog != nullptr) {
+          if (const auto idx = find_unit_index(*prog, uri)) {
+            if (const auto target =
+                    target_at(prog->units[*idx], *idx, pos)) {
+              std::string def_uri;
+              range def_bounds{{0, 0}, {0, 0}};
+              if (def_location(*prog, *target, def_uri, def_bounds))
+                result = location_to_json(def_uri, def_bounds);
+            }
           }
         }
       }
@@ -2063,11 +2296,15 @@ private:
       std::string uri;
       position pos;
       std::optional<resolution> target;
+      const program_analysis *prog = nullptr;
       if (parse_position_params(p, uri, pos)) {
-        if (const auto idx = find_unit_index(uri))
-          target = target_at(_program.units[*idx], *idx, pos);
+        prog = ensure_program_for_uri(uri);
+        if (prog != nullptr) {
+          if (const auto idx = find_unit_index(*prog, uri))
+            target = target_at(prog->units[*idx], *idx, pos);
+        }
       }
-      if (target &&
+      if (prog != nullptr && target &&
           (target->def != pit::sema::def_id::none ||
            target->def_token != ast::token_id::none)) {
         bool include_decl = false;
@@ -2085,8 +2322,8 @@ private:
         bool saw_decl = false;
         const auto def_file_no =
             static_cast<std::uint32_t>(target->def_file);
-        for (std::size_t ui = 0; ui < _program.units.size(); ++ui) {
-          const unit &u = _program.units[ui];
+        for (std::size_t ui = 0; ui < prog->units.size(); ++ui) {
+          const unit &u = prog->units[ui];
           const auto starts = line_starts(u.text);
           for (const auto &res : u.resolutions) {
             if (!same_target(*target, res))
@@ -2109,7 +2346,7 @@ private:
         if (include_decl && !saw_decl) {
           std::string def_uri;
           range def_bounds{{0, 0}, {0, 0}};
-          if (def_location(*target, def_uri, def_bounds))
+          if (def_location(*prog, *target, def_uri, def_bounds))
             found.push_back(
                 found_loc{std::move(def_uri), def_bounds});
         }
@@ -2134,8 +2371,12 @@ private:
       const value *doc = value_find(p, "textDocument");
       const value *uri_v = doc != nullptr ? value_find(*doc, "uri") : nullptr;
       if (uri_v != nullptr && uri_v->is_string()) {
-        if (const auto idx = find_unit_index(uri_v->as_string()))
-          result = document_symbols_json(_program.units[*idx]);
+        const program_analysis *prog =
+            ensure_program_for_uri(uri_v->as_string());
+        if (prog != nullptr) {
+          if (const auto idx = find_unit_index(*prog, uri_v->as_string()))
+            result = document_symbols_json(prog->units[*idx]);
+        }
       }
       if (is_request)
         send_response(*id, result);
