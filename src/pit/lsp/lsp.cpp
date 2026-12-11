@@ -1,6 +1,7 @@
 #include <pit/lsp/json.hpp>
 #include <pit/lsp/lsp.hpp>
 
+#include <common/io/import_paths.hpp>
 #include <common/lexing/token.hpp>
 #include <pit/ast/tree.hpp>
 #include <pit/lex/lexer.hpp>
@@ -12,10 +13,16 @@
 #include <pit/sema/diagnostic.hpp>
 #include <pit/sema/resolve.hpp>
 
+#include <algorithm>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -60,14 +67,35 @@ struct resolution {
   std::string detail;
 };
 
+// An open editor buffer. Analysis state lives in the program snapshot
+// below, rebuilt wholesale on every open/change.
 struct document {
+  std::string text;
+};
+
+// One translation unit in a program snapshot: an open buffer (`open`,
+// text wins over disk) or a file pulled in by `@import` expansion
+// (text read from disk into this snapshot-owned storage).
+struct unit {
+  std::string uri;
+  std::filesystem::path path;
+  bool has_path{false};
+  bool open{false};
   std::string text;
   std::vector<common::lexing::token> tokens;
   pit::ast::tree tree;
   bool parsed{false};
-  std::unique_ptr<pit::sema::sema_context> sema;
   std::vector<resolution> resolutions;
   std::vector<diagnostic> diagnostics;
+};
+
+// Whole-program snapshot: one shared sema context over every unit, so
+// cross-file references resolve exactly as in the driver. Rebuilt from
+// scratch on each change; the context is retained (like the old
+// per-document one) until the next rebuild.
+struct program_analysis {
+  std::unique_ptr<pit::sema::sema_context> cx;
+  std::vector<unit> units;
 };
 
 std::vector<std::uint32_t> line_starts(std::string_view text) {
@@ -182,6 +210,138 @@ std::string_view token_text(const common::lexing::token &tok,
   return text.substr(tok.offset, tok.length);
 }
 
+int hex_value(char c) {
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'f')
+    return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F')
+    return c - 'A' + 10;
+  return -1;
+}
+
+// Minimal percent-decoding: `%XX` with two hex digits decodes, any
+// other `%` stays literal.
+std::string percent_decode(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '%' && i + 2 < s.size()) {
+      const int hi = hex_value(s[i + 1]);
+      const int lo = hex_value(s[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        out += static_cast<char>(hi * 16 + lo);
+        i += 2;
+        continue;
+      }
+    }
+    out += s[i];
+  }
+  return out;
+}
+
+// `file://` URI -> filesystem path. Non-file schemes (and non-local
+// hosts) return nullopt: such documents stay single-file and their
+// imports are never followed.
+std::optional<std::filesystem::path> uri_to_path(std::string_view uri) {
+  std::string_view rest;
+  if (uri.starts_with("file://")) {
+    rest = uri.substr(7);
+    if (!rest.starts_with("/")) {
+      const std::size_t slash = rest.find('/');
+      if (slash == std::string_view::npos)
+        return std::nullopt;
+      if (rest.substr(0, slash) != "localhost")
+        return std::nullopt;
+      rest = rest.substr(slash);
+    }
+  } else if (uri.starts_with("file:")) {
+    rest = uri.substr(5);
+    if (!rest.starts_with("/"))
+      return std::nullopt;
+  } else {
+    return std::nullopt;
+  }
+  if (const std::size_t cut = rest.find_first_of("?#");
+      cut != std::string_view::npos)
+    rest = rest.substr(0, cut);
+  return std::filesystem::path(percent_decode(rest));
+}
+
+// Filesystem path -> `file://` URI for publishing diagnostics about
+// files the client never opened. Minimal escaping: `%`, space, `#`,
+// `?` (the characters that cannot appear raw in a URI path).
+std::string path_to_uri(const std::filesystem::path &path) {
+  std::error_code ec;
+  auto absolute = std::filesystem::absolute(path, ec);
+  if (ec)
+    absolute = path;
+  const std::string raw = absolute.string();
+  std::string escaped;
+  escaped.reserve(raw.size());
+  for (const char ch : raw) {
+    switch (ch) {
+    case '%':
+      escaped += "%25";
+      break;
+    case ' ':
+      escaped += "%20";
+      break;
+    case '#':
+      escaped += "%23";
+      break;
+    case '?':
+      escaped += "%3F";
+      break;
+    default:
+      escaped += ch;
+      break;
+    }
+  }
+  return "file://" + escaped;
+}
+
+// Absolute, weakly-canonical form used as the dedup key so the same
+// file reached as an open buffer, an import, or via `..` segments is
+// recognized once (cycle-safe expansion).
+std::filesystem::path canonical_key(const std::filesystem::path &path) {
+  std::error_code ec;
+  auto absolute = std::filesystem::absolute(path, ec);
+  if (ec)
+    absolute = path;
+  auto canon = std::filesystem::weakly_canonical(absolute, ec);
+  return ec ? absolute : canon;
+}
+
+bool read_file_text(const std::filesystem::path &path, std::string &out) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in)
+    return false;
+  out.assign(std::istreambuf_iterator<char>(in),
+             std::istreambuf_iterator<char>());
+  return !in.bad();
+}
+
+// Walk `start_dir` and its ancestors looking for the canonical
+// `stdlib/pit/std/src` directory.
+std::optional<std::filesystem::path>
+find_std_root_from(const std::filesystem::path &start_dir) {
+  if (start_dir.empty())
+    return std::nullopt;
+  auto cur = start_dir;
+  while (true) {
+    auto candidate = cur / "stdlib" / "pit" / "std" / "src";
+    std::error_code ec;
+    if (std::filesystem::is_directory(candidate, ec))
+      return candidate;
+    auto parent = cur.parent_path();
+    if (parent.empty() || parent == cur)
+      break;
+    cur = parent;
+  }
+  return std::nullopt;
+}
+
 value position_to_json(position p) {
   return value(object{{"line", value(static_cast<long long>(p.line))},
                       {"character",
@@ -200,112 +360,94 @@ value diagnostic_to_json(const diagnostic &d) {
                       {"message", value(d.message)}});
 }
 
-void analyze_document(document &doc) {
-  doc.tokens.clear();
-  doc.tree = pit::ast::tree{};
-  doc.parsed = false;
-  doc.sema.reset();
-  doc.resolutions.clear();
-  doc.diagnostics.clear();
+// Lex + parse one unit in place. A lex failure publishes only the lex
+// error and a parse failure pre-empts sema for that unit (matching the
+// old single-document behavior), while other units still analyze.
+void lex_parse_unit(unit &u) {
+  const auto starts = line_starts(u.text);
 
-  const auto starts = line_starts(doc.text);
-
-  pit::lex::lexer lx(0, {std::string_view{}, doc.text});
+  pit::lex::lexer lx(0, {std::string_view{}, u.text});
   if (const auto lexed = lx.lex(); !lexed) {
     const auto &err = lexed.error();
     std::string message(common::lexing::to_str(err.kind));
     // err.offset is a byte offset; convert through offset_to_position so
     // the column counts UTF-16 units, not bytes.
     std::uint32_t off = err.offset;
-    if (off > doc.text.size())
-      off = static_cast<std::uint32_t>(doc.text.size());
-    const position p = offset_to_position(off, doc.text, starts);
-    doc.diagnostics.push_back(
-        diagnostic{{p, p}, kSevError, std::move(message)});
+    if (off > u.text.size())
+      off = static_cast<std::uint32_t>(u.text.size());
+    const position p = offset_to_position(off, u.text, starts);
+    u.diagnostics.push_back(diagnostic{{p, p}, kSevError, std::move(message)});
     return;
   }
-  doc.tokens = lx.tokens();
+  u.tokens = lx.tokens();
 
-  pit::parse::parser parser(std::span<const common::lexing::token>(
-                                doc.tokens.data(), doc.tokens.size()),
-                            doc.text, lx.doc_comments());
+  pit::parse::parser parser(
+      std::span<const common::lexing::token>(u.tokens.data(), u.tokens.size()),
+      u.text, lx.doc_comments());
   auto parsed = parser.parse();
   if (!parsed) {
     const auto &err = parsed.error();
     std::uint32_t off = err.offset;
-    if (off > doc.text.size())
-      off = static_cast<std::uint32_t>(doc.text.size());
-    const position p = offset_to_position(off, doc.text, starts);
+    if (off > u.text.size())
+      off = static_cast<std::uint32_t>(u.text.size());
+    const position p = offset_to_position(off, u.text, starts);
     const position end = offset_to_position(
-        off + 1 <= doc.text.size() ? off + 1 : off, doc.text, starts);
-    doc.diagnostics.push_back(
-        diagnostic{{p, end}, kSevError, err.message});
+        off + 1 <= u.text.size() ? off + 1 : off, u.text, starts);
+    u.diagnostics.push_back(diagnostic{{p, end}, kSevError, err.message});
     return;
   }
-  doc.tree = std::move(*parsed);
-  doc.parsed = true;
-
-  auto cx = std::make_unique<pit::sema::sema_context>(64 * 1024);
-  constexpr pit::sema::file_id file{1};
-  const auto token_text_of = [&](ast::token_id tok) -> std::string_view {
-    const auto i = static_cast<std::uint32_t>(tok);
-    if (i >= doc.tokens.size())
-      return {};
-    return token_text(doc.tokens[i], doc.text);
-  };
-
-  auto items =
-      pit::sema::gather_decl_items(doc.tree, *cx, token_text_of);
-  pit::sema::def module_def;
-  module_def.kind = pit::sema::def_kind::module;
-  module_def.file = file;
-  const pit::sema::def_id module_id = cx->defs.add(module_def);
-
-  pit::sema::module_scope scope;
-  scope.push();
-  pit::sema::collect_declarations(*cx, file, module_id, items, scope);
-  pit::sema::resolve_signatures(*cx, doc.tree, file, module_id, scope,
-                                  token_text_of);
-
-  std::vector<pit::sema::resolved_use> uses;
-  if (!cx->diags.has_errors())
-    pit::sema::check_bodies(*cx, doc.tree, file, module_id, scope,
-                                token_text_of,
-                            &uses);
-  scope.pop();
-
-  for (const auto &u : uses)
-    doc.resolutions.push_back(
-        resolution{u.token, "```pit\n" + u.detail + "\n```"});
-
-  for (const auto &diag : cx->diags.all()) {
-    int sev = kSevError;
-    if (diag.sev == pit::sema::severity::warning)
-      sev = kSevWarning;
-    else if (diag.sev == pit::sema::severity::note)
-      sev = kSevInformation;
-    const auto idx = static_cast<std::uint32_t>(diag.token);
-    range r{{0, 0}, {0, 0}};
-    if (idx < doc.tokens.size())
-      r = token_range(doc.tokens[idx], doc.text, starts);
-    doc.diagnostics.push_back(
-        diagnostic{r, sev, std::string(diag.message)});
-  }
-
-  doc.sema = std::move(cx);
+  u.tree = std::move(*parsed);
+  u.parsed = true;
 }
 
-const resolution *resolve_at(const document &doc, position p) {
-  if (!doc.parsed)
-    return nullptr;
-  const auto starts = line_starts(doc.text);
-  const std::uint32_t off = position_to_offset(p, doc.text, starts);
-  const resolution *best = nullptr;
-  for (const auto &res : doc.resolutions) {
-    const auto i = static_cast<std::uint32_t>(res.token);
-    if (i >= doc.tokens.size())
+struct import_ref {
+  std::vector<std::string> segments;
+  ast::token_id first_token{ast::token_id::none};
+};
+
+// Dotted `@import` paths in a parsed unit: the `import_extra.path`
+// token range sliced through the unit's own tokens/text.
+std::vector<import_ref> collect_unit_imports(const unit &u) {
+  std::vector<import_ref> out;
+  for (ast::node_id n : u.tree.items()) {
+    if (u.tree.tag(n) != ast::node_tag::import)
       continue;
-    const auto &tok = doc.tokens[i];
+    const auto extra = u.tree.extra<ast::import_extra>(u.tree.lhs_extra(n));
+    import_ref ref;
+    ref.first_token = u.tree.main_token(n);
+    for (ast::node_id seg : u.tree.range<ast::node_id>(extra.path)) {
+      const auto tok = u.tree.main_token(seg);
+      const auto i = static_cast<std::uint32_t>(tok);
+      if (i < u.tokens.size())
+        ref.segments.emplace_back(token_text(u.tokens[i], u.text));
+    }
+    if (!ref.segments.empty())
+      out.push_back(std::move(ref));
+  }
+  return out;
+}
+
+std::string join_dotted(const std::vector<std::string> &segments) {
+  std::string dotted;
+  for (std::size_t i = 0; i < segments.size(); ++i) {
+    if (i != 0)
+      dotted += ".";
+    dotted += segments[i];
+  }
+  return dotted;
+}
+
+const resolution *resolve_at(const unit &u, position p) {
+  if (!u.parsed)
+    return nullptr;
+  const auto starts = line_starts(u.text);
+  const std::uint32_t off = position_to_offset(p, u.text, starts);
+  const resolution *best = nullptr;
+  for (const auto &res : u.resolutions) {
+    const auto i = static_cast<std::uint32_t>(res.token);
+    if (i >= u.tokens.size())
+      continue;
+    const auto &tok = u.tokens[i];
     if (tok.length == 0)
       continue;
     if (tok.offset <= off && off < tok.offset + tok.length)
@@ -347,6 +489,12 @@ private:
   std::ostream &_out;
   std::string _version;
   std::unordered_map<std::string, document> _docs;
+  std::vector<std::string> _open_order;
+  program_analysis _program;
+  std::vector<std::string> _published_order;
+  std::optional<std::filesystem::path> _std_root_explicit;
+  std::optional<std::filesystem::path> _workspace_root;
+  std::optional<std::filesystem::path> _std_root;
   bool _initialized{false};
   bool _shutdown_requested{false};
 
@@ -421,15 +569,331 @@ private:
                                               {"message", value(message)}})}}));
   }
 
-  void send_diagnostics(const std::string &uri, const document &doc) {
+  void send_diagnostics(const std::string &uri,
+                        const std::vector<diagnostic> &diagnostics) {
     array diags;
-    for (const auto &d : doc.diagnostics)
+    for (const auto &d : diagnostics)
       diags.push_back(diagnostic_to_json(d));
     send(value(object{
         {"jsonrpc", value(k_jsonrpc)},
         {"method", value("textDocument/publishDiagnostics")},
         {"params", value(object{{"uri", value(uri)},
                                         {"diagnostics", value(std::move(diags))}})}}));
+  }
+
+  // Capture stdRoot / workspace root from `initialize` params. An
+  // explicit stdRoot wins; otherwise the workspace root (rootUri, else
+  // the first workspace folder) is searched by ancestors for
+  // `stdlib/pit/std/src`. The opened-file fallback runs lazily in
+  // resolve_std_root, since no file is open yet here.
+  void capture_initialize_params(const object &p) {
+    if (const value *opts = value_find(p, "initializationOptions");
+        opts != nullptr && opts->is_object()) {
+      if (const value *std_root = value_find(*opts, "stdRoot");
+          std_root != nullptr && std_root->is_string() &&
+          !std_root->as_string().empty()) {
+        const std::string &text = std_root->as_string();
+        if (text.starts_with("file:")) {
+          if (auto decoded = uri_to_path(text))
+            _std_root_explicit = *decoded;
+        } else {
+          _std_root_explicit = std::filesystem::path(text);
+        }
+      }
+    }
+
+    std::optional<std::filesystem::path> workspace;
+    if (const value *root_uri = value_find(p, "rootUri");
+        root_uri != nullptr && root_uri->is_string() &&
+        !root_uri->as_string().empty()) {
+      workspace = uri_to_path(root_uri->as_string());
+    }
+    if (!workspace) {
+      if (const value *folders = value_find(p, "workspaceFolders");
+          folders != nullptr && folders->is_array() &&
+          !folders->as_array().empty()) {
+        const value &first = folders->as_array().front();
+        if (first.is_object()) {
+          if (const value *folder_uri = value_find(first, "uri");
+              folder_uri != nullptr && folder_uri->is_string())
+            workspace = uri_to_path(folder_uri->as_string());
+        }
+      }
+    }
+    if (workspace)
+      _workspace_root = *workspace;
+
+    if (_std_root_explicit) {
+      _std_root = _std_root_explicit;
+    } else if (_workspace_root) {
+      if (auto found = find_std_root_from(*_workspace_root))
+        _std_root = *found;
+    }
+  }
+
+  std::optional<std::filesystem::path>
+  resolve_std_root(const std::vector<unit> &seeds) {
+    if (_std_root_explicit)
+      return _std_root_explicit;
+    if (_std_root)
+      return _std_root;
+    if (_workspace_root) {
+      if (auto found = find_std_root_from(*_workspace_root)) {
+        _std_root = *found;
+        return *found;
+      }
+    }
+    for (const auto &seed : seeds) {
+      if (!seed.has_path)
+        continue;
+      if (auto found = find_std_root_from(seed.path.parent_path())) {
+        _std_root = *found;
+        return *found;
+      }
+    }
+    return std::nullopt;
+  }
+
+  // Build a fresh whole-program snapshot from the open buffers:
+  // lex/parse each seed, expand `@import`s (disk text for unopened
+  // files, buffer text winning for open ones, canonical dedup making
+  // cycles terminate), then run the driver's sema phases over one
+  // shared context. Missing imports become per-file diagnostics and
+  // never stop the remaining units from analyzing.
+  program_analysis build_program() {
+    program_analysis prog;
+    std::set<std::filesystem::path> seen;
+    for (const auto &uri : _open_order) {
+      const auto it = _docs.find(uri);
+      if (it == _docs.end())
+        continue;
+      unit u;
+      u.uri = uri;
+      u.text = it->second.text;
+      u.open = true;
+      if (auto decoded = uri_to_path(uri)) {
+        u.path = canonical_key(*decoded);
+        u.has_path = true;
+        seen.insert(u.path);
+      }
+      prog.units.push_back(std::move(u));
+    }
+
+    const auto std_root = resolve_std_root(prog.units);
+
+    for (std::size_t i = 0; i < prog.units.size(); ++i) {
+      lex_parse_unit(prog.units[i]);
+      if (!prog.units[i].parsed || !prog.units[i].has_path)
+        continue;
+      const auto importer_dir = prog.units[i].path.parent_path();
+      const auto importer_starts = line_starts(prog.units[i].text);
+      const auto imports = collect_unit_imports(prog.units[i]);
+      const auto add_missing = [&](const import_ref &imp) {
+        unit &importer = prog.units[i];
+        range r{{0, 0}, {0, 0}};
+        const auto idx = static_cast<std::uint32_t>(imp.first_token);
+        if (idx < importer.tokens.size())
+          r = token_range(importer.tokens[idx], importer.text,
+                          importer_starts);
+        importer.diagnostics.push_back(
+            diagnostic{r, kSevError,
+                       "cannot find module '" + join_dotted(imp.segments) +
+                           "'"});
+      };
+      for (const auto &imp : imports) {
+        std::vector<std::string_view> segments;
+        segments.reserve(imp.segments.size());
+        for (const auto &segment : imp.segments)
+          segments.push_back(segment);
+        auto found = common::io::find_import_file(importer_dir, segments,
+                                                  std_root);
+        if (!found) {
+          add_missing(imp);
+          continue;
+        }
+        const auto canon = canonical_key(*found);
+        if (seen.contains(canon))
+          continue;
+        std::string disk_text;
+        if (!read_file_text(canon, disk_text)) {
+          add_missing(imp);
+          continue;
+        }
+        seen.insert(canon);
+        unit imported;
+        imported.uri = path_to_uri(canon);
+        imported.path = canon;
+        imported.has_path = true;
+        imported.open = false;
+        imported.text = std::move(disk_text);
+        prog.units.push_back(std::move(imported));
+      }
+    }
+
+    const bool any_parsed =
+        std::any_of(prog.units.begin(), prog.units.end(),
+                    [](const unit &u) { return u.parsed; });
+    if (!any_parsed)
+      return prog;
+
+    prog.cx = std::make_unique<pit::sema::sema_context>(64 * 1024);
+    pit::sema::sema_context &cx = *prog.cx;
+    auto &units = prog.units;
+
+    // One shared module: every file's top-level declarations land in
+    // the same scope so cross-file calls resolve (mirrors
+    // driver/sema.cpp analyze_all, adapted to per-unit storage).
+    pit::sema::def module_def;
+    module_def.kind = pit::sema::def_kind::module;
+    module_def.file = static_cast<pit::sema::file_id>(1);
+    const pit::sema::def_id module_id = cx.defs.add(module_def);
+
+    pit::sema::module_scope scope;
+    scope.push();
+
+    std::vector<pit::sema::token_text_fn> text_fns;
+    text_fns.reserve(units.size());
+    for (const auto &u : units) {
+      text_fns.push_back(
+          [tokens = std::span<const common::lexing::token>(
+               u.tokens.data(), u.tokens.size()),
+           text = std::string_view(u.text)](ast::token_id tok) {
+            const auto i = static_cast<std::uint32_t>(tok);
+            if (i >= tokens.size())
+              return std::string_view{};
+            return token_text(tokens[i], text);
+          });
+    }
+
+    for (std::size_t ui = 0; ui < units.size(); ++ui) {
+      if (!units[ui].parsed)
+        continue;
+      const auto file = static_cast<pit::sema::file_id>(ui + 1);
+      auto items =
+          pit::sema::gather_decl_items(units[ui].tree, cx, text_fns[ui]);
+      pit::sema::collect_declarations(cx, file, module_id, items, scope);
+    }
+
+    // Validate selective imports now that every unit has contributed
+    // its top-level names to the shared module scope.
+    for (std::size_t ui = 0; ui < units.size(); ++ui) {
+      if (!units[ui].parsed)
+        continue;
+      const auto file = static_cast<pit::sema::file_id>(ui + 1);
+      const auto &tree = units[ui].tree;
+      for (ast::node_id n : tree.items()) {
+        if (tree.tag(n) != ast::node_tag::import)
+          continue;
+        const auto extra =
+            tree.extra<ast::import_extra>(tree.lhs_extra(n));
+        for (ast::node_id s :
+             tree.range<ast::node_id>(extra.selected)) {
+          const auto name =
+              cx.names.intern(text_fns[ui](tree.main_token(s)));
+          const auto found = pit::sema::is_valid(name)
+                                 ? scope.lookup(name)
+                                 : std::optional<pit::sema::def_id>{};
+          if (!found) {
+            cx.diags.error(file, tree.main_token(s),
+                           "imported name '{}' was not found",
+                           std::string(text_fns[ui](tree.main_token(s))));
+          } else {
+            // Selective imports obey file visibility like any other
+            // cross-file reference: a private decl cannot be imported.
+            const pit::sema::def &d = cx.defs.get(*found);
+            if (!d.is_public && d.file != file &&
+                d.file != pit::sema::file_id::none) {
+              cx.diags.error(file, tree.main_token(s),
+                             "imported name '{}' is private to another file",
+                             std::string(text_fns[ui](tree.main_token(s))));
+            }
+          }
+        }
+      }
+      if (cx.diags.has_errors())
+        break;
+    }
+
+    {
+      std::vector<const ast::tree *> trees;
+      std::vector<pit::sema::file_id> files;
+      std::vector<pit::sema::token_text_fn> texts;
+      trees.reserve(units.size());
+      files.reserve(units.size());
+      texts.reserve(units.size());
+      for (std::size_t ui = 0; ui < units.size(); ++ui) {
+        if (!units[ui].parsed)
+          continue;
+        trees.push_back(&units[ui].tree);
+        files.push_back(static_cast<pit::sema::file_id>(ui + 1));
+        texts.push_back(text_fns[ui]);
+      }
+      if (!trees.empty())
+        pit::sema::resolve_all_signatures(cx, trees, files, module_id,
+                                          scope, texts);
+    }
+
+    if (!cx.diags.has_errors()) {
+      for (std::size_t ui = 0; ui < units.size(); ++ui) {
+        if (!units[ui].parsed)
+          continue;
+        const auto file = static_cast<pit::sema::file_id>(ui + 1);
+        std::vector<pit::sema::resolved_use> uses;
+        pit::sema::check_bodies(cx, units[ui].tree, file, module_id, scope,
+                                text_fns[ui], &uses);
+        for (const auto &use : uses)
+          units[ui].resolutions.push_back(
+              resolution{use.token, "```pit\n" + use.detail + "\n```"});
+      }
+    }
+    scope.pop();
+
+    std::vector<std::vector<std::uint32_t>> starts_all;
+    starts_all.reserve(units.size());
+    for (const auto &u : units)
+      starts_all.push_back(line_starts(u.text));
+
+    for (const auto &diag : cx.diags.all()) {
+      int sev = kSevError;
+      if (diag.sev == pit::sema::severity::warning)
+        sev = kSevWarning;
+      else if (diag.sev == pit::sema::severity::note)
+        sev = kSevInformation;
+      const auto fi = static_cast<std::size_t>(diag.file);
+      std::size_t target_index = 0;
+      if (fi >= 1 && fi <= units.size())
+        target_index = fi - 1;
+      unit *target = &units[target_index];
+      const auto idx = static_cast<std::uint32_t>(diag.token);
+      range r{{0, 0}, {0, 0}};
+      if (idx < target->tokens.size())
+        r = token_range(target->tokens[idx], target->text,
+                        starts_all[target_index]);
+      target->diagnostics.push_back(
+          diagnostic{r, sev, std::string(diag.message)});
+    }
+
+    return prog;
+  }
+
+  // Rebuild the program snapshot and publish diagnostics for every
+  // unit (open or imported from disk). URIs published last time that
+  // no longer have a unit (closed, or no longer imported) get one
+  // final empty publish so the client drops their squiggles.
+  void rebuild_and_publish() {
+    _program = build_program();
+    std::set<std::string> current;
+    std::vector<std::string> current_order;
+    for (const auto &u : _program.units) {
+      send_diagnostics(u.uri, u.diagnostics);
+      if (current.insert(u.uri).second)
+        current_order.push_back(u.uri);
+    }
+    for (const auto &uri : _published_order) {
+      if (!current.contains(uri))
+        send_diagnostics(uri, {});
+    }
+    _published_order = std::move(current_order);
   }
 
   // Returns false when the server should stop after this message.
@@ -463,6 +927,7 @@ private:
     if (!_initialized) {
       if (name == "initialize") {
         _initialized = true;
+        capture_initialize_params(p);
         // An id-less initialize is a notification: dispatch it (mark
         // initialized) but send no response, mirroring shutdown below.
         if (is_request)
@@ -508,10 +973,11 @@ private:
       const auto *text = doc != nullptr ? value_find(*doc, "text") : nullptr;
       if (uri != nullptr && uri->is_string() && text != nullptr &&
           text->is_string()) {
-        document &d = _docs[uri->as_string()];
-        d.text = text->as_string();
-        analyze_document(d);
-        send_diagnostics(uri->as_string(), d);
+        const std::string &key = uri->as_string();
+        if (!_docs.contains(key))
+          _open_order.push_back(key);
+        _docs[key].text = text->as_string();
+        rebuild_and_publish();
       }
       return true;
     }
@@ -538,8 +1004,7 @@ private:
         auto it = _docs.find(uri->as_string());
         if (changed && it != _docs.end()) {
           it->second.text = std::move(new_text);
-          analyze_document(it->second);
-          send_diagnostics(uri->as_string(), it->second);
+          rebuild_and_publish();
         }
       }
       return true;
@@ -549,10 +1014,12 @@ private:
       const auto *uri = doc != nullptr ? value_find(*doc, "uri") : nullptr;
       if (uri != nullptr && uri->is_string()) {
         // Clearing diagnostics is the client's cue to drop the squiggles;
-        // publish an empty set before forgetting the document.
+        // the rebuild publishes an empty set for the closed document
+        // (it disappears from the snapshot unless another open file
+        // still imports it from disk) before forgetting it here.
         if (_docs.erase(uri->as_string()) != 0) {
-          const document empty;
-          send_diagnostics(uri->as_string(), empty);
+          std::erase(_open_order, uri->as_string());
+          rebuild_and_publish();
         }
       }
       return true;
@@ -565,7 +1032,16 @@ private:
       const auto it = uri != nullptr && uri->is_string()
                           ? _docs.find(uri->as_string())
                           : _docs.end();
-      if (pos != nullptr && pos->is_object() && it != _docs.end()) {
+      const unit *hovered = nullptr;
+      if (it != _docs.end()) {
+        for (const auto &candidate : _program.units) {
+          if (candidate.uri == it->first) {
+            hovered = &candidate;
+            break;
+          }
+        }
+      }
+      if (pos != nullptr && pos->is_object() && hovered != nullptr) {
         const auto *line = value_find(pos->as_object(), "line");
         const auto *ch = value_find(pos->as_object(), "character");
         std::uint32_t line_no = 0;
@@ -574,7 +1050,7 @@ private:
         // throws, and a malformed hover must drop to a null result.
         if (json_u32(line, line_no) && json_u32(ch, col_no)) {
           const resolution *res =
-              resolve_at(it->second, position{line_no, col_no});
+              resolve_at(*hovered, position{line_no, col_no});
           if (res != nullptr) {
             result = value(object{
                 {"contents",
