@@ -8,6 +8,7 @@ private {
 }
 
 public {
+  /// Dynamically sized array of `T`, owning heap storage.
   struct vector<T> {
     data: T*;
     length: usize;
@@ -27,24 +28,29 @@ public {
     }
 
     public {
+      /// Returns an empty vector with no storage yet.
       fn new(): vector<T> {
         return vector<T>{ data: 0 as T*, length: 0, capacity: 0 };
       }
 
+      /// Returns a vector with storage for at least `n` elements.
       fn with_capacity(n: usize): !vector<T> {
         let v: vector<T> = vector<T>.new();
         try v.reserve(n);
         return v;
       }
 
+      /// Returns the number of elements.
       fn size(self): usize {
         return self.length;
       }
 
+      /// Returns true if the vector has no elements.
       fn is_empty(self): bool {
         return self.length == 0;
       }
 
+      /// Returns the element at index `i`, or none if out of bounds.
       fn get(self, i: usize): ?T {
         if (i >= self.length)
           return none;
@@ -52,6 +58,7 @@ public {
         return *(self.data + i);
       }
 
+      /// Returns the element at index `i`. Panics if out of bounds.
       fn require(self, i: usize): T {
         if (i >= self.length)
           panic("vector index out of bounds");
@@ -59,10 +66,12 @@ public {
         return *(self.data + i);
       }
 
+      /// Alias for `get`.
       fn at(self, i: usize): ?T {
         return self.get(i);
       }
 
+      /// Overwrites the element at index `i`. Panics if out of bounds.
       fn set(self, i: usize, value: T): void {
         if (i >= self.length)
           panic("vector index out of bounds");
@@ -70,10 +79,14 @@ public {
         *(self.data + i) = value;
       }
 
+      /// Returns a view over the elements. The view is invalidated by
+      /// growth or by `free`.
       fn as_slice(self): slice<T> {
         return slice<T>{ data: self.data, length: self.length };
       }
 
+      /// Ensures storage for at least `n` elements, keeping the
+      /// existing elements. Does nothing if `n` already fits.
       fn reserve(self: vector<T>*, n: usize): !void {
         if (n <= self.capacity)
           return;
@@ -82,6 +95,7 @@ public {
         self.capacity = n;
       }
 
+      /// Appends `value`, growing the storage (doubling) when full.
       fn push(self: vector<T>*, value: T): !void {
         if (self.length == self.capacity)
           try self.grow();
@@ -90,6 +104,7 @@ public {
         self.length += 1;
       }
 
+      /// Removes and returns the last element, or none if empty.
       fn pop(self: vector<T>*): ?T {
         if (self.length == 0)
           return none;
@@ -98,6 +113,7 @@ public {
         return *(self.data + self.length);
       }
 
+      /// Appends all elements of `items`.
       fn extend(self: vector<T>*, items: slice<T>): !void {
         let needed: usize = self.length + items.length;
         if (needed < self.length)
@@ -117,10 +133,13 @@ public {
         self.length = needed;
       }
 
+      /// Removes all elements, keeping the storage capacity.
       fn clear(self: vector<T>*): void {
         self.length = 0;
       }
 
+      /// Keeps only the first `n` elements. Does nothing if `n` is
+      /// not smaller than the current length.
       fn truncate(self: vector<T>*, n: usize): void {
         if (n >= self.length)
           return;
@@ -128,6 +147,8 @@ public {
         self.length = n;
       }
 
+      /// Sets the length to `n`, filling new elements with `fill`
+      /// or dropping the extra elements.
       fn resize(self: vector<T>*, n: usize, fill: T): !void {
         if (n < self.length) {
           self.length = n;
@@ -143,6 +164,8 @@ public {
         }
       }
 
+      /// Inserts `value` at index `i`, shifting later elements right.
+      /// Panics if `i` is greater than the length.
       fn insert(self: vector<T>*, i: usize, value: T): !void {
         if (i > self.length)
           panic("vector insert out of bounds");
@@ -160,6 +183,8 @@ public {
         self.length += 1;
       }
 
+      /// Removes and returns the element at index `i`, shifting later
+      /// elements left. Panics if out of bounds.
       fn remove(self: vector<T>*, i: usize): T {
         if (i >= self.length)
           panic("vector remove out of bounds");
@@ -175,6 +200,7 @@ public {
         return out;
       }
 
+      /// Releases the storage and resets the vector to empty.
       fn free(self: vector<T>*): void {
         heap_free<T>(self.data);
         self.data = 0 as T*;
