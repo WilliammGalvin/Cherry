@@ -3,6 +3,8 @@
 @import core.error.{ panic };
 
 public {
+  /// Copies `src` into `dst`; the slices must have equal length
+  /// and must not overlap. Panics on a length mismatch.
   fn copy<T>(dst: slice<T>, src: slice<T>): void {
     if (dst.length != src.length)
       panic("copy: length mismatch");
@@ -10,6 +12,8 @@ public {
     libc.memcpy(dst.data as u8*, src.data as u8*, dst.length * @size_of(T));
   }
 
+  /// Copies `src` into `dst`; the slices must have equal length.
+  /// Overlapping regions are allowed. Panics on a length mismatch.
   fn move<T>(dst: slice<T>, src: slice<T>): void {
     if (dst.length != src.length)
       panic("move: length mismatch");
@@ -17,6 +21,7 @@ public {
     libc.memmove(dst.data as u8*, src.data as u8*, dst.length * @size_of(T));
   }
 
+  /// Sets every element of `dst` to `value`.
   fn fill<T>(dst: slice<T>, value: T): void {
     let i: usize = 0;
     while (i < dst.length) {
@@ -25,16 +30,19 @@ public {
     }
   }
 
+  /// Sets every byte of `dst` to zero.
   fn zero<T>(dst: slice<T>): void {
     libc.memset(dst.data as u8*, 0, dst.length * @size_of(T));
   }
 
+  /// Exchanges the values pointed to by `a` and `b`.
   fn swap<T>(a: T*, b: T*): void {
     let tmp: T = *a;
     *a = *b;
     *b = tmp;
   }
 
+  /// Returns true if `a` and `b` have equal length and equal bytes.
   fn equal(a: slice<u8>, b: slice<u8>): bool {
     if (a.length != b.length)
       return false;
@@ -42,6 +50,8 @@ public {
     return libc.memcmp(a.data, b.data, a.length) == 0;
   }
 
+  /// Returns true if `a` and `b` have equal length and
+  /// element-wise equal values.
   fn equal_values<T>(a: slice<T>, b: slice<T>): bool {
     if (a.length != b.length)
       return false;
@@ -57,6 +67,8 @@ public {
     return true;
   }
 
+  /// Lexicographic byte comparison: negative if `a` sorts before `b`,
+  /// zero if equal, positive if after. A shorter prefix sorts first.
   fn compare(a: slice<u8>, b: slice<u8>): i32 {
     let n: usize = a.length;
     if (b.length < n)

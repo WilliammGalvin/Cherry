@@ -2,6 +2,8 @@
 @import core.slice.{ slice };
 
 public {
+  /// Shared error set: the failures reported by fallible standard library
+  /// operations, compared as `error.<name>`.
   error {
     out_of_memory,
     closed,
@@ -17,6 +19,8 @@ public {
     broken_pipe,
   }
 
+  /// Writes "panic: " and `msg` to standard error, then aborts
+  /// the process. Never returns.
   fn panic(msg: slice<u8>): void {
     write_err("panic: ");
     write_err(msg);
@@ -24,11 +28,14 @@ public {
     libc.abort();
   }
 
+  /// Does nothing if `cond` is true; otherwise calls `panic`
+  /// with `msg`.
   fn assert(cond: bool, msg: slice<u8>): void {
     if (!cond)
       panic(msg);
   }
 
+  /// Human-readable name of an `error` value, such as "not found".
   fn to_string(e: error): slice<u8> {
     if (e == error.out_of_memory)
       return "out of memory";
