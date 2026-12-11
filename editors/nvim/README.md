@@ -77,20 +77,59 @@ vim.api.nvim_create_autocmd('FileType', {
 })
 ```
 
+### LazyVim
+
+No separate plugin repository is needed: register this checkout as a
+local lazy.nvim plugin with a spec file (for example
+`~/.config/nvim/lua/plugins/pit.lua`). The `init` step puts
+`editors/nvim` on `runtimepath` at startup so filetype detection works
+for the first `.pit` buffer; the `config` step registers the server:
+
+```lua
+-- lua/plugins/pit.lua
+local cherry = vim.fn.expand('~/projects/compilers/Cherry')
+
+return {
+  {
+    dir = cherry,
+    ft = 'pit',
+    init = function()
+      vim.opt.runtimepath:append(cherry .. '/editors/nvim')
+    end,
+    config = function()
+      vim.lsp.config('pit', {
+        cmd = { 'orchard', 'lsp' },
+        filetypes = { 'pit' },
+        root_markers = { 'build.orchard', '.git' },
+      })
+      vim.lsp.enable('pit')
+    end,
+  },
+}
+```
+
+Adjust `cherry` to your checkout path (and `cmd` to an absolute
+`orchard` path if it is not on `PATH`). This snippet targets Neovim
+0.11+ (`vim.lsp.config`); on older versions use the `vim.lsp.start`
+autocmd above inside `config` instead.
+
 ## Known limits
 
-At the time of writing the server (`orchard lsp`) advertises only
-full-document sync, diagnostics, and hover — that is all this setup
-enables:
+The server (`orchard lsp`) advertises full-document sync,
+diagnostics, hover (with docstrings), definition, references,
+document symbols, and completion:
 
-- Diagnostics are per open file: the server lexes, parses, and checks
-  the single document and does not follow `@import`, so cross-file
-  errors are not reported in the editor.
-- Hover answers for tokens sema resolved while checking the file
-  (function definitions, parameters, locals/globals, fields, methods,
-  calls) and shows the resolved signature or type.
-- There is no goto-definition, references, completion, or formatting
-  support yet.
+- Analysis is per project: open buffers are grouped by nearest
+  `build.orchard` ancestor (else workspace root, else their own
+  directory), and `@import`s are followed within the group, so
+  cross-file diagnostics/hover/definition work inside a project.
+  The standard library resolves via the workspace search or
+  `initializationOptions.stdRoot`.
+- Hover shows the resolved signature plus any doc comment.
+- Completion covers member access (including call results) and a
+  bare-context v1 set (keywords, visible defs, enclosing locals);
+  generic-call and indexing receivers return no items yet.
+- There is no formatting support (Pit has no formatter yet).
 - Positions are exchanged in UTF-16 code units, per the LSP default.
 - The syntax file is lexical only (no semantic highlighting, no
   tree-sitter grammar is shipped).
