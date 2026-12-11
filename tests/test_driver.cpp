@@ -1803,6 +1803,47 @@ int test_slice_layout() {
   return cherry_test::report("driver-slice-valid");
 }
 
+int test_inferred_pointee() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Untyped `let p = malloc(4)`: pointee (u8) recorded at declaration,
+  // so rvalue-style arithmetic derefs work.
+  CHERRY_CHECK(build_run_exit(
+      "inferred_malloc",
+      "extern fn malloc(usize n): u8*;\n"
+      "fn main(): i32 {\n"
+      "  let p = malloc(4);\n"
+      "  *(p + 0) = 65;\n"
+      "  return *(p + 0) as i32;\n"
+      "}",
+      65));
+  // Deref of a call result (rvalue pointer).
+  CHERRY_CHECK(build_run_exit(
+      "rvalue_deref",
+      "extern fn malloc(usize n): u8*;\n"
+      "fn getp(b: u8*): u8* { return b; }\n"
+      "fn main(): i32 {\n"
+      "  let p = malloc(4);\n"
+      "  *(p + 0) = 66;\n"
+      "  return *getp(p) as i32;\n"
+      "}",
+      66));
+  // Pointer-field chain through an inferred pointer: q.next.v.
+  CHERRY_CHECK(build_run_exit(
+      "ptr_field_chain",
+      "struct Node { next: Node*; v: i32; }\n"
+      "fn main(): i32 {\n"
+      "  Node a = Node { next: 0 as Node*, v: 41 };\n"
+      "  Node b = Node { next: &a, v: 1 };\n"
+      "  let q = &b;\n"
+      "  return q.next.v + 1;\n"
+      "}",
+      42));
+
+  return cherry_test::report("driver-inferred-pointee");
+}
+
 } // namespace
 
 int main() {
@@ -1845,5 +1886,6 @@ int main() {
   failures += test_try_error_value();
   failures += test_global_validation();
   failures += test_slice_layout();
+  failures += test_inferred_pointee();
   return failures == 0 ? 0 : 1;
 }

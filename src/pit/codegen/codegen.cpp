@@ -48,6 +48,10 @@ struct scope_entry {
   // Signedness of the pointee when the slot holds a pointer, likewise
   // recorded at declaration so derefs/indexing know the element type.
   std::optional<bool> pointee_unsigned{};
+  // LLVM pointee type when the slot holds a pointer and the element
+  // type is known at declaration (declared `*T`, or inferred from the
+  // initializer). nullopt-equivalent nullptr = unknown (opaque ptr).
+  llvm::Type *pointee{nullptr};
 };
 
 struct struct_entry {
@@ -392,7 +396,8 @@ private:
                node_id type_node, llvm::StructType *known_struct,
                std::string &error,
                std::optional<bool> inferred_unsigned = std::nullopt,
-               std::optional<bool> pointee_unsigned = std::nullopt) {
+               std::optional<bool> pointee_unsigned = std::nullopt,
+               llvm::Type *pointee = nullptr) {
     auto &top = _scopes.back();
     if (name.empty() || top.contains(name)) {
       error = "invalid or duplicate local '" + name + "'";
@@ -402,8 +407,17 @@ private:
         _cur.tree->tag(type_node) == node_tag::type_pointer) {
       pointee_unsigned = type_node_unsigned(_cur.tree->lhs(type_node));
     }
+    // Record the pointee type at declaration: from a declared `*T`
+    // type node, or supplied by the caller for inferred bindings
+    // (e.g. `let p = malloc(4)` infers `*u8` from malloc's return).
+    if (pointee == nullptr && type_node != node_id::none &&
+        _cur.tree->tag(type_node) == node_tag::type_pointer) {
+      std::string dummy;
+      pointee = lower_type_node(_cur.tree->lhs(type_node), _env_names,
+                                _env_types, dummy);
+    }
     top[name] = scope_entry{slot, type_node, known_struct, inferred_unsigned,
-                            pointee_unsigned};
+                            pointee_unsigned, pointee};
     return true;
   }
 
@@ -2433,7 +2447,8 @@ private:
         builder.CreateStore(probe, slot);
         if (!declare(name, slot, node_id::none,
                      llvm::dyn_cast<llvm::StructType>(ty), error,
-                     node_unsigned(init), pointee_unsigned_of(init)))
+                     node_unsigned(init), pointee_unsigned_of(init),
+                     static_pointee_of(init)))
           return false;
         return true;
       }
@@ -2878,6 +2893,12 @@ private:
       const scope_entry *slot = lookup(name);
       if (slot != nullptr && slot->known_struct != nullptr)
         return slot->known_struct;
+      if (slot != nullptr && slot->pointee != nullptr) {
+        // Inferred pointer (`let q = &b`): pointee struct recorded at
+        // declaration enables field navigation through the pointer.
+        if (auto *st = llvm::dyn_cast<llvm::StructType>(slot->pointee))
+          return st;
+      }
       if (slot == nullptr || slot->type_node == node_id::none) {
         // Bare `self` and similar have no type node; use the known struct
         // from codegen (concrete for monomorphized generics).
@@ -2911,9 +2932,58 @@ private:
       llvm::Type *ft = base->getElementType(index);
       if (auto *st = llvm::dyn_cast<llvm::StructType>(ft))
         return st;
+      if (ft->isPointerTy()) {
+        // Pointer field (`q.next` with next: Node*): the struct
+        // behind the pointer enables chained field access.
+        return llvm::dyn_cast<llvm::StructType>(static_pointee_of(n));
+      }
       return nullptr;
     }
     return nullptr;
+  }
+
+  // Statically-known LLVM type of an expression's value (for pointee
+  // inference of `&expr`); nullptr when not determinable.
+  llvm::Type *static_value_type(node_id n) {
+    if (n == node_id::none)
+      return nullptr;
+    switch (_cur.tree->tag(n)) {
+    case node_tag::identifier: {
+      const std::string name(spelling_of(n));
+      if (const scope_entry *slot = lookup(name))
+        return slot->slot->getAllocatedType();
+      if (const auto glob = _globals.find(name); glob != _globals.end())
+        return glob->second->getValueType();
+      return nullptr;
+    }
+    case node_tag::field_access:
+      return static_llvm_type(n);
+    case node_tag::deref:
+      return static_pointee_of(_cur.tree->lhs(n));
+    case node_tag::index: {
+      llvm::Type *base = static_value_type(_cur.tree->lhs(n));
+      if (base != nullptr) {
+        if (auto *arr = llvm::dyn_cast<llvm::ArrayType>(base))
+          return arr->getElementType();
+        if (base->isPointerTy())
+          return static_pointee_of(_cur.tree->lhs(n));
+      }
+      return nullptr;
+    }
+    case node_tag::cast: {
+      std::string error;
+      return lower_type_node(_cur.tree->rhs(n), {}, {}, error);
+    }
+    case node_tag::call: {
+      const node_id callee = _cur.tree->lhs(n);
+      if (_cur.tree->tag(callee) == node_tag::identifier)
+        if (llvm::Function *fn = _mod->getFunction(spelling_of(callee)))
+          return fn->getReturnType();
+      return nullptr;
+    }
+    default:
+      return nullptr;
+    }
   }
 
   llvm::Type *static_pointee_of(node_id n) {
@@ -2935,6 +3005,8 @@ private:
         return lower_type_node(_cur.tree->lhs(git->second.type_node),
                                _env_names, _env_types, error);
       }
+      if (slot->pointee != nullptr)
+        return slot->pointee;
       if (_cur.tree->tag(slot->type_node) != node_tag::type_pointer)
         return nullptr;
       std::string error;
@@ -2965,6 +3037,76 @@ private:
       if (llvm::Type *elem = static_pointee_of(_cur.tree->lhs(n)))
         return elem;
       return static_pointee_of(_cur.tree->rhs(n));
+    }
+    if (tag == node_tag::cast) {
+      const node_id tn = _cur.tree->rhs(n);
+      if (tn == node_id::none ||
+          _cur.tree->tag(tn) != node_tag::type_pointer)
+        return nullptr;
+      std::string error;
+      return lower_type_node(_cur.tree->lhs(tn), _env_names, _env_types,
+                             error);
+    }
+    if (tag == node_tag::address_of)
+      return static_value_type(_cur.tree->lhs(n));
+    if (tag == node_tag::call) {
+      // Pointee of a pointer-returning call result (e.g. malloc):
+      // from the callee's declared return type `*T`.
+      const node_id callee = _cur.tree->lhs(n);
+      if (_cur.tree->tag(callee) != node_tag::identifier)
+        return nullptr;
+      const std::string name(spelling_of(callee));
+      const auto found = _fn_decl_nodes.find(name);
+      if (found == _fn_decl_nodes.end())
+        return nullptr;
+      unit_guard guard(*this, found->second.unit);
+      const auto fe =
+          _cur.tree->extra<ast::fn_extra>(_cur.tree->lhs_extra(found->second.decl));
+      const node_id ret = fe.return_type;
+      if (ret == node_id::none ||
+          _cur.tree->tag(ret) != node_tag::type_pointer)
+        return nullptr;
+      std::string error;
+      return lower_type_node(_cur.tree->lhs(ret), _env_names, _env_types,
+                             error);
+    }
+    if (tag == node_tag::generic_call) {
+      const node_id callee = _cur.tree->lhs(n);
+      std::string name;
+      if (_cur.tree->tag(callee) == node_tag::identifier)
+        name = std::string(spelling_of(callee));
+      else if (_cur.tree->tag(callee) == node_tag::field_access)
+        name = std::string(spelling(_cur.tree->main_token(callee)));
+      const auto found = _generic_fns.find(name);
+      if (found == _generic_fns.end())
+        return nullptr;
+      const generic_fn_entry entry = found->second;
+      const auto extra = _cur.tree->extra<ast::generic_call_extra>(
+          _cur.tree->rhs_extra(n));
+      std::vector<node_id> arg_nodes;
+      for (node_id tn : _cur.tree->range<node_id>(extra.type_args))
+        arg_nodes.push_back(tn);
+      std::vector<llvm::Type *> arg_tys;
+      {
+        std::string error;
+        for (node_id tn : arg_nodes) {
+          llvm::Type *ty =
+              lower_type_node(tn, _env_names, _env_types, error);
+          if (ty == nullptr)
+            return nullptr;
+          arg_tys.push_back(ty);
+        }
+      }
+      unit_guard guard(*this, entry.unit);
+      const auto fe =
+          _cur.tree->extra<ast::fn_extra>(_cur.tree->lhs_extra(entry.decl));
+      const node_id ret = fe.return_type;
+      if (ret == node_id::none ||
+          _cur.tree->tag(ret) != node_tag::type_pointer)
+        return nullptr;
+      std::string error;
+      return lower_type_node(_cur.tree->lhs(ret), entry.generic_names,
+                             arg_tys, error);
     }
     return nullptr;
   }
@@ -3088,12 +3230,17 @@ private:
       llvm::Value *ptr = slot->slot;
       // Auto-deref: a `*S` local behaves like `S` for field navigation.
       // Other pointers (e.g. `*u8`) stay untouched for indexing/arithmetic.
-      if (as_struct == nullptr && pointee->isPointerTy() &&
-          _cur.tree->tag(slot->type_node) == node_tag::type_pointer) {
-        llvm::Type *elem = lower_pointee(slot->type_node, _env_names,
-                                         _env_types, error);
-        if (elem == nullptr)
-          return false;
+      // The pointee recorded at declaration covers inferred pointers
+      // (`let q = &b`) that have no declared type node.
+      if (as_struct == nullptr && pointee->isPointerTy()) {
+        llvm::Type *elem = slot->pointee;
+        if (elem == nullptr &&
+            _cur.tree->tag(slot->type_node) == node_tag::type_pointer) {
+          elem = lower_pointee(slot->type_node, _env_names, _env_types,
+                               error);
+          if (elem == nullptr)
+            return false;
+        }
         if (auto *struct_elem = llvm::dyn_cast<llvm::StructType>(elem)) {
           as_struct = struct_elem;
           ptr = builder.CreateLoad(pointee, slot->slot);
@@ -3135,6 +3282,17 @@ private:
       if (!emit_address(base_node, builder, error, base))
         return false;
       auto *struct_type = base.as_struct;
+      if (struct_type == nullptr && base.pointee != nullptr &&
+          base.pointee->isPointerTy()) {
+        // Pointer-field chain (`q.next.v`): load the pointer stored
+        // in the field slot and navigate through its pointee struct.
+        if (llvm::Type *elem = static_pointee_of(base_node)) {
+          if (auto *st = llvm::dyn_cast<llvm::StructType>(elem)) {
+            struct_type = st;
+            base.ptr = builder.CreateLoad(base.pointee, base.ptr);
+          }
+        }
+      }
       if (struct_type == nullptr) {
         error = "field access on non-struct value";
         return false;
@@ -3227,8 +3385,21 @@ private:
           return false;
         }
       } else {
-        error = "cannot dereference this expression";
-        return false;
+        // Rvalue pointer (`*getp(p)`, `*malloc(4)`): evaluate the
+        // pointer expression and take the pointee type recorded
+        // from its declared return/cast type when known.
+        ptr = emit_value(target, builder, error);
+        if (ptr == nullptr)
+          return false;
+        if (!ptr->getType()->isPointerTy()) {
+          error = "cannot dereference a non-pointer";
+          return false;
+        }
+        elem = static_pointee_of(target);
+        if (elem == nullptr) {
+          error = "cannot determine the element type here; bind the pointer first";
+          return false;
+        }
       }
       out = address{ptr, elem, llvm::dyn_cast<llvm::StructType>(elem)};
       return true;
