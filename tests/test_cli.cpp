@@ -4,12 +4,14 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <sys/wait.h>
@@ -53,6 +55,73 @@ int invoke(std::ostringstream &out, std::ostringstream &err,
   ::dup2(saved_err, STDERR_FILENO);
   ::close(saved_out);
   ::close(saved_err);
+
+  char buf[4096];
+  ssize_t got = 0;
+  while ((got = ::read(fds_out[0], buf, sizeof(buf))) > 0)
+    out.write(buf, static_cast<std::streamsize>(got));
+  ::close(fds_out[0]);
+  while ((got = ::read(fds_err[0], buf, sizeof(buf))) > 0)
+    err.write(buf, static_cast<std::streamsize>(got));
+  ::close(fds_err[0]);
+  return rc;
+}
+
+// cmd_lsp bypasses petal's streams: it calls pit::lsp::run(std::cin,
+// std::cout, ...) directly (cli.cpp). invoke()'s fd 1/2 capture covers
+// std::cout (the server flushes it after every message, lsp.cpp send()),
+// so this variant additionally feeds fd 0 from a pipe pre-filled with
+// the whole script. Scripts must stay far below the pipe capacity:
+// both directions are drained only after the call returns.
+int invoke_lsp(std::string_view script, std::ostringstream &out,
+               std::ostringstream &err) {
+  int fds_in[2] = {-1, -1};
+  int fds_out[2] = {-1, -1};
+  int fds_err[2] = {-1, -1};
+  if (::pipe(fds_in) != 0 || ::pipe(fds_out) != 0 || ::pipe(fds_err) != 0)
+    return 99;
+  std::size_t written = 0;
+  while (written < script.size()) {
+    const ssize_t n =
+        ::write(fds_in[1], script.data() + written, script.size() - written);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0)
+      return 99;
+    written += static_cast<std::size_t>(n);
+  }
+  ::close(fds_in[1]);
+
+  std::cout.flush();
+  std::cerr.flush();
+  std::fflush(stdout);
+  std::fflush(stderr);
+  const int saved_in = ::dup(STDIN_FILENO);
+  const int saved_out = ::dup(STDOUT_FILENO);
+  const int saved_err = ::dup(STDERR_FILENO);
+  ::dup2(fds_in[0], STDIN_FILENO);
+  ::dup2(fds_out[1], STDOUT_FILENO);
+  ::dup2(fds_err[1], STDERR_FILENO);
+  ::close(fds_in[0]);
+  ::close(fds_out[1]);
+  ::close(fds_err[1]);
+
+  std::vector<const char *> argv = {"orchard", "lsp"};
+  const int rc =
+      orchard::cli::app::run(static_cast<int>(argv.size()), argv.data(), out,
+                             err);
+
+  std::cout.flush();
+  std::cerr.flush();
+  std::fflush(stdout);
+  std::fflush(stderr);
+  ::dup2(saved_in, STDIN_FILENO);
+  ::dup2(saved_out, STDOUT_FILENO);
+  ::dup2(saved_err, STDERR_FILENO);
+  ::close(saved_in);
+  ::close(saved_out);
+  ::close(saved_err);
+  std::cin.clear();
 
   char buf[4096];
   ssize_t got = 0;
@@ -184,6 +253,16 @@ int test_build_fixture() {
                       {"orchard", "build", "--dump-tokens", "--emit", "ir",
                        "--force", fixture_dir()}) == 0);
   CHERRY_CHECK(out9.str().find("kw_func") != std::string::npos);
+
+  // --dump-ast prints one `node N: <tag> main=<tok> '<spelling>'` line
+  // per AST node (pit/driver/dump.cpp); the fixture's fn_decl node
+  // carries the `main` name token.
+  std::ostringstream out10, err10;
+  CHERRY_CHECK(invoke(out10, err10,
+                      {"orchard", "build", "--dump-ast", "--emit", "ir",
+                       "--force", fixture_dir()}) == 0);
+  CHERRY_CHECK(out10.str().find("fn_decl") != std::string::npos);
+  CHERRY_CHECK(out10.str().find("'main'") != std::string::npos);
 
   return cherry_test::report("cli-build");
 }
@@ -502,7 +581,45 @@ int test_run_plumbing() {
     CHERRY_CHECK(err.str().find("cannot instantiate") != std::string::npos);
   }
 
+  // Wasm main's non-zero exit forwards through the node shim
+  // (`process.exitCode = rc & 0xff`). Linking a wasm exe needs
+  // wasm-ld; skip cleanly where it (or node) is unavailable.
+  if (std::system("node --version >/dev/null 2>&1") == 0 &&
+      std::system("command -v wasm-ld >/dev/null 2>&1") == 0) {
+    const auto root = make_temp_project(
+        "runw42", "@orchard\nproject = \"w42app\";\nentry = \"main.pit\";\n");
+    write_file(root / "src" / "main.pit",
+               "fn main(): i32 { return 42; }\n");
+    std::ostringstream out, err;
+    CHERRY_CHECK(invoke(out, err,
+                        {"orchard", "run", "--target", "wasm32",
+                         root.string().c_str()}) == 42);
+  }
+
   return cherry_test::report("cli-run-plumbing");
+}
+
+int test_lsp_cli() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // Drive the real `orchard lsp` dispatch (cmd_lsp over std::cin/
+  // std::cout) with a scripted initialize -> shutdown -> exit session.
+  const auto frame = [](std::string_view body) {
+    return "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
+           std::string(body);
+  };
+  std::string script = frame(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+  script += frame(R"({"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}})");
+  script += frame(R"({"jsonrpc":"2.0","method":"exit","params":{}})");
+
+  std::ostringstream out, err;
+  CHERRY_CHECK(invoke_lsp(script, out, err) == 0);
+  CHERRY_CHECK(out.str().find("\"id\":1") != std::string::npos);
+  CHERRY_CHECK(out.str().find("hoverProvider") != std::string::npos);
+  CHERRY_CHECK(out.str().find("\"id\":2") != std::string::npos);
+
+  return cherry_test::report("cli-lsp");
 }
 
 } // namespace
@@ -518,5 +635,6 @@ int main() {
   failures += test_freshness();
   failures += test_artifact_naming();
   failures += test_run_plumbing();
+  failures += test_lsp_cli();
   return failures == 0 ? 0 : 1;
 }
