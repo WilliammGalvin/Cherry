@@ -88,7 +88,13 @@ private:
 
   // --- declarations -------------------------------------------------------
   ast::node_id parse_decl();
-  ast::node_id parse_top_level();
+  // Visibility context threaded through top-level parsing: `none` at file
+  // scope, otherwise the enclosing `public {}`/`private {}` block (or a
+  // lone prefix, which behaves like a one-declaration block). A second
+  // visibility marker in a non-`none` context is a parse error.
+  enum class visibility { none, public_, private_ };
+  ast::node_id parse_top_level(visibility ctx = visibility::none,
+                               bool prefixed = false);
   ast::node_id parse_fn_decl();
   ast::node_id parse_extern_decl();
   ast::node_id parse_extern_fn();
@@ -136,7 +142,15 @@ private:
 
   bool starts_declaration() const noexcept;
   bool is_type_start_token(std::uint32_t i) const noexcept;
-  std::optional<std::uint32_t> scan_generic_end(std::uint32_t i) const noexcept;
+  // Scans a balanced `<...>` starting at token `i`. With
+  // `require_type_start` the first argument must look like a type
+  // (capitalized/builtin identifier or `*`/`?`/`!` prefix) — needed for
+  // generic calls, where `a < b > (c)` is a comparison. Callers whose
+  // following token disambiguates (`.` for static bases, `{` for struct
+  // literals) pass false so lowercase type names (`vector<string_view>`)
+  // scan as generics too.
+  std::optional<std::uint32_t> scan_generic_end(
+      std::uint32_t i, bool require_type_start = true) const noexcept;
 };
 
 } // namespace pit::parse
