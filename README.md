@@ -61,7 +61,8 @@ $ echo $?
 ## Requirements
 
 - CMake 3.28+, a C++23 compiler (GCC 13+ or Clang 17+), `clang` on `PATH`
-  (used as the link driver), LLVM 17–23 dev files (CI tests 22 and 23),
+  (used as the link driver; its major version should match your LLVM —
+  it assembles the IR we print), LLVM 17–23 dev files (CI tests 22 and 23),
   and `node` 18+ (only for running wasm targets). Linking wasm32
   executables additionally requires `lld`/`wasm-ld` on `PATH` — clang
   alone cannot link wasm32 executables.

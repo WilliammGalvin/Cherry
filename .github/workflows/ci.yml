@@ -62,6 +62,10 @@ jobs:
             | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
           sudo apt-get install -y llvm-${{ matrix.llvm }}-dev clang-${{ matrix.llvm }} lld-${{ matrix.llvm }} nodejs
+          # The driver shells out to `clang` on PATH to assemble/link the
+          # IR our LLVM version prints; it must match that LLVM major
+          # (distro clang otherwise rejects newer IR, e.g. GEP nuw).
+          echo "/usr/lib/llvm-${{ matrix.llvm }}/bin" >> "$GITHUB_PATH"
 
         # TODO: macOS job (brew llvm) once the Linux jobs are green.
 
@@ -130,6 +134,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y llvm-22-dev clang-22 lld-22 nodejs
           echo "LLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm" >> "$GITHUB_ENV"
+          echo "/usr/lib/llvm-22/bin" >> "$GITHUB_PATH"
 
       - name: Configure
         run: >
