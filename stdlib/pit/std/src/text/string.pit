@@ -4,8 +4,10 @@
 @import core.memory;
 
 public {
+  /// A borrowed, unowned view over bytes.
   type string_view = slice<u8>;
 
+  /// Owned, NUL-terminated byte string.
   struct string {
     bytes: vector<u8>;
   }
@@ -33,10 +35,12 @@ public {
     }
 
     public {
+      /// Returns an empty string.
       fn new(): string {
         return string{ bytes: vector<u8>.new() };
       }
 
+      /// Returns an empty string with room for at least `n` bytes.
       fn with_capacity(n: usize): !string {
         let s: string = string.new();
         errdefer s.free();
@@ -44,6 +48,7 @@ public {
         return s;
       }
 
+      /// Returns a new owned string copying the bytes of `view`.
       fn from(view: string_view): !string {
         let s: string = string.new();
         errdefer s.free();
@@ -51,30 +56,40 @@ public {
         return s;
       }
 
+      /// Returns the number of bytes, not counting the NUL terminator.
       fn size(self): usize {
         return self.bytes.length;
       }
 
+      /// Returns true if the string has no bytes.
       fn is_empty(self): bool {
         return self.bytes.length == 0;
       }
 
+      /// Returns the byte at index `i`, or none if out of bounds.
       fn get(self, i: usize): ?u8 {
         return self.as_view().get(i);
       }
 
+      /// Returns the byte at index `i`. Panics if out of bounds.
       fn require(self, i: usize): u8 {
         return self.as_view().require(i);
       }
 
+      /// Alias for `get`.
       fn at(self, i: usize): ?u8 {
         return self.get(i);
       }
 
+      /// Returns a borrowed view over the string's bytes,
+      /// without the NUL terminator.
       fn as_view(self): string_view {
         return slice<u8>{ data: self.bytes.data, length: self.bytes.length };
       }
 
+      /// Returns a NUL-terminated pointer to the bytes, valid until the string
+      /// is modified or freed. An empty string returns a pointer to an
+      /// empty C string.
       fn c_str(self): u8* {
         if (self.bytes.capacity == 0)
           return "";
@@ -82,10 +97,12 @@ public {
         return self.bytes.data;
       }
 
+      /// Returns true if the string's bytes equal `other`.
       fn equals(self, other: string_view): bool {
         return memory.equal(self.as_view(), other);
       }
 
+      /// Appends one byte.
       fn push(self: string*, c: u8): !void {
         try self.ensure(1);
         *(self.bytes.data + self.bytes.length) = c;
@@ -93,6 +110,7 @@ public {
         *(self.bytes.data + self.bytes.length) = 0;
       }
 
+      /// Appends the bytes of `s`.
       fn append(self: string*, s: string_view): !void {
         if (s.length == 0)
           return;
@@ -105,12 +123,15 @@ public {
         *(self.bytes.data + self.bytes.length) = 0;
       }
 
+      /// Removes all bytes, keeping the capacity.
       fn clear(self: string*): void {
         self.bytes.length = 0;
         if (self.bytes.capacity > 0)
           *(self.bytes.data) = 0;
       }
 
+      /// Keeps only the first `n` bytes. Does nothing if `n` is
+      /// not smaller than the current size.
       fn truncate(self: string*, n: usize): void {
         if (n >= self.bytes.length)
           return;
@@ -119,20 +140,24 @@ public {
         *(self.bytes.data + n) = 0;
       }
 
+      /// Releases the underlying storage.
       fn free(self: string*): void {
         self.bytes.free();
       }
 
+      /// Returns a new owned string with the same bytes.
       fn clone(self): !string {
         return string.from(self.as_view());
       }
     }
   }
 
+  /// Returns true if two byte views have equal length and bytes.
   fn equals(a: string_view, b: string_view): bool {
     return memory.equal(a, b);
   }
 
+  /// Returns true if `s` begins with `prefix`.
   fn starts_with(s: string_view, prefix: string_view): bool {
     if (prefix.length > s.length)
       return false;
@@ -140,6 +165,7 @@ public {
     return memory.equal(s.sub(0, prefix.length), prefix);
   }
 
+  /// Returns true if `s` ends with `suffix`.
   fn ends_with(s: string_view, suffix: string_view): bool {
     if (suffix.length > s.length)
       return false;
@@ -147,6 +173,7 @@ public {
     return memory.equal(s.sub(s.length - suffix.length, s.length), suffix);
   }
 
+  /// Returns the index of the first occurrence of `b`, or none.
   fn find_byte(s: string_view, b: u8): ?usize {
     let i: usize = 0;
     while (i < s.length) {
@@ -159,6 +186,8 @@ public {
     return none;
   }
 
+  /// Returns the index of the first occurrence of `needle`, or none.
+  /// An empty needle matches at index 0.
   fn find(s: string_view, needle: string_view): ?usize {
     if (needle.length > s.length)
       return none;
@@ -174,10 +203,14 @@ public {
     return none;
   }
 
+  /// Returns an owned copy of the bytes in `s`.
   fn clone(s: string_view): !string {
     return string.from(s);
   }
 
+  /// Parses a decimal `i64`: an optional `+` or `-` sign followed
+  /// by digits. Returns none for empty input, non-digits, or a
+  /// value outside the `i64` range.
   fn parse_int(s: string_view): ?i64 {
     if (s.length == 0)
       return none;
@@ -225,6 +258,7 @@ public {
     return out;
   }
 
+  /// Returns the decimal text of `n` as a new owned string.
   fn from_uint(n: u64): !string {
     let buf: u8[20];
     let i: usize = 20;
@@ -244,6 +278,8 @@ public {
     return s;
   }
 
+  /// Returns the decimal text of `n` (with a `-` if negative) as a new
+  /// owned string.
   fn from_int(n: i64): !string {
     if (n < 0) {
       let mag: u64 = ((-(n + 1)) as u64) + 1;
@@ -258,6 +294,7 @@ public {
     return from_uint(n as u64);
   }
 
+  /// Returns the view `s` with leading whitespace removed. Borrows `s`.
   fn trim_start(s: string_view): string_view {
     let i: usize = 0;
     while (i < s.length && char.is_space(*(s.data + i)))
@@ -266,6 +303,7 @@ public {
     return s.sub(i, s.length);
   }
 
+  /// Returns the view `s` with trailing whitespace removed. Borrows `s`.
   fn trim_end(s: string_view): string_view {
     let n: usize = s.length;
     while (n > 0 && char.is_space(*(s.data + (n - 1))))
@@ -274,10 +312,14 @@ public {
     return s.sub(0, n);
   }
 
+  /// Returns the view `s` with leading and trailing whitespace removed.
+  /// Borrows `s`.
   fn trim(s: string_view): string_view {
     return trim_end(trim_start(s));
   }
 
+  /// Returns a new owned string with ASCII lowercase letters
+  /// converted to uppercase.
   fn to_upper_copy(s: string_view): !string {
     let out: string = string.new();
     errdefer out.free();
@@ -290,6 +332,8 @@ public {
     return out;
   }
 
+  /// Returns a new owned string with ASCII uppercase letters
+  /// converted to lowercase.
   fn to_lower_copy(s: string_view): !string {
     let out: string = string.new();
     errdefer out.free();
@@ -302,6 +346,9 @@ public {
     return out;
   }
 
+  /// Splits `s` at each `delim` byte into borrowed views.
+  /// Empty fields are kept, including leading and trailing ones.
+  /// The views borrow `s`, which must outlive the result.
   fn split_byte(s: string_view, delim: u8): !vector<string_view> {
     // Views borrow `s`; keep `s` alive while the result is used.
     let out: vector<string_view> = vector<string_view>.new();
@@ -321,6 +368,8 @@ public {
     return out;
   }
 
+  /// Joins `parts` with `sep` between consecutive parts
+  /// into a new owned string.
   fn join(parts: slice<string_view>, sep: string_view): !string {
     let out: string = string.new();
     errdefer out.free();
@@ -336,6 +385,9 @@ public {
     return out;
   }
 
+  /// Returns a new string with every non-overlapping
+  /// occurrence of `from` replaced by `to`. An empty
+  /// `from` returns a copy of `s` unchanged.
   fn replace(s: string_view, from: string_view, to: string_view): !string {
     if (from.length == 0)
       return string.from(s);

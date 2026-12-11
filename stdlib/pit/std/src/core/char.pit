@@ -5,34 +5,44 @@ private {
 }
 
 public {
+  /// Returns true if `c` is an ASCII digit ('0' to '9').
   fn is_digit(c: u8): bool {
     return in_range(c, '0', '9');
   }
 
+  /// Returns true if `c` is an ASCII lowercase letter ('a' to 'z').
   fn is_lower(c: u8): bool {
     return in_range(c, 'a', 'z');
   }
 
+  /// Returns true if `c` is an ASCII uppercase letter ('A' to 'Z').
   fn is_upper(c: u8): bool {
     return in_range(c, 'A', 'Z');
   }
 
+  /// Returns true if `c` is an ASCII letter.
   fn is_alpha(c: u8): bool {
     return is_lower(c) || is_upper(c);
   }
 
+  /// Returns true if `c` is an ASCII letter or digit.
   fn is_alnum(c: u8): bool {
     return is_alpha(c) || is_digit(c);
   }
 
+  /// Returns true if `c` is ASCII whitespace: space, tab, newline,
+  /// vertical tab, form feed, or carriage return.
   fn is_space(c: u8): bool {
     return c == ' ' || in_range(c, 9, 13);
   }
 
+  /// Returns true if `c` is a hexadecimal digit ('0' to '9', 'a' to 'f', 'A' to 'F').
   fn is_hex_digit(c: u8): bool {
     return is_digit(c) || in_range(c, 'a', 'f') || in_range(c, 'A', 'F');
   }
 
+  /// Returns the ASCII uppercase equivalent of `c`, or `c` itself
+  /// if `c` is not a lowercase letter.
   fn to_upper(c: u8): u8 {
     if (is_lower(c))
       return c - ('a' - 'A');
@@ -40,6 +50,8 @@ public {
     return c;
   }
 
+  /// Returns the ASCII lowercase equivalent of `c`, or `c` itself
+  /// if `c` is not an uppercase letter.
   fn to_lower(c: u8): u8 {
     if (is_upper(c))
       return c + ('a' - 'A');
@@ -47,6 +59,9 @@ public {
     return c;
   }
 
+  /// Returns the value of digit character `c` in `base` (2 to 36), or none.
+  /// Digits are '0' to '9' (0-9) and letters (10-35), case-insensitively;
+  /// none is also returned if the value is not less than `base`.
   fn digit_value(c: u8, base: u8): ?u8 {
     if (base < 2 || base > 36)
       return none;

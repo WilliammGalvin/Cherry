@@ -36,6 +36,7 @@ private {
 }
 
 public {
+  /// Creates the directory at `path` with mode 0755.
   fn create_dir(path: slice<u8>): !void {
     let c: u8* = try to_cstr(path);
     let rc: i32 = libc.mkdir(c, 493);
@@ -46,6 +47,7 @@ public {
       return e;
   }
 
+  /// Deletes the file at `path`.
   fn remove(path: slice<u8>): !void {
     let c: u8* = try to_cstr(path);
     let rc: i32 = libc.unlink(c);
@@ -56,6 +58,7 @@ public {
       return e;
   }
 
+  /// Removes the empty directory at `path`.
   fn remove_dir(path: slice<u8>): !void {
     let c: u8* = try to_cstr(path);
     let rc: i32 = libc.rmdir(c);
@@ -66,6 +69,7 @@ public {
       return e;
   }
 
+  /// Renames `oldpath` to `newpath`.
   fn rename_path(oldpath: slice<u8>, newpath: slice<u8>): !void {
     let a: u8* = try to_cstr(oldpath);
     errdefer heap_free<u8>(a);
@@ -81,6 +85,8 @@ public {
       return e;
   }
 
+  /// Returns true if `path` can be opened, and false if it does not
+  /// exist. Other failures are reported as errors.
   fn exists(path: slice<u8>): !bool {
     let c: u8* = try to_cstr(path);
     let fd: i32 = libc.open(c, libc.O_RDONLY, 0);
@@ -104,6 +110,7 @@ public {
     return error.invalid_arg;
   }
 
+  /// Returns the current working directory as a new string.
   fn cwd(): !string {
     let n: usize = 256;
     while (true) {
@@ -129,6 +136,7 @@ public {
     return error.out_of_memory;
   }
 
+  /// Returns the size of the file at `path` in bytes.
   fn file_size(path: slice<u8>): !u64 {
     let f: file = try file.open_read(path);
     errdefer f.close();
@@ -137,6 +145,7 @@ public {
     return n;
   }
 
+  /// Returns true if `path` is a directory.
   fn is_dir(path: slice<u8>): !bool {
     let c: u8* = try to_cstr(path);
     let fd: i32 = libc.open(c, libc.O_RDONLY, 0);
@@ -164,6 +173,9 @@ public {
     return false;
   }
 
+  /// Returns owned names of the entries in the directory at `path`,
+  /// excluding `.` and `..`. Free each returned string, then the
+  /// vector itself.
   fn read_dir(path: slice<u8>): !vector<string> {
     // Returns owned file names (no "." / ".."). Caller frees each entry,
     // then the vector: `while (out.pop()) |s| { s.free(); }` + `out.free()`.

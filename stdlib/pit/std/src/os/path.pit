@@ -2,6 +2,8 @@
 @import text.string.{ string, string_view };
 
 public {
+  /// Returns the part of `p` after the last `/`, ignoring trailing
+  /// slashes. The result borrows `p`.
   fn basename(p: string_view): string_view {
     if (p.length == 0)
       return p;
@@ -17,6 +19,8 @@ public {
     return p.sub(i, end);
   }
 
+  /// Returns the directory part of `p`, or "." if there is none.
+  /// The result borrows `p`.
   fn dirname(p: string_view): string_view {
     if (p.length == 0)
       return ".";
@@ -42,6 +46,9 @@ public {
     return p.sub(0, j);
   }
 
+  /// Returns the text after the last `.` in the basename of `p`
+  /// (without the dot), or an empty view if there is none. A
+  /// leading dot, as in `.gitignore`, does not count. Borrows `p`.
   fn extension(p: string_view): string_view {
     let base: string_view = basename(p);
     let i: usize = base.length;
@@ -62,6 +69,9 @@ public {
     return base.sub(base.length, base.length);
   }
 
+  /// Joins `a` and `b` with a `/` between them into a new string.
+  /// If `b` starts with `/` it is copied unchanged; an empty
+  /// side is simply copied.
   fn join_path(a: string_view, b: string_view): !string {
     if (a.length == 0)
       return string.from(b);

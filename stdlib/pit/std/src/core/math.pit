@@ -1,6 +1,7 @@
 @import core.error.{ panic };
 
 public {
+  /// Returns the smaller of `a` and `b`.
   fn min<T>(a: T, b: T): T {
     if (b < a)
       return b;
@@ -8,6 +9,7 @@ public {
     return a;
   }
 
+  /// Returns the larger of `a` and `b`.
   fn max<T>(a: T, b: T): T {
     if (b > a)
       return b;
@@ -15,6 +17,8 @@ public {
     return a;
   }
   
+  /// Clamps `value` into the inclusive range [`low`, `high`].
+  /// Panics if `low` is greater than `high`.
   fn clamp<T>(value: T, low: T, high: T): T {
     if (low > high)
       panic("clamp: low is greater than high");
@@ -28,6 +32,7 @@ public {
     return value;
   }
 
+  /// Returns the absolute value of `v`.
   fn abs<T>(v: T): T {
     if (v < (0 as T))
       return -v;
@@ -35,6 +40,8 @@ public {
     return v;
   }
 
+  /// Returns `(a + b - 1) / b`: division rounded up for
+  /// non-negative values. Panics if `b` is zero.
   fn div_ceil<T>(a: T, b: T): T {
     if (b == (0 as T))
       panic("div_ceil: division by zero");
@@ -42,6 +49,8 @@ public {
     return (a + b - (1 as T)) / b;
   }
 
+  /// Returns `base` raised to the power `exp`, computed by
+  /// repeated multiplication.
   fn pow<T>(base: T, exp: usize): T {
     let out: T = 1 as T;
     let i: usize = 0;
@@ -53,6 +62,7 @@ public {
     return out;
   }
 
+  /// Returns -1 if `v` is negative, 0 if it is zero, and 1 if positive.
   fn sign<T>(v: T): i32 {
     if (v < (0 as T))
       return -1;

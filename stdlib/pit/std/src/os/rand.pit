@@ -2,6 +2,8 @@
 @import core.slice.{ slice };
 
 public {
+  /// Fills `buf` with bytes from the operating system's random
+  /// source (`getrandom`), retrying if interrupted.
   fn fill_random(buf: slice<u8>): !void {
     let done: usize = 0;
     while (done < buf.length) {
@@ -15,6 +17,8 @@ public {
     }
   }
 
+  /// Returns a random 64-bit value assembled from 8 random bytes
+  /// (little-endian).
   fn rand_u64(): !u64 {
     let b: u8[8];
     try fill_random(slice<u8>{ data: &b[0], length: 8 });

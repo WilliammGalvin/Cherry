@@ -14,6 +14,8 @@ private {
 }
 
 public {
+  /// Returns the monotonic clock reading in nanoseconds
+  /// (`CLOCK_MONOTONIC`).
   fn monotonic_nanos(): !u64 {
     let raw: u8[16];
     let ts: u8* = &raw[0];
@@ -23,6 +25,7 @@ public {
     return read_ts(ts);
   }
 
+  /// Sleeps for `ns` nanoseconds, resuming after interruptions.
   fn sleep_nanos(ns: u64): !void {
     let req: u8[16];
     let rem: u8[16];
@@ -42,6 +45,8 @@ public {
     }
   }
 
+  /// Sleeps for `ms` milliseconds. Fails with `error.overflow` if `ms`
+  /// is too large to convert to nanoseconds.
   fn sleep_millis(ms: u64): !void {
     if (ms > 18446744073709)
       return error.overflow;

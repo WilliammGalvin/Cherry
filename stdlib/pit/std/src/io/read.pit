@@ -3,6 +3,7 @@
 @import io.stream.{ stream };
 
 public {
+  /// Returns the next byte from `input`, or none at end of stream.
   fn read_byte(input: stream): !?u8 {
     let b: u8 = 0;
     let n: usize = try input.read(slice<u8>{ data: &b, length: 1 });
@@ -12,6 +13,10 @@ public {
     return b;
   }
 
+  /// Reads one line from `input`, without its trailing newline; a
+  /// carriage return just before the newline is also stripped.
+  /// Returns none only if the stream is at end of stream before
+  /// any byte is read.
   fn read_line(input: stream): !?string {
     let line: string = string.new();
     errdefer line.free();
@@ -42,6 +47,7 @@ public {
     return line;
   }
 
+  /// Reads from `input` until end of stream into a new string.
   fn read_all(input: stream): !string {
     let out: string = string.new();
     errdefer out.free();

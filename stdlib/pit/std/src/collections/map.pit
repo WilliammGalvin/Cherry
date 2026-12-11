@@ -8,30 +8,37 @@ private {
 }
 
 public {
+  /// Key-value map backed by a vector of entries; lookup is a linear search
+  /// with keys compared by `==`.
   struct map<K, V> {
     entries: vector<entry<K, V>>;
   }
 
   impl<K, V> map<K, V> {
     public {
+      /// Returns an empty map.
       fn new(): map<K, V> {
         return map<K, V>{ entries: vector<entry<K, V>>.new() };
       }
 
+      /// Returns a map with storage reserved for at least `n` entries.
       fn with_capacity(n: usize): !map<K, V> {
         let m: map<K, V> = map<K, V>.new();
         try m.entries.reserve(n);
         return m;
       }
 
+      /// Returns the number of entries.
       fn size(self): usize {
         return self.entries.length;
       }
 
+      /// Returns true if the map has no entries.
       fn is_empty(self): bool {
         return self.entries.length == 0;
       }
 
+      /// Returns true if `key` is present.
       fn contains(self, key: K): bool {
         let i: usize = 0;
         while (i < self.entries.length) {
@@ -44,6 +51,7 @@ public {
         return false;
       }
 
+      /// Returns the value stored for `key`, or none if absent.
       fn get(self, key: K): ?V {
         let i: usize = 0;
         while (i < self.entries.length) {
@@ -57,6 +65,7 @@ public {
         return none;
       }
 
+      /// Stores `value` under `key`, replacing any existing value.
       fn put(self: map<K, V>*, key: K, value: V): !void {
         let i: usize = 0;
         while (i < self.entries.length) {
@@ -71,6 +80,9 @@ public {
         try self.entries.push(entry<K, V>{ key: key, value: value });
       }
 
+      /// Removes `key` and returns its old value, or none if absent.
+      /// The last entry takes the removed entry's place, so entry
+      /// order is not preserved.
       fn remove(self: map<K, V>*, key: K): ?V {
         let i: usize = 0;
         while (i < self.entries.length) {
@@ -90,10 +102,12 @@ public {
         return none;
       }
 
+      /// Removes all entries, keeping the storage.
       fn clear(self: map<K, V>*): void {
         self.entries.clear();
       }
 
+      /// Releases the storage and resets the map to empty.
       fn free(self: map<K, V>*): void {
         self.entries.free();
       }

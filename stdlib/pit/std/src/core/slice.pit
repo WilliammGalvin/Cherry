@@ -1,6 +1,8 @@
 @import core.error.{ panic };
 
 public {
+  /// A view over `length` contiguous elements starting at `data`.
+  /// Does not own the elements; the viewed storage must outlive the slice.
   struct slice<T> {
     data: T*;
     length: usize;
@@ -8,14 +10,17 @@ public {
 
   impl<T> slice<T> {
     public {
+      /// Returns the number of elements.
       fn size(self): usize {
         return self.length;
       }
 
+      /// Returns true if the slice has no elements.
       fn is_empty(self): bool {
         return self.length == 0;
       }
 
+      /// Returns the element at index `i`, or none if `i` is out of bounds.
       fn get(self, i: usize): ?T {
         if (i >= self.length)
           return none;
@@ -23,6 +28,7 @@ public {
         return *(self.data + i);
       }
 
+      /// Returns the element at index `i`. Panics if `i` is out of bounds.
       fn require(self, i: usize): T {
         if (i >= self.length)
           panic("slice index is out of bounds");
@@ -30,10 +36,12 @@ public {
         return *(self.data + i);
       }
 
+      /// Returns the element at index `i`, or `fallback` if out of bounds.
       fn get_or(self, i: usize, fallback: T): T {
         return self.get(i) ?? fallback;
       }
 
+      /// Overwrites the element at index `i`. Panics if out of bounds.
       fn set(self, i: usize, value: T): void {
         if (i >= self.length)
           panic("slice index is out of bounds");
@@ -41,6 +49,8 @@ public {
         *(self.data + i) = value;
       }
 
+      /// Returns a view over the elements from `start` (inclusive) to
+      /// `end` (exclusive). Panics if the range is out of bounds.
       fn sub(self, start: usize, end: usize): slice<T> {
         if (start > end || end > self.length)
           panic("slice range out of bounds");
@@ -48,10 +58,12 @@ public {
         return slice<T>{ data: self.data + start, length: end - start };
       }
 
+      /// Returns the first element, or none if the slice is empty.
       fn first(self): ?T {
         return self.get(0);
       }
 
+      /// Returns the last element, or none if the slice is empty.
       fn last(self): ?T {
         if (self.length == 0)
           return none;
@@ -59,6 +71,7 @@ public {
         return *(self.data + (self.length - 1));
       }
 
+      /// Reverses the elements in place.
       fn reverse(self): void {
         if (self.length < 2)
           return;
@@ -74,6 +87,7 @@ public {
         }
       }
 
+      /// Returns true if any element equals `value`.
       fn contains(self, value: T): bool {
         let i: usize = 0;
         while (i < self.length) {
@@ -86,6 +100,7 @@ public {
         return false;
       }
 
+      /// Returns the index of the first element equal to `value`, or none.
       fn index_of(self, value: T): ?usize {
         let i: usize = 0;
         while (i < self.length) {
@@ -98,6 +113,7 @@ public {
         return none;
       }
 
+      /// Sorts the elements in ascending order, in place (insertion sort).
       fn sort(self): void {
         let i: usize = 1;
         while (i < self.length) {
@@ -113,6 +129,8 @@ public {
         }
       }
 
+      /// Returns the index of `value` in this sorted slice, or none
+      /// if it is absent. The slice must be sorted ascending.
       fn binary_search(self, value: T): ?usize {
         let lo: usize = 0;
         let hi: usize = self.length;

@@ -7,6 +7,9 @@ private {
 }
 
 public {
+  /// Bump allocator over a single growing buffer. Allocations are never
+  /// freed individually; use `reset` to reuse the buffer or `free` to
+  /// release it.
   struct arena {
     buf: u8*;
     length: usize;
@@ -15,24 +18,30 @@ public {
 
   impl arena {
     public {
+      /// Returns an empty arena with no backing storage yet.
       fn new(): arena {
         return arena{ buf: 0 as u8*, length: 0, capacity: 0 };
       }
 
+      /// Returns an arena with room for at least `n` bytes upfront.
       fn with_capacity(n: usize): !arena {
         let a: arena = arena.new();
         try a.reserve(n);
         return a;
       }
 
+      /// Returns the number of bytes handed out so far.
       fn size(self): usize {
         return self.length;
       }
 
+      /// Returns the bytes of backing storage currently held.
       fn capacity(self): usize {
         return self.capacity;
       }
 
+      /// Grows the backing storage to at least `n` bytes, keeping
+      /// existing allocations. Does nothing if `n` already fits.
       fn reserve(self: arena*, n: usize): !void {
         if (n <= self.capacity)
           return;
@@ -41,6 +50,10 @@ public {
         self.capacity = n;
       }
 
+      /// Allocates `count` uninitialized values of `T`, 8-byte aligned.
+      /// The storage grows as needed (doubling, minimum 64 bytes) and is
+      /// reclaimed only by `reset` or `free`. Fails with
+      /// `error.out_of_memory` if the size computation overflows.
       fn alloc<T>(self: arena*, count: usize): !T* {
         let size: usize = @size_of(T);
         // 8-byte alignment covers all primitives and pointers for 1.0.
@@ -74,10 +87,13 @@ public {
         return p as T*;
       }
 
+      /// Forgets all allocations so the storage can be reused.
+      /// The capacity is kept and the bytes are not cleared.
       fn reset(self: arena*): void {
         self.length = 0;
       }
 
+      /// Releases the backing storage and resets the arena to empty.
       fn free(self: arena*): void {
         heap_free<u8>(self.buf);
         self.buf = 0 as u8*;

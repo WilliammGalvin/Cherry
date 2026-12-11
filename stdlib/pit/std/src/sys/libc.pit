@@ -1,76 +1,132 @@
 public {
+  /// Standard input file descriptor.
   const STDIN: i32 = 0;
+  /// Standard output file descriptor.
   const STDOUT: i32 = 1;
+  /// Standard error file descriptor.
   const STDERR: i32 = 2;
 
+  /// Open flag: read-only.
   const O_RDONLY: i32 = 0;
+  /// Open flag: write-only.
   const O_WRONLY: i32 = 1;
+  /// Open flag: read and write.
   const O_RDWR: i32 = 2;
+  /// Open flag: create the file if it does not exist.
   const O_CREAT: i32 = 64;
+  /// Open flag: truncate the file on open.
   const O_TRUNC: i32 = 512;
+  /// Open flag: write at the end of the file.
   const O_APPEND: i32 = 1024;
 
+  /// Seek origin: start of the file.
   const SEEK_SET: i32 = 0;
+  /// Seek origin: current offset.
   const SEEK_CUR: i32 = 1;
+  /// Seek origin: end of the file.
   const SEEK_END: i32 = 2;
 
   extern {
+    /// libc `write`: bytes written, or -1 on error.
     fn write(fd: i32, buf: u8*, len: usize): isize;
+    /// libc `read`: bytes read (0 at end of file), or -1 on error.
     fn read(fd: i32, buf: u8*, len: usize): isize;
 
+    /// libc `malloc`: raw storage, or null on failure.
     fn malloc(size: usize): u8*;
+    /// libc `realloc`: resized storage, or null on failure with the
+    /// original block unchanged.
     fn realloc(ptr: u8*, size: usize): u8*;
+    /// libc `free`: releases a block; freeing null does nothing.
     fn free(ptr: u8*): void;
 
+    /// libc `memcpy`: copies bytes; regions must not overlap.
     fn memcpy(dst: u8*, src: u8*, len: usize): u8*;
+    /// libc `memmove`: copies bytes; overlapping regions allowed.
     fn memmove(dst: u8*, src: u8*, len: usize): u8*;
+    /// libc `memset`: fills bytes with one byte value.
     fn memset(dst: u8*, value: i32, len: usize): u8*;
+    /// libc `memcmp`: lexicographic byte comparison.
     fn memcmp(dst: u8*, b: u8*, len: usize): i32;
 
+    /// libc `strlen`: length of a NUL-terminated string.
     fn strlen(s: u8*): usize;
 
+    /// libc `open`: a file descriptor, or -1 on error.
     fn open(path: u8*, flags: i32, mode: i32): i32;
+    /// libc `close`: closes a file descriptor.
     fn close(fd: i32): i32;
+    /// libc `lseek`: the new offset, or -1 on error.
     fn lseek(fd: i32, offset: i64, whence: i32): i64;
 
+    /// libc `mkdir`: creates a directory.
     fn mkdir(path: u8*, mode: i32): i32;
+    /// libc `unlink`: deletes a file.
     fn unlink(path: u8*): i32;
+    /// libc `rmdir`: removes an empty directory.
     fn rmdir(path: u8*): i32;
+    /// libc `rename`: renames a path.
     fn rename(oldpath: u8*, newpath: u8*): i32;
+    /// libc `getcwd`: writes the working directory into `buf`.
     fn getcwd(buf: u8*, size: usize): u8*;
 
+    /// libc `opendir`: opens a directory, or null on error.
     fn opendir(path: u8*): u8*;
+    /// libc `readdir`: the next directory entry, or null at the end.
     fn readdir(dir: u8*): u8*;
+    /// libc `closedir`: closes a directory.
     fn closedir(dir: u8*): i32;
 
+    /// libc `clock_gettime`: reads clock `clk` into a timespec buffer.
     fn clock_gettime(clk: i32, ts: u8*): i32;
+    /// libc `nanosleep`: sleeps; `rem` receives the remaining time
+    /// when interrupted.
     fn nanosleep(req: u8*, rem: u8*): i32;
+    /// libc `getrandom`: fills `buf` with random bytes.
+    /// Returns the byte count, or -1 on error.
     fn getrandom(buf: u8*, len: usize, flags: u32): isize;
 
+    /// libc `getenv`: the environment value, or null if unset.
     fn getenv(name: u8*): u8*;
 
+    /// Returns a pointer to the thread-local `errno` cell.
     fn __errno_location(): i32*;
 
+    /// libc `abort`: terminates the process abnormally.
     fn abort(): void;
+    /// libc `exit`: terminates the process with `code`.
     fn exit(code: i32): void;
   }
 
+  /// Error number: no such file or directory.
   const ENOENT: i32 = 2;
+  /// Error number: file already exists.
   const EEXIST: i32 = 17;
+  /// Error number: permission denied.
   const EACCES: i32 = 13;
+  /// Error number: not a directory.
   const ENOTDIR: i32 = 20;
+  /// Error number: invalid argument.
   const EINVAL: i32 = 22;
+  /// Error number: result out of range.
   const ERANGE: i32 = 34;
+  /// Error number: is a directory.
   const EISDIR: i32 = 21;
 
+  /// Error number: interrupted by a signal.
   const EINTR: i32 = 4;
 
+  /// Clock: wall-clock time.
   const CLOCK_REALTIME: i32 = 0;
+  /// Clock: monotonic time, unaffected by wall-clock adjustments.
   const CLOCK_MONOTONIC: i32 = 1;
 
+  /// Directory entry type: directory.
   const DT_DIR: u8 = 4;
+  /// Directory entry type: regular file.
   const DT_REG: u8 = 8;
 
+  /// Returns the current `errno` value.
   fn errno(): i32 {
     let p: i32* = __errno_location();
     return *p;

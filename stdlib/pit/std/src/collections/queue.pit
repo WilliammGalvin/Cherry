@@ -1,8 +1,10 @@
 @import collections.vector.{ vector };
 
 public {
+  /// First-in, first-out queue over a vector.
   struct queue<T> {
     items: vector<T>;
+    /// Index of the front element; earlier slots are already consumed.
     head: usize;
   }
 
@@ -23,18 +25,22 @@ public {
     }
 
     public {
+      /// Returns an empty queue.
       fn new(): queue<T> {
         return queue<T>{ items: vector<T>.new(), head: 0 };
       }
 
+      /// Returns the number of queued elements.
       fn size(self): usize {
         return self.items.length - self.head;
       }
 
+      /// Returns true if the queue is empty.
       fn is_empty(self): bool {
         return self.size() == 0;
       }
 
+      /// Adds `value` to the back of the queue.
       fn push(self: queue<T>*, value: T): !void {
         // Compact when the tombstone prefix grows too large.
         if (self.head > 64 && self.head * 2 > self.items.length)
@@ -43,6 +49,7 @@ public {
         try self.items.push(value);
       }
 
+      /// Removes and returns the front element, or none if the queue is empty.
       fn pop(self: queue<T>*): ?T {
         if (self.head >= self.items.length)
           return none;
@@ -58,6 +65,7 @@ public {
         return out;
       }
 
+      /// Returns the front element without removing it, or none if empty.
       fn peek(self): ?T {
         if (self.head >= self.items.length)
           return none;
@@ -65,11 +73,13 @@ public {
         return *(self.items.data + self.head);
       }
 
+      /// Drops all queued elements, keeping the storage.
       fn clear(self: queue<T>*): void {
         self.items.clear();
         self.head = 0;
       }
 
+      /// Releases the storage and resets the queue to empty.
       fn free(self: queue<T>*): void {
         self.items.free();
         self.head = 0;

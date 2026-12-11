@@ -7,6 +7,8 @@ private {
 }
 
 public {
+  /// Bump allocator over caller-provided backing storage. The storage
+  /// is borrowed: it is never grown or freed by the allocator.
   struct fixed_buffer {
     buf: slice<u8>;
     length: usize;
@@ -14,18 +16,25 @@ public {
 
   impl fixed_buffer {
     public {
+      /// Returns a fixed buffer allocator that writes into `backing`,
+      /// initially empty.
       fn init(backing: slice<u8>): fixed_buffer {
         return fixed_buffer{ buf: backing, length: 0 };
       }
 
+      /// Returns the number of bytes handed out so far.
       fn size(self): usize {
         return self.length;
       }
 
+      /// Forgets all allocations so the storage can be reused.
       fn reset(self: fixed_buffer*): void {
         self.length = 0;
       }
 
+      /// Allocates `count` values of `T` (8-byte aligned) from the
+      /// backing storage. Fails with `error.out_of_memory` if the
+      /// allocation does not fit; the storage never grows.
       fn alloc<T>(self: fixed_buffer*, count: usize): !T* {
         let size: usize = @size_of(T);
         let bytes: usize = count * size;

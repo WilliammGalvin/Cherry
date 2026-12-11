@@ -5,6 +5,8 @@
 @import io.stream.{ stream };
 
 public {
+  /// Returns a newly allocated NUL-terminated copy of `path`.
+  /// The caller owns the result and frees it with `heap_free<u8>`.
   fn to_cstr(path: slice<u8>): !u8* {
     let buf: u8* = try heap.alloc<u8>(path.length + 1);
     errdefer heap_free<u8>(buf);
@@ -17,12 +19,16 @@ public {
     return buf;
   }
 
+  /// An open file.
   struct file {
+    /// The open file descriptor.
     fd: i32;
   }
 
   impl file {
     public {
+      /// Opens `path` with raw libc `flags`; a created file gets
+      /// mode 0644. Fails with `error.not_found` if the open fails.
       fn open(path: slice<u8>, flags: i32): !file {
         let c: u8* = try to_cstr(path);
         errdefer heap_free<u8>(c);
@@ -35,35 +41,46 @@ public {
         return file{ fd: fd };
       }
 
+      /// Opens `path` for reading.
       fn open_read(path: slice<u8>): !file {
         return file.open(path, libc.O_RDONLY);
       }
 
+      /// Opens `path` for writing, creating it if needed and truncating
+      /// it if it already exists.
       fn create(path: slice<u8>): !file {
         return file.open(path, libc.O_WRONLY + libc.O_CREAT + libc.O_TRUNC);
       }
 
+      /// Closes the file descriptor.
       fn close(self): void {
         libc.close(self.fd);
       }
 
+      /// Returns the same descriptor as a `stream`.
       fn as_stream(self): stream {
         return stream{ fd: self.fd };
       }
 
+      /// Reads up to `buf.length` bytes; 0 means end of file.
       fn read(self, buf: slice<u8>): !usize {
         return self.as_stream().read(buf);
       }
 
+      /// Writes all of `data`.
       fn write_all(self, data: slice<u8>): !void {
         try self.as_stream().write_all(data);
       }
 
+      /// Moves the file offset by `offset` from `whence`
+      /// (see `libc.SEEK_*`). Fails with `error.invalid_arg`
+      /// if the seek fails.
       fn seek(self, offset: i64, whence: i32): !void {
         if (libc.lseek(self.fd, offset, whence) < 0)
           return error.invalid_arg;
       }
 
+      /// Returns the current file offset.
       fn tell(self): !u64 {
         let off: i64 = libc.lseek(self.fd, 0, libc.SEEK_CUR);
         if (off < 0)
@@ -72,6 +89,7 @@ public {
         return off as u64;
       }
 
+      /// Returns the file size in bytes; the file offset is restored afterwards.
       fn size(self): !u64 {
         let cur: i64 = libc.lseek(self.fd, 0, libc.SEEK_CUR);
         if (cur < 0)

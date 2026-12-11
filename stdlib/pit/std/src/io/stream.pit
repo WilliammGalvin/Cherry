@@ -2,12 +2,16 @@
 @import core.slice.{ slice };
 
 public {
+  /// A byte stream over a file descriptor.
   struct stream {
+    /// The file descriptor this stream reads from and writes to.
     fd: i32;
   }
 
   impl stream {
     public {
+      /// Writes all of `s`, repeating short writes until done.
+      /// Fails with `error.closed` if a write fails or makes no progress.
       fn write_all(self, s: slice<u8>): !void {
         let written: usize = 0;
         while (written < s.length) {
@@ -19,6 +23,9 @@ public {
         }
       }
 
+      /// Reads up to `buf.length` bytes into `buf` and returns how many
+      /// were read (0 at end of stream). Fails with `error.closed`
+      /// if the read fails.
       fn read(self, buf: slice<u8>): !usize {
         let n: isize = libc.read(self.fd, buf.data, buf.length);
         if (n < 0)
@@ -29,14 +36,17 @@ public {
     }
   }
 
+  /// Returns a stream wrapping standard input.
   fn stdin(): stream {
     return stream{ fd: libc.STDIN };
   }
 
+  /// Returns a stream wrapping standard output.
   fn stdout(): stream {
     return stream{ fd: libc.STDOUT };
   }
 
+  /// Returns a stream wrapping standard error.
   fn stderr(): stream {
     return stream{ fd: libc.STDERR };
   }

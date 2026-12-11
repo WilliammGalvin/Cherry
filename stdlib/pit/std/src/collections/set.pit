@@ -1,34 +1,42 @@
 @import collections.map.{ map };
 
 public {
+  /// Set of distinct values, backed by a `map<T, bool>`.
   struct set<T> {
     inner: map<T, bool>;
   }
 
   impl<T> set<T> {
     public {
+      /// Returns an empty set.
       fn new(): set<T> {
         return set<T>{ inner: map<T, bool>.new() };
       }
 
+      /// Returns a set with storage reserved for at least `n` values.
       fn with_capacity(n: usize): !set<T> {
         let s: set<T> = set<T>.new();
         try s.inner.entries.reserve(n);
         return s;
       }
 
+      /// Returns the number of values.
       fn size(self): usize {
         return self.inner.size();
       }
 
+      /// Returns true if the set has no values.
       fn is_empty(self): bool {
         return self.inner.is_empty();
       }
 
+      /// Returns true if `value` is present.
       fn contains(self, value: T): bool {
         return self.inner.contains(value);
       }
 
+      /// Adds `value`; returns true if it was newly added,
+      /// false if it was already present.
       fn insert(self: set<T>*, value: T): !bool {
         // Returns true if the value was newly added.
         if (self.inner.contains(value))
@@ -38,6 +46,7 @@ public {
         return true;
       }
 
+      /// Removes `value`; returns true if it was present.
       fn remove(self: set<T>*, value: T): bool {
         // Returns true if something was removed.
         let old: ?bool = self.inner.remove(value);
@@ -48,10 +57,12 @@ public {
         return false;
       }
 
+      /// Removes all values, keeping the storage.
       fn clear(self: set<T>*): void {
         self.inner.clear();
       }
 
+      /// Releases the storage and resets the set to empty.
       fn free(self: set<T>*): void {
         self.inner.free();
       }
