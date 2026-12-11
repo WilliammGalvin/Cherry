@@ -3654,11 +3654,17 @@ private:
       }
       if (is_float_type(lhs->getType()) ||
           is_float_type(rhs->getType())) {
-        llvm::Type *fty = llvm::Type::getDoubleTy(_ctx);
-        lhs = cast_value(lhs, fty, error);
+        // Widest float: f32 op f32 stays f32 (matches sema).
+        llvm::Type *fty =
+            (lhs->getType()->isDoubleTy() || rhs->getType()->isDoubleTy())
+                ? llvm::Type::getDoubleTy(_ctx)
+                : llvm::Type::getFloatTy(_ctx);
+        lhs = cast_value(lhs, fty, std::nullopt, node_unsigned(_cur.tree->lhs(n)),
+                         error);
         if (lhs == nullptr)
           return nullptr;
-        rhs = cast_value(rhs, fty, error);
+        rhs = cast_value(rhs, fty, std::nullopt, node_unsigned(_cur.tree->rhs(n)),
+                         error);
         if (rhs == nullptr)
           return nullptr;
         using llvm::CmpInst;
@@ -3962,11 +3968,17 @@ private:
       }
       if (is_float_type(lhs->getType()) ||
           is_float_type(rhs->getType())) {
-        llvm::Type *fty = llvm::Type::getDoubleTy(_ctx);
-        lhs = cast_value(lhs, fty, error);
+        // Widest float: f32 op f32 stays f32 (matches sema).
+        llvm::Type *fty =
+            (lhs->getType()->isDoubleTy() || rhs->getType()->isDoubleTy())
+                ? llvm::Type::getDoubleTy(_ctx)
+                : llvm::Type::getFloatTy(_ctx);
+        lhs = cast_value(lhs, fty, std::nullopt, node_unsigned(_cur.tree->lhs(n)),
+                         error);
         if (lhs == nullptr)
           return nullptr;
-        rhs = cast_value(rhs, fty, error);
+        rhs = cast_value(rhs, fty, std::nullopt, node_unsigned(_cur.tree->rhs(n)),
+                         error);
         if (rhs == nullptr)
           return nullptr;
         switch (_cur.tree->tag(n)) {

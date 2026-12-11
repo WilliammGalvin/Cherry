@@ -1645,6 +1645,48 @@ int test_call_arg_conversions() {
   return cherry_test::report("driver-call-conv");
 }
 
+int test_binop_promotion() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // i16 + i32 promotes to i32 instead of truncating the RHS to i16:
+  // 30000 + 10000 = 40000 (would wrap to -25536 in i16).
+  CHERRY_CHECK(build_run_exit(
+      "binop_widest",
+      "fn main(): i32 {\n"
+      "  i16 s = 30000;\n"
+      "  i32 t = 10000;\n"
+      "  i32 r = s + t;\n"
+      "  if r == 40000 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // f32 op f32 stays f32 (sema infers f32; assignable to f32 local).
+  CHERRY_CHECK(build_run_exit(
+      "binop_f32",
+      "fn main(): i32 {\n"
+      "  f32 a = 1.5;\n"
+      "  f32 b = 2.25;\n"
+      "  f32 c = a + b;\n"
+      "  if c > 3.7 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+  // f32 op f64 promotes to f64.
+  CHERRY_CHECK(build_run_exit(
+      "binop_f32_f64",
+      "fn main(): i32 {\n"
+      "  f32 a = 1.5;\n"
+      "  f64 b = 2.25;\n"
+      "  f64 c = a + b;\n"
+      "  if c > 3.7 { return 11; }\n"
+      "  return 12;\n"
+      "}",
+      11));
+
+  return cherry_test::report("driver-binop-promo");
+}
+
 } // namespace
 
 int main() {
@@ -1681,5 +1723,6 @@ int main() {
   failures += test_global_alias_sizeof_runs();
   failures += test_unsigned_runs();
   failures += test_call_arg_conversions();
+  failures += test_binop_promotion();
   return failures == 0 ? 0 : 1;
 }

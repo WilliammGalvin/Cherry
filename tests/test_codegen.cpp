@@ -421,6 +421,25 @@ int test_unsigned_codegen() {
   return cherry_test::report("codegen-unsigned");
 }
 
+int test_float_promotion_codegen() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  bool ok = false;
+  // f32 op f32 stays f32 in IR (no promotion to double).
+  std::string ir =
+      ir_of("fn g(a: f32, b: f32): f32 { return a + b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("fadd float") != std::string::npos);
+  CHERRY_CHECK(ir.find("fadd double") == std::string::npos);
+  // f32 op f64 promotes to double.
+  ir = ir_of("fn g(a: f32, b: f64): f64 { return a + b; }", ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("fadd double") != std::string::npos);
+
+  return cherry_test::report("codegen-float-promo");
+}
+
 int test_native_datalayout_sizeof() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -465,5 +484,6 @@ int main() {
   failures += test_codegen_errors();
   failures += test_native_datalayout_sizeof();
   failures += test_unsigned_codegen();
+  failures += test_float_promotion_codegen();
   return failures == 0 ? 0 : 1;
 }
