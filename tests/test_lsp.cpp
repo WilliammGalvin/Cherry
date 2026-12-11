@@ -222,6 +222,123 @@ std::string did_open(const std::string &uri, std::string_view text) {
                     "}}");
 }
 
+std::string completion_request(long long id, const std::string &uri, int line,
+                               int character) {
+  return request(id, "textDocument/completion",
+                 "{\"textDocument\":{\"uri\":" +
+                     pit::lsp::json::serialize(pit::lsp::json::value(uri)) +
+                     "},\"position\":{\"line\":" + std::to_string(line) +
+                     ",\"character\":" + std::to_string(character) + "}}");
+}
+
+// (line, character) just after `advance` bytes of the first occurrence of
+// `needle` in `text`. The fixtures using this helper are pure ASCII, so
+// byte columns equal LSP UTF-16 columns.
+std::pair<int, int> cursor_after(std::string_view text,
+                                 std::string_view needle,
+                                 std::size_t advance) {
+  const std::size_t found = text.find(needle);
+  if (found == std::string_view::npos)
+    return {-1, -1};
+  const std::size_t pos = found + advance;
+  int line = 0;
+  std::size_t line_start = 0;
+  for (std::size_t i = 0; i < pos; ++i) {
+    if (text[i] == '\n') {
+      ++line;
+      line_start = i + 1;
+    }
+  }
+  return {line, static_cast<int>(pos - line_start)};
+}
+
+// The `result` of the response carrying `id` in the framed output log,
+// or nullopt when no such response was sent.
+std::optional<value> result_for_id(const std::string &log, long long id) {
+  std::size_t pos = 0;
+  while (true) {
+    const std::size_t header = log.find("Content-Length:", pos);
+    if (header == std::string::npos)
+      return std::nullopt;
+    const std::size_t body_at = log.find("\r\n\r\n", header);
+    if (body_at == std::string::npos)
+      return std::nullopt;
+    const std::size_t len_begin = header + 15;
+    std::size_t len_end = body_at;
+    while (len_end > len_begin &&
+           (log[len_end - 1] == ' ' || log[len_end - 1] == '\r'))
+      --len_end;
+    std::size_t length = 0;
+    try {
+      length = static_cast<std::size_t>(
+          std::stoul(log.substr(len_begin, len_end - len_begin)));
+    } catch (...) {
+      return std::nullopt;
+    }
+    const std::size_t body_begin = body_at + 4;
+    if (body_begin + length > log.size())
+      return std::nullopt;
+    auto parsed = pit::lsp::json::parse(log.substr(body_begin, length));
+    if (parsed && parsed->is_object()) {
+      const auto *rid = parsed->find("id");
+      const auto *result = parsed->find("result");
+      if (rid != nullptr && rid->is_int() && rid->as_int() == id &&
+          result != nullptr)
+        return *result;
+    }
+    pos = body_begin + length;
+  }
+}
+
+std::optional<std::string> hover_value_for_id(const std::string &log,
+                                              long long id) {
+  const auto result = result_for_id(log, id);
+  if (!result || !result->is_object())
+    return std::nullopt;
+  const auto *contents = result->find("contents");
+  if (contents == nullptr || !contents->is_object())
+    return std::nullopt;
+  const auto *text = contents->find("value");
+  if (text == nullptr || !text->is_string())
+    return std::nullopt;
+  return text->as_string();
+}
+
+const value *completion_item(const value &result, const std::string &label) {
+  if (!result.is_array())
+    return nullptr;
+  for (const auto &item : result.as_array()) {
+    if (!item.is_object())
+      continue;
+    const auto *text = item.find("label");
+    if (text != nullptr && text->is_string() && text->as_string() == label)
+      return &item;
+  }
+  return nullptr;
+}
+
+bool completion_has(const value &result, const std::string &label) {
+  return completion_item(result, label) != nullptr;
+}
+
+std::string completion_field(const value *item, const std::string &key) {
+  if (item == nullptr)
+    return {};
+  const auto *field = item->find(key);
+  if (field == nullptr || !field->is_string())
+    return {};
+  return field->as_string();
+}
+
+long long completion_kind(const value *item) {
+  if (item == nullptr)
+    return -1;
+  const auto *field = item->find("kind");
+  if (field == nullptr || !field->is_int())
+    return -1;
+  return field->as_int();
+}
+
 int test_session() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -955,6 +1072,343 @@ int test_multifile_std_root_ancestor() {
   return cherry_test::report("lsp-multifile-std-root-ancestor");
 }
 
+int test_hover_doc_local() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const std::string text =
+      "/// Adds two integers.\n"
+      "/// The result is their sum.\n"
+      "fn add(i32 a, i32 b): i32 {\n"
+      "  return a + b;\n"
+      "}\n"
+      "/** Multiplies two integers.\n"
+      " * Uses block documentation.\n"
+      " */\n"
+      "fn mul(i32 a, i32 b): i32 {\n"
+      "  return a * b;\n"
+      "}\n"
+      "fn main(): i32 {\n"
+      "  return add(mul(2, 3), 4);\n"
+      "}\n";
+  const auto add_call = cursor_after(text, "add(mul", 1);
+  const auto mul_call = cursor_after(text, "mul(2", 1);
+  const auto param_use = cursor_after(text, "return a + b", 7);
+
+  std::ostringstream input;
+  input << request(1, "initialize", "{}");
+  input << did_open("file:///doc.pit", text);
+  input << hover_request(2, "file:///doc.pit", add_call.first,
+                         add_call.second);
+  input << hover_request(3, "file:///doc.pit", mul_call.first,
+                         mul_call.second);
+  input << hover_request(4, "file:///doc.pit", param_use.first,
+                         param_use.second);
+  input << request(5, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const std::string log = out.str();
+
+  // Line-doc fn: signature block, blank line, then the rendered doc.
+  const auto add_hover = hover_value_for_id(log, 2);
+  CHERRY_CHECK(add_hover.has_value());
+  if (add_hover)
+    CHERRY_CHECK(*add_hover ==
+                 "```pit\nfn add(a: i32, b: i32): i32\n```\n\n"
+                 "Adds two integers.\nThe result is their sum.");
+  // Block-doc fn: `/**`/`*/` and interior `*` markers stripped.
+  const auto mul_hover = hover_value_for_id(log, 3);
+  CHERRY_CHECK(mul_hover.has_value());
+  if (mul_hover)
+    CHERRY_CHECK(*mul_hover ==
+                 "```pit\nfn mul(a: i32, b: i32): i32\n```\n\n"
+                 "Multiplies two integers.\nUses block documentation.");
+  // A param/local keeps its signature-only hover (no doc appended).
+  const auto param_hover = hover_value_for_id(log, 4);
+  CHERRY_CHECK(param_hover.has_value());
+  if (param_hover)
+    CHERRY_CHECK(*param_hover == "```pit\nlocal a: i32\n```");
+
+  return cherry_test::report("lsp-hover-doc-local");
+}
+
+int test_hover_doc_std_stub() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = make_lsp_dir("hover-doc-std");
+  const auto std_root = dir / "stdsrc";
+  write_lsp_file(std_root / "mystd.pit",
+                 "public {\n"
+                 "  /// Magic stdlib number.\n"
+                 "  /// Exactly forty-two.\n"
+                 "  fn magic(): i32 { return 42; }\n"
+                 "}\n");
+  const auto main_path = dir / "app" / "main.pit";
+  const std::string main_text =
+      "@import mystd;\n"
+      "fn main(): i32 { return magic(); }\n";
+  write_lsp_file(main_path, main_text);
+  const std::string main_uri = uri_for_path(main_path);
+  const auto call = cursor_after(main_text, "magic()", 1);
+
+  const std::string init_params =
+      "{\"initializationOptions\":{\"stdRoot\":" +
+      pit::lsp::json::serialize(pit::lsp::json::value(std_root.string())) +
+      "}}";
+
+  std::ostringstream input;
+  input << request(1, "initialize", init_params);
+  input << did_open(main_uri, main_text);
+  input << hover_request(2, main_uri, call.first, call.second);
+  input << request(3, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const std::string log = out.str();
+  CHERRY_CHECK(log.find("cannot find module") == std::string::npos);
+
+  // The doc lives in the imported std unit, reached via def_file.
+  const auto hover = hover_value_for_id(log, 2);
+  CHERRY_CHECK(hover.has_value());
+  if (hover)
+    CHERRY_CHECK(*hover ==
+                 "```pit\nfn magic(): i32\n```\n\n"
+                 "Magic stdlib number.\nExactly forty-two.");
+
+  return cherry_test::report("lsp-hover-doc-std");
+}
+
+int test_completion_members() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const std::string text =
+      "/// A simple counter.\n"
+      "struct Counter {\n"
+      "  value: i32;\n"
+      "  count: i32;\n"
+      "}\n"
+      "impl Counter {\n"
+      "  /// Increases the counter by one.\n"
+      "  fn inc(self: Counter*): void {\n"
+      "    self.value = self.value + 1;\n"
+      "  }\n"
+      "  fn create(): Counter {\n"
+      "    return Counter{ value: 0, count: 0 };\n"
+      "  }\n"
+      "}\n"
+      "fn use_it(c: Counter, counter: Counter*): i32 {\n"
+      "  return c.value + counter.count;\n"
+      "}\n"
+      "fn main(): i32 {\n"
+      "  let local: Counter = Counter.create();\n"
+      "  local.inc();\n"
+      "  Counter.create().value;\n"
+      "  return local.value;\n"
+      "}\n";
+  const auto inst = cursor_after(text, "c.value", 2);
+  const auto ptr = cursor_after(text, "counter.count", 8);
+  const auto local = cursor_after(text, "local.value", 6);
+  const auto assoc = cursor_after(text, "Counter.create", 8);
+  const auto call_result = cursor_after(text, "create().value", 9);
+  const auto bare_counter = cursor_after(text, "local.inc", 4);
+
+  std::ostringstream input;
+  input << request(1, "initialize", "{}");
+  input << did_open("file:///members.pit", text);
+  input << completion_request(2, "file:///members.pit", inst.first,
+                              inst.second);
+  input << completion_request(3, "file:///members.pit", ptr.first,
+                              ptr.second);
+  input << completion_request(4, "file:///members.pit", local.first,
+                              local.second);
+  input << completion_request(5, "file:///members.pit", assoc.first,
+                              assoc.second);
+  input << completion_request(6, "file:///members.pit", call_result.first,
+                              call_result.second);
+  input << completion_request(7, "file:///members.pit", bare_counter.first,
+                              bare_counter.second);
+  input << request(8, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const std::string log = out.str();
+  // initialize advertises completion triggered by `.`.
+  CHERRY_CHECK(log.find("completionProvider") != std::string::npos);
+  CHERRY_CHECK(log.find("triggerCharacters") != std::string::npos);
+
+  // `c.` on a struct-valued param: fields + receiver methods, with the
+  // method's doc and type detail; associated fns are excluded.
+  const auto inst_result = result_for_id(log, 2);
+  CHERRY_CHECK(inst_result.has_value());
+  if (inst_result) {
+    CHERRY_CHECK(inst_result->is_array());
+    const value *value_item = completion_item(*inst_result, "value");
+    CHERRY_CHECK(value_item != nullptr);
+    CHERRY_CHECK(completion_kind(value_item) == 5);
+    CHERRY_CHECK(completion_field(value_item, "detail") == "i32");
+    CHERRY_CHECK(completion_has(*inst_result, "count"));
+    const value *inc = completion_item(*inst_result, "inc");
+    CHERRY_CHECK(inc != nullptr);
+    CHERRY_CHECK(completion_kind(inc) == 2);
+    CHERRY_CHECK(completion_field(inc, "documentation") ==
+                 "Increases the counter by one.");
+    CHERRY_CHECK(!completion_has(*inst_result, "create"));
+  }
+  // `counter.` on a pointer param unwraps to the same struct.
+  const auto ptr_result = result_for_id(log, 3);
+  CHERRY_CHECK(ptr_result.has_value());
+  if (ptr_result) {
+    CHERRY_CHECK(completion_has(*ptr_result, "value"));
+    CHERRY_CHECK(completion_has(*ptr_result, "inc"));
+  }
+  // `local.` on a let-bound struct local (no def-table entry) resolves
+  // through the local declaration's type node.
+  const auto local_result = result_for_id(log, 4);
+  CHERRY_CHECK(local_result.has_value());
+  if (local_result) {
+    CHERRY_CHECK(completion_has(*local_result, "value"));
+    CHERRY_CHECK(completion_has(*local_result, "inc"));
+  }
+  // `Counter.` on the type name: associated fns only, no fields and no
+  // receiver methods.
+  const auto assoc_result = result_for_id(log, 5);
+  CHERRY_CHECK(assoc_result.has_value());
+  if (assoc_result) {
+    const value *create = completion_item(*assoc_result, "create");
+    CHERRY_CHECK(create != nullptr);
+    CHERRY_CHECK(completion_kind(create) == 2);
+    CHERRY_CHECK(!completion_has(*assoc_result, "value"));
+    CHERRY_CHECK(!completion_has(*assoc_result, "count"));
+    CHERRY_CHECK(!completion_has(*assoc_result, "inc"));
+  }
+  // Call-result receiver (`Counter.create().`): empty in v1.
+  const auto call_result_items = result_for_id(log, 6);
+  CHERRY_CHECK(call_result_items.has_value());
+  if (call_result_items)
+    CHERRY_CHECK(call_result_items->is_array() &&
+                 call_result_items->as_array().empty());
+  // Bare context lists the (documented) struct def itself.
+  const auto bare_result = result_for_id(log, 7);
+  CHERRY_CHECK(bare_result.has_value());
+  if (bare_result) {
+    const value *counter = completion_item(*bare_result, "Counter");
+    CHERRY_CHECK(counter != nullptr);
+    CHERRY_CHECK(completion_kind(counter) == 23);
+    CHERRY_CHECK(completion_field(counter, "documentation") ==
+                 "A simple counter.");
+  }
+
+  return cherry_test::report("lsp-completion-members");
+}
+
+int test_completion_bare_and_malformed() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = make_lsp_dir("completion-bare");
+  write_lsp_file(dir / "helper.pit",
+                 "public {\n"
+                 "  /// The public answer.\n"
+                 "  fn answer(): i32 { return 42; }\n"
+                 "}\n"
+                 "fn secret(): i32 { return 1; }\n");
+  const std::string main_text =
+      "@import helper;\n"
+      "fn compute(value: i32): i32 {\n"
+      "  let total: i32 = value;\n"
+      "  return answer() + secret() + total;\n"
+      "}\n"
+      "fn main(): i32 { return compute(1); }\n";
+  const auto main_path = dir / "main.pit";
+  write_lsp_file(main_path, main_text);
+  const std::string main_uri = uri_for_path(main_path);
+  const auto in_compute = cursor_after(main_text, "answer()", 5);
+  const auto in_main = cursor_after(main_text, "compute(1)", 7);
+
+  std::ostringstream input;
+  input << request(1, "initialize", "{}");
+  input << did_open(main_uri, main_text);
+  input << completion_request(2, main_uri, in_compute.first,
+                              in_compute.second);
+  input << completion_request(3, main_uri, in_main.first, in_main.second);
+  // Malformed position (string line): empty array, never an error.
+  input << request(4, "textDocument/completion",
+                   "{\"textDocument\":{\"uri\":" +
+                       pit::lsp::json::serialize(
+                           pit::lsp::json::value(main_uri)) +
+                       "},\"position\":{\"line\":\"0\",\"character\":0}}");
+  // Out-of-range line: also empty.
+  input << completion_request(5, main_uri, 9999, 0);
+  // The server is still alive: hover over the `answer` call works.
+  input << hover_request(6, main_uri, in_compute.first, in_compute.second);
+  input << request(7, "shutdown", "{}");
+  input << notify("exit", "{}");
+
+  std::istringstream in(input.str());
+  std::ostringstream out;
+  const int rc = pit::lsp::run(in, out, "test");
+  CHERRY_CHECK(rc == 0);
+  const std::string log = out.str();
+
+  // Inside `compute`: enclosing param + let local, the public imported
+  // fn (with doc), keywords — and not the private other-file fn.
+  const auto bare = result_for_id(log, 2);
+  CHERRY_CHECK(bare.has_value());
+  if (bare) {
+    CHERRY_CHECK(bare->is_array());
+    const value *answer = completion_item(*bare, "answer");
+    CHERRY_CHECK(answer != nullptr);
+    CHERRY_CHECK(completion_kind(answer) == 3);
+    CHERRY_CHECK(completion_field(answer, "documentation") ==
+                 "The public answer.");
+    const value *param = completion_item(*bare, "value");
+    CHERRY_CHECK(param != nullptr);
+    CHERRY_CHECK(completion_kind(param) == 6);
+    CHERRY_CHECK(completion_has(*bare, "total"));
+    const value *kw = completion_item(*bare, "fn");
+    CHERRY_CHECK(kw != nullptr);
+    CHERRY_CHECK(completion_kind(kw) == 14);
+    CHERRY_CHECK(!completion_has(*bare, "secret"));
+  }
+  // Inside `main` the other function's param is not offered.
+  const auto bare_main = result_for_id(log, 3);
+  CHERRY_CHECK(bare_main.has_value());
+  if (bare_main) {
+    CHERRY_CHECK(completion_has(*bare_main, "answer"));
+    CHERRY_CHECK(!completion_has(*bare_main, "value"));
+    CHERRY_CHECK(!completion_has(*bare_main, "secret"));
+  }
+  const auto malformed = result_for_id(log, 4);
+  CHERRY_CHECK(malformed.has_value());
+  if (malformed)
+    CHERRY_CHECK(malformed->is_array() && malformed->as_array().empty());
+  const auto far = result_for_id(log, 5);
+  CHERRY_CHECK(far.has_value());
+  if (far)
+    CHERRY_CHECK(far->is_array() && far->as_array().empty());
+  // Hover still answers after the malformed completion requests (and
+  // carries the imported fn's doc).
+  const auto hover = hover_value_for_id(log, 6);
+  CHERRY_CHECK(hover.has_value());
+  if (hover)
+    CHERRY_CHECK(*hover ==
+                 "```pit\nfn answer(): i32\n```\n\nThe public answer.");
+
+  return cherry_test::report("lsp-completion-bare");
+}
+
 } // namespace
 
 int main() {
@@ -980,5 +1434,9 @@ int main() {
   failures += test_multifile_missing_import();
   failures += test_multifile_std_root_option();
   failures += test_multifile_std_root_ancestor();
+  failures += test_hover_doc_local();
+  failures += test_hover_doc_std_stub();
+  failures += test_completion_members();
+  failures += test_completion_bare_and_malformed();
   return failures == 0 ? 0 : 1;
 }
