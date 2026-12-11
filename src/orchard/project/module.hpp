@@ -6,7 +6,7 @@
 
 namespace orchard {
 
-struct module {
+struct project_module {
   std::string name;
   std::vector<source_file> files;
 };

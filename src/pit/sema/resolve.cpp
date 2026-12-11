@@ -20,19 +20,19 @@ using ast::token_id;
 
 class resolver {
 public:
-  resolver(sema_context &cx, const ast::tree &tree, file_id file, def_id module,
+  resolver(sema_context &cx, const ast::tree &tree, file_id file, def_id module_id,
            module_scope &scope, const token_text_fn &text)
-      : _cx(cx), _tree(&tree), _file(file), _module(module), _scope(scope),
+      : _cx(cx), _tree(&tree), _file(file), _module(module_id), _scope(scope),
         _text(text) {}
 
   // Multi-file resolver: `trees[i]`/`texts[i]` correspond to `files[i]`
   // (file_id = index+1 in driver usage). Cross-file struct headers/fields
   // switch to the defining file's tree/text via file_guard.
   resolver(sema_context &cx, std::span<const ast::tree *const> trees,
-           std::span<const file_id> files, def_id module,
+           std::span<const file_id> files, def_id module_id,
            module_scope &scope, std::span<const token_text_fn> texts)
       : _cx(cx), _tree(trees.empty() ? nullptr : trees[0]),
-        _file(files.empty() ? file_id{0} : files[0]), _module(module),
+        _file(files.empty() ? file_id{0} : files[0]), _module(module_id),
         _scope(scope), _text(texts.empty() ? token_text_fn{} : texts[0]),
         _all_trees(trees), _all_texts(texts), _all_files(files) {}
 
@@ -791,16 +791,16 @@ private:
 } // namespace
 
 void resolve_signatures(sema_context &cx, const ast::tree &tree, file_id file,
-                        def_id module, module_scope &scope,
+                        def_id module_id, module_scope &scope,
                         const token_text_fn &token_text) {
-  resolver(cx, tree, file, module, scope, token_text).run();
+  resolver(cx, tree, file, module_id, scope, token_text).run();
 }
 
 void resolve_all_signatures(
     sema_context &cx, std::span<const ast::tree *const> trees,
-    std::span<const file_id> files, def_id module, module_scope &scope,
+    std::span<const file_id> files, def_id module_id, module_scope &scope,
     std::span<const token_text_fn> texts) {
-  resolver(cx, trees, files, module, scope, texts).run_all();
+  resolver(cx, trees, files, module_id, scope, texts).run_all();
 }
 
 } // namespace pit::sema

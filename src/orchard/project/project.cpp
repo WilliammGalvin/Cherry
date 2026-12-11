@@ -218,7 +218,7 @@ std::expected<void, project_error> project::scan() {
                                     "regular file"));
 
   _modules.clear();
-  module top;
+  project_module top;
   top.name = _manifest.project;
 
   std::error_code iter_ec;

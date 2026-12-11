@@ -18,7 +18,7 @@ struct resolved_use {
 };
 
 void check_bodies(sema_context &cx, const ast::tree &tree, file_id file,
-                  def_id module, module_scope &scope,
+                  def_id module_id, module_scope &scope,
                   const token_text_fn &token_text,
                   std::vector<resolved_use> *uses = nullptr);
 

@@ -39,7 +39,7 @@ public:
   const project_manifest &manifest() const { return _manifest; }
   const file_path &manifest_path() const { return _manifest_path; }
   file_path entry_path() const { return _root / _manifest.source_dir / _manifest.entry; }
-  const std::vector<module> &modules() const { return _modules; }
+  const std::vector<project_module> &modules() const { return _modules; }
 
   // Rendered pipeline diagnostics from the last failed manifest load
   // (empty when the last scan succeeded or failed before manifest loading;
@@ -53,7 +53,7 @@ private:
   dot::source_map _map;
   project_manifest _manifest;
   file_path _manifest_path;
-  std::vector<module> _modules;
+  std::vector<project_module> _modules;
   std::string _last_error_detail;
   bool _scanned{false};
 

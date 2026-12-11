@@ -57,7 +57,7 @@ analyze_all(std::span<const sema_unit> units) {
   pit::sema::def module_def;
   module_def.kind = pit::sema::def_kind::module;
   module_def.file = static_cast<pit::sema::file_id>(1);
-  const pit::sema::def_id module = cx.defs.add(module_def);
+  const pit::sema::def_id module_id = cx.defs.add(module_def);
 
   pit::sema::module_scope scope;
   scope.push();
@@ -78,7 +78,7 @@ analyze_all(std::span<const sema_unit> units) {
     const auto file = static_cast<pit::sema::file_id>(ui + 1);
     auto items =
         pit::sema::gather_decl_items(*units[ui].tree, cx, text_fns[ui]);
-    pit::sema::collect_declarations(cx, file, module, items, scope);
+    pit::sema::collect_declarations(cx, file, module_id, items, scope);
   }
   // Validate selective imports now that every unit has contributed
   // its top-level names to the shared module scope.
@@ -126,14 +126,14 @@ analyze_all(std::span<const sema_unit> units) {
       trees.push_back(units[ui].tree);
       files.push_back(static_cast<pit::sema::file_id>(ui + 1));
     }
-    pit::sema::resolve_all_signatures(cx, trees, files, module, scope,
+    pit::sema::resolve_all_signatures(cx, trees, files, module_id, scope,
                                       text_fns);
   }
 
   if (!cx.diags.has_errors()) {
     for (std::size_t ui = 0; ui < units.size(); ++ui) {
       const auto file = static_cast<pit::sema::file_id>(ui + 1);
-      pit::sema::check_bodies(cx, *units[ui].tree, file, module, scope,
+      pit::sema::check_bodies(cx, *units[ui].tree, file, module_id, scope,
                               text_fns[ui]);
     }
   }

@@ -259,17 +259,17 @@ void analyze_document(document &doc) {
   pit::sema::def module_def;
   module_def.kind = pit::sema::def_kind::module;
   module_def.file = file;
-  const pit::sema::def_id module = cx->defs.add(module_def);
+  const pit::sema::def_id module_id = cx->defs.add(module_def);
 
   pit::sema::module_scope scope;
   scope.push();
-  pit::sema::collect_declarations(*cx, file, module, items, scope);
-  pit::sema::resolve_signatures(*cx, doc.tree, file, module, scope,
+  pit::sema::collect_declarations(*cx, file, module_id, items, scope);
+  pit::sema::resolve_signatures(*cx, doc.tree, file, module_id, scope,
                                   token_text_of);
 
   std::vector<pit::sema::resolved_use> uses;
   if (!cx->diags.has_errors())
-    pit::sema::check_bodies(*cx, doc.tree, file, module, scope,
+    pit::sema::check_bodies(*cx, doc.tree, file, module_id, scope,
                                 token_text_of,
                             &uses);
   scope.pop();

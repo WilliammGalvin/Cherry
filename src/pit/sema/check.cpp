@@ -28,7 +28,7 @@ public:
       : _cx(cx), _tree(tree), _file(file), _scope(scope), _text(text),
         _uses(uses) {}
 
-  void check_all(def_id module) {
+  void check_all(def_id module_id) {
     for (std::uint32_t i = 1; i < static_cast<std::uint32_t>(_cx.defs.end_id());
          ++i) {
       const def_id id = static_cast<def_id>(i);
@@ -37,7 +37,7 @@ public:
         continue;
       if (d.kind != def_kind::fn)
         continue;
-      if (d.parent != module && _cx.defs.get(d.parent).kind != def_kind::impl_)
+      if (d.parent != module_id && _cx.defs.get(d.parent).kind != def_kind::impl_)
         continue;
       check_fn(id);
     }
@@ -1853,11 +1853,11 @@ private:
 } // namespace
 
 void check_bodies(sema_context &cx, const ast::tree &tree, file_id file,
-                  def_id module, module_scope &scope,
+                  def_id module_id, module_scope &scope,
                   const token_text_fn &token_text,
                   std::vector<resolved_use> *uses) {
   body_checker(cx, tree, file, scope, token_text, uses)
-      .check_all(module);
+      .check_all(module_id);
 }
 
 } // namespace pit::sema
