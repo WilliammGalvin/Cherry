@@ -1,6 +1,9 @@
 .idea/
 .cache/
 build/
+build-san/
+dist/
+*.tar.gz
 Testing/
 install/
 

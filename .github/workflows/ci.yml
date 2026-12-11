@@ -1,8 +1,16 @@
 name: CI
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
-    branches: [main, develop, clownfish]
+    branches: [develop]
+    tags: ['v*']
   pull_request:
 
 jobs:
@@ -50,7 +58,7 @@ jobs:
           echo "deb [signed-by=/usr/share/keyrings/llvm.asc] http://apt.llvm.org/$(lsb_release -cs)/ llvm-toolchain-$(lsb_release -cs)-${{ matrix.llvm }} main" \
             | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y llvm-${{ matrix.llvm }}-dev clang-${{ matrix.llvm }} lld-${{ matrix.llvm }} node
+          sudo apt-get install -y llvm-${{ matrix.llvm }}-dev clang-${{ matrix.llvm }} lld-${{ matrix.llvm }} nodejs
 
         # TODO: macOS job (brew llvm) once the Linux jobs are green.
 
@@ -117,7 +125,7 @@ jobs:
           echo "deb [signed-by=/usr/share/keyrings/llvm.asc] http://apt.llvm.org/$(lsb_release -cs)/ llvm-toolchain-$(lsb_release -cs)-22 main" \
             | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y llvm-22-dev clang-22 lld-22 node
+          sudo apt-get install -y llvm-22-dev clang-22 lld-22 nodejs
           echo "LLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm" >> "$GITHUB_ENV"
 
       - name: Configure
