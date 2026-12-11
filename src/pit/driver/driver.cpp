@@ -1,3 +1,4 @@
+#include <common/io/import_paths.hpp>
 #include <common/io/source_manager.hpp>
 #include <pit/ast/extra.hpp>
 #include <pit/codegen/codegen.hpp>
@@ -177,42 +178,22 @@ collect_imports(const ast::tree &tree,
   return out;
 }
 
-// Resolve `a.b.c` to a file: `<dir>/a/b/c.pit`, else `<dir>/a/b/c/last.pit`.
-// Searches the importing file's directory, then each ancestor (so
-// `src/alloc/alloc.pit` finds `src/alloc/heap.pit` via `src/`), then the
-// explicit std root.
+// Resolve `a.b.c` to a file via the shared search in
+// `common::io::find_import_file`, anchored at the importing file's
+// directory.
 std::optional<std::filesystem::path>
 resolve_import(const std::filesystem::path &from_file,
                const std::vector<std::string> &parts,
                const std::optional<std::filesystem::path> &std_root) {
-  std::vector<std::filesystem::path> bases;
-  auto dir = from_file.parent_path();
-  for (int i = 0; i < 8 && !dir.empty(); ++i) {
-    bases.push_back(dir);
-    if (dir == dir.parent_path())
-      break;
-    dir = dir.parent_path();
-  }
-  if (std_root.has_value())
-    bases.push_back(*std_root);
-  for (const auto &base : bases) {
-    if (base.empty())
-      continue;
-    auto direct = base;
-    for (const auto &part : parts)
-      direct /= part;
-    direct.replace_extension(".pit");
-    std::error_code ec;
-    if (std::filesystem::is_regular_file(direct, ec))
-      return direct;
-    auto nested = direct;
-    nested.replace_extension("");
-    nested /= parts.back();
-    nested.replace_extension(".pit");
-    if (std::filesystem::is_regular_file(nested, ec))
-      return nested;
-  }
-  return std::nullopt;
+  std::vector<std::string_view> segments;
+  segments.reserve(parts.size());
+  for (const auto &part : parts)
+    segments.push_back(part);
+  auto found = common::io::find_import_file(from_file.parent_path(), segments,
+                                            std_root);
+  if (!found)
+    return std::nullopt;
+  return *found;
 }
 
 compile_result compile(const compile_options &options,
