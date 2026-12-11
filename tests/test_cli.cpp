@@ -505,6 +505,102 @@ int test_run_plumbing() {
   return cherry_test::report("cli-run-plumbing");
 }
 
+std::string read_all(const std::filesystem::path &path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string{std::istreambuf_iterator<char>(in),
+                     std::istreambuf_iterator<char>()};
+}
+
+std::filesystem::path make_outside_dir(const char *name) {
+  const auto dir =
+      std::filesystem::temp_directory_path() / "cherry-cli-outside" / name;
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::filesystem::create_directories(dir);
+  return dir;
+}
+
+int test_symlink_build_containment() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  std::error_code ec;
+
+  // build/ symlinked outside the root with a pre-planted sentinel at the
+  // artifact path: the build must fail and leave the sentinel unchanged.
+  {
+    const auto root = make_temp_project(
+        "symlink-build",
+        "@orchard\nproject = \"symlinkapp\";\nentry = \"main.pit\";\n");
+    const auto outside = make_outside_dir("symlink-build-out");
+    const auto sentinel = outside / "symlinkapp";
+    write_file(sentinel, "SENTINEL\n");
+    std::filesystem::create_directory_symlink(outside, root / "build", ec);
+    CHERRY_CHECK(!ec);
+    const std::string root_str = root.string();
+    std::ostringstream out, err;
+    CHERRY_CHECK(invoke(out, err, {"orchard", "build", root_str.c_str()}) ==
+                 2);
+    CHERRY_CHECK(read_all(sentinel) == "SENTINEL\n");
+    CHERRY_CHECK(err.str().find("build") != std::string::npos);
+  }
+
+  // Final artifact component as a symlink to an outside sentinel file.
+  {
+    const auto root = make_temp_project(
+        "symlink-output",
+        "@orchard\nproject = \"outapp\";\nentry = \"main.pit\";\n");
+    const auto outside = make_outside_dir("symlink-output-out");
+    const auto sentinel = outside / "sentinel";
+    write_file(sentinel, "SENTINEL\n");
+    std::filesystem::create_directories(root / "build");
+    std::filesystem::create_symlink(sentinel, root / "build" / "outapp", ec);
+    CHERRY_CHECK(!ec);
+    const std::string root_str = root.string();
+    std::ostringstream out, err;
+    CHERRY_CHECK(invoke(out, err, {"orchard", "build", root_str.c_str()}) ==
+                 2);
+    CHERRY_CHECK(read_all(sentinel) == "SENTINEL\n");
+  }
+
+  // Stamp path as a symlink to an outside sentinel file.
+  {
+    const auto root = make_temp_project(
+        "symlink-stamp",
+        "@orchard\nproject = \"stampapp\";\nentry = \"main.pit\";\n");
+    const auto outside = make_outside_dir("symlink-stamp-out");
+    const auto sentinel = outside / "sentinel";
+    write_file(sentinel, "SENTINEL\n");
+    std::filesystem::create_directories(root / "build");
+    std::filesystem::create_symlink(sentinel,
+                                    root / "build" / "stampapp.stamp", ec);
+    CHERRY_CHECK(!ec);
+    const std::string root_str = root.string();
+    std::ostringstream out, err;
+    CHERRY_CHECK(invoke(out, err, {"orchard", "build", root_str.c_str()}) ==
+                 2);
+    CHERRY_CHECK(read_all(sentinel) == "SENTINEL\n");
+  }
+
+  // A build/ symlink resolving inside the root still builds.
+  {
+    const auto root = make_temp_project(
+        "symlink-inside-build",
+        "@orchard\nproject = \"insideapp\";\nentry = \"main.pit\";\n");
+    std::filesystem::create_directories(root / "build-real");
+    std::filesystem::create_directory_symlink("build-real", root / "build",
+                                              ec);
+    CHERRY_CHECK(!ec);
+    const std::string root_str = root.string();
+    std::ostringstream out, err;
+    CHERRY_CHECK(invoke(out, err, {"orchard", "build", root_str.c_str()}) ==
+                 0);
+    CHERRY_CHECK(std::filesystem::exists(root / "build-real" / "insideapp"));
+  }
+
+  return cherry_test::report("cli-symlink");
+}
+
 } // namespace
 
 int main() {
@@ -518,5 +614,6 @@ int main() {
   failures += test_freshness();
   failures += test_artifact_naming();
   failures += test_run_plumbing();
+  failures += test_symlink_build_containment();
   return failures == 0 ? 0 : 1;
 }

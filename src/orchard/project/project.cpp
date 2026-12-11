@@ -37,6 +37,50 @@ bool contained_in(const std::filesystem::path &path,
   return true;
 }
 
+// Canonicalize `p` resolving symlinks in every existing component
+// (weakly_canonical, so a not-yet-existing tail under a symlinked parent
+// still resolves through the link), plus a final-component symlink even
+// when its target does not exist (which weakly_canonical leaves lexical).
+// Symlinks resolving back inside the base stay allowed. Returns nullopt
+// on resolution failure (loops, unreadable links); callers fail closed.
+std::optional<std::filesystem::path>
+resolve_path(const std::filesystem::path &p) {
+  std::error_code ec;
+  auto current = std::filesystem::absolute(p, ec);
+  if (ec)
+    return std::nullopt;
+  bool settled = false;
+  for (int hops = 0; hops < 40; ++hops) {
+    ec.clear();
+    const auto st = std::filesystem::symlink_status(current, ec);
+    if (ec || st.type() != std::filesystem::file_type::symlink) {
+      settled = true;
+      break;
+    }
+    auto target = std::filesystem::read_symlink(current, ec);
+    if (ec)
+      return std::nullopt;
+    current =
+        target.is_absolute() ? target : current.parent_path() / target;
+  }
+  if (!settled)
+    return std::nullopt;
+  ec.clear();
+  auto resolved = std::filesystem::weakly_canonical(current, ec);
+  if (ec)
+    return std::nullopt;
+  return resolved.lexically_normal();
+}
+
+std::optional<std::filesystem::path>
+canonical_existing(const std::filesystem::path &p) {
+  std::error_code ec;
+  auto canon = std::filesystem::canonical(p, ec);
+  if (ec)
+    return std::nullopt;
+  return canon;
+}
+
 // Schema-validation and model-conversion failures mean the manifest content
 // is invalid; lexer/parser/directive-resolution failures mean it could not
 // be loaded at all.
@@ -126,12 +170,52 @@ std::expected<void, project_error> project::scan() {
                                     _manifest.source_dir +
                                     "' escapes the project root"));
 
+  // Lexical containment cannot see symlinks: resolve existing components
+  // so a symlinked src/ (or source_dir under a symlinked parent) that
+  // escapes the canonical root is rejected, while links staying inside
+  // the root keep working.
+  const auto canon_root = canonical_existing(_root);
+  if (!canon_root)
+    return std::unexpected(fail(pcode::invalid_root_path,
+                                _root.string() +
+                                    ": error: invalid root path (cannot "
+                                    "resolve project root)"));
+  const auto canon_src = resolve_path(src_dir);
+  if (!canon_src || !contained_in(*canon_src, *canon_root))
+    return std::unexpected(fail(pcode::manifest_invalid,
+                                _manifest_path.string() +
+                                    ": error: source_dir '" +
+                                    _manifest.source_dir +
+                                    "' escapes the project root"));
+
   std::error_code ec;
   if (!std::filesystem::exists(src_dir, ec) ||
       !std::filesystem::is_directory(src_dir, ec))
     return std::unexpected(fail(pcode::src_directory_not_found,
                                 src_dir.string() +
                                     ": error: source directory not found"));
+
+  // The entry must stay inside source_dir after symlink resolution too
+  // (a symlinked entry file, or one reached through a symlinked parent,
+  // must not pull an outside file into the program).
+  const file_path entry_norm = entry_path();
+  if (!contained_in(absolute_norm(entry_norm), absolute_norm(src_dir)))
+    return std::unexpected(fail(
+        pcode::manifest_invalid,
+        _manifest_path.string() + ": error: entry '" + _manifest.entry +
+            "' escapes source_dir"));
+  const auto canon_entry = resolve_path(entry_norm);
+  if (!canon_entry || !contained_in(*canon_entry, *canon_src))
+    return std::unexpected(fail(
+        pcode::manifest_invalid,
+        _manifest_path.string() + ": error: entry '" + _manifest.entry +
+            "' escapes source_dir"));
+  std::error_code entry_ec;
+  if (!std::filesystem::is_regular_file(entry_norm, entry_ec))
+    return std::unexpected(fail(pcode::entry_not_found,
+                                entry_norm.string() +
+                                    ": error: entry is not an existing "
+                                    "regular file"));
 
   _modules.clear();
   module top;
@@ -149,6 +233,13 @@ std::expected<void, project_error> project::scan() {
       continue;
     if (entry.path().extension() != config::pit_extensions[0])
       continue;
+    // A collected .pit symlink must also resolve inside source_dir.
+    const auto canon_file = resolve_path(entry.path());
+    if (!canon_file || !contained_in(*canon_file, *canon_src))
+      return std::unexpected(
+          fail(pcode::manifest_invalid,
+               entry.path().string() +
+                   ": error: source file escapes source_dir"));
     source_file file;
     file.path = entry.path();
     file.type = source_file_type::pit;
@@ -158,19 +249,6 @@ std::expected<void, project_error> project::scan() {
   std::ranges::sort(top.files, [](const source_file &a, const source_file &b) {
     return a.path.string() < b.path.string();
   });
-
-  const file_path entry_norm = entry_path();
-  if (!contained_in(absolute_norm(entry_norm), absolute_norm(src_dir)))
-    return std::unexpected(fail(
-        pcode::manifest_invalid,
-        _manifest_path.string() + ": error: entry '" + _manifest.entry +
-            "' escapes source_dir"));
-  std::error_code entry_ec;
-  if (!std::filesystem::is_regular_file(entry_norm, entry_ec))
-    return std::unexpected(fail(pcode::entry_not_found,
-                                entry_norm.string() +
-                                    ": error: entry is not an existing "
-                                    "regular file"));
 
   _modules.push_back(std::move(top));
   _scanned = true;
