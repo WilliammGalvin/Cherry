@@ -1241,6 +1241,150 @@ int test_extern_print_stdout() {  cherry_test::counter c;
   return cherry_test::report("driver-print");
 }
 
+struct held_source {
+  std::string text;
+  std::vector<common::lexing::token> tokens;
+  pit::parse::parse_result parsed;
+};
+
+held_source make_held(std::string text) {
+  held_source h;
+  h.text = std::move(text);
+  common::io::source_info info{std::string_view{}, h.text};
+  pit::lex::lexer lx(0, info);
+  if (!lx.lex()) {
+    h.parsed = std::unexpected(pit::parse::parse_error{"lex failed", 0, 1, 1});
+    return h;
+  }
+  h.tokens = lx.tokens();
+  pit::parse::parser parser(
+      std::span<const common::lexing::token>(h.tokens.data(), h.tokens.size()),
+      h.text);
+  h.parsed = parser.parse();
+  return h;
+}
+
+int test_visibility_const_return() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  auto analyze_texts =
+      [](std::vector<std::string> texts)
+      -> std::expected<void, std::vector<std::string>> {
+    std::vector<held_source> held;
+    held.reserve(texts.size());
+    for (auto &t : texts)
+      held.push_back(make_held(std::move(t)));
+    std::vector<pit::driver::sema_unit> units;
+    units.reserve(held.size());
+    for (std::size_t i = 0; i < held.size(); ++i) {
+      if (!held[i].parsed.has_value())
+        return std::unexpected(std::vector<std::string>{"parse failed"});
+      units.push_back(pit::driver::sema_unit{&*held[i].parsed, held[i].tokens,
+                                             held[i].text, "unit.pit"});
+    }
+    return pit::driver::analyze_all(units);
+  };
+
+  auto expect_ok = [&](std::vector<std::string> texts, const char *name) {
+    auto res = analyze_texts(std::move(texts));
+    CHERRY_CHECK_MSG(res.has_value(), name);
+    if (!res.has_value()) {
+      for (const auto &msg : res.error())
+        std::fprintf(stderr, "  %s\n", msg.c_str());
+    }
+  };
+  auto expect_fail = [&](std::vector<std::string> texts,
+                         std::string_view needle) {
+    auto res = analyze_texts(std::move(texts));
+    if (res.has_value()) {
+      CHERRY_CHECK_MSG(false, needle);
+      return;
+    }
+    bool found = false;
+    for (const auto &msg : res.error()) {
+      if (msg.find(needle) != std::string::npos)
+        found = true;
+    }
+    CHERRY_CHECK_MSG(found, needle);
+  };
+
+  // --- file visibility across units (helper first, caller second) ---
+  const char *kCallHidden = "fn main(): i32 { return hidden(); }\n";
+  expect_fail({"private { fn hidden(): i32 { return 7; } }\n", kCallHidden},
+              "is private to another file");
+  expect_fail({"fn hidden(): i32 { return 7; }\n", kCallHidden},
+              "is private to another file");
+  expect_ok({"public { fn hidden(): i32 { return 7; } }\n", kCallHidden},
+            "public-block fn");
+  expect_ok({"public fn hidden(): i32 { return 7; }\n", kCallHidden},
+            "lone-public fn");
+
+  expect_fail({"private { struct S { x: i32; } }\n",
+               "fn f(S s): i32 { return s.x; }\n"},
+              "is private to another file");
+  expect_ok({"public { struct S { x: i32; } }\n",
+             "fn f(S s): i32 { return s.x; }\n"},
+            "public struct");
+
+  expect_fail({"private { const K: i32 = 3; }\n",
+               "fn f(): i32 { return K; }\n"},
+              "is private to another file");
+
+  // Impl member visibility at external call sites.
+  expect_fail({"public { struct S { x: i32; } "
+               "impl S { fn secret(self): i32 { return self.x; } } }\n",
+               "fn f(S s): i32 { return s.secret(); }\n"},
+              "method 'secret' is private");
+  expect_ok({"public { struct S { x: i32; } "
+             "impl S { public { fn secret(self): i32 { return self.x; } } } }\n",
+             "fn f(S s): i32 { return s.secret(); }\n"},
+            "public impl method");
+  // Same-file private members stay callable.
+  expect_ok({"struct S { x: i32; } "
+             "impl S { fn secret(self): i32 { return self.x; } }\n"
+             "fn f(S s): i32 { return s.secret(); }\n"},
+            "same-file private method");
+  expect_ok({"private { fn h(): i32 { return 1; } }\n"
+             "fn f(): i32 { return h(); }\n"},
+            "same-file private fn");
+
+  // --- const locals ---
+  expect_fail({"fn f(): i32 { const i32 x = 2; x = 3; return x; }\n"},
+              "cannot assign to constant");
+  expect_fail({"fn f(): i32 { const i32 x = 2; x += 1; return x; }\n"},
+              "cannot assign to constant");
+  expect_fail({"fn f(): i32 { const i32 x = 2; *i32 p = &x; return *p; }\n"},
+              "cannot take the address of const");
+  expect_ok({"fn f(): i32 { let x = 2; x = 3; return x; }\n"}, "let assign");
+  expect_ok({"fn f(): i32 { i32 x = 2; x = 3; return x; }\n"}, "var assign");
+  expect_ok({"fn f(): i32 { i32 x = 2; *i32 p = &x; return *p; }\n"},
+            "address of mutable");
+
+  // --- missing return ---
+  expect_fail({"fn f(): i32 { }\n"}, "missing a return value");
+  expect_fail({"fn f(): !i32 { }\n"}, "missing a return value");
+  expect_fail({"fn f(): ?i32 { }\n"}, "missing a return value");
+  expect_ok({"fn f(): void { }\n"}, "void fallthrough");
+  expect_ok({"fn f(): !void { }\n"}, "!void fallthrough");
+  expect_ok({"fn f(): i32 { if (true) { return 1; } else { return 2; } }\n"},
+            "if/else both return");
+  expect_ok({"fn f(): i32 { if (true) { return 1; } return 2; }\n"},
+            "if plus trailing return");
+  expect_fail({"fn f(): i32 { if (true) { return 1; } }\n"},
+              "missing a return value");
+  expect_ok({"fn f(): i32 { while (true) { return 5; } }\n"},
+            "while(true) returns");
+  expect_ok({"fn f(b: bool): i32 { while (true) { if (b) { return 1; } "
+             "return 2; } }\n"},
+            "while(true) branch returns");
+  expect_fail({"fn f(b: bool): i32 { while (b) { return 1; } }\n"},
+              "missing a return value");
+  expect_ok({"fn f(): i32 { { return 1; } }\n"}, "nested block returns");
+
+  return cherry_test::report("driver-visibility-const-return");
+}
+
 int test_import_runs() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -1249,11 +1393,12 @@ int test_import_runs() {
   std::filesystem::create_directories(dir);
 
   // Two files: helper defines `answer`, main imports it via @import.
-  // Uses the module-qualifier fallback (`helper.answer()`).
+  // Uses the module-qualifier fallback (`helper.answer()`). `answer`
+  // is lone-`public`: cross-file calls require public visibility.
   const auto helper_path = dir / "imp_helper.pit";
   {
     std::ofstream out(helper_path, std::ios::binary | std::ios::trunc);
-    out << "fn answer(): i32 { return 42; }\n";
+    out << "public fn answer(): i32 { return 42; }\n";
   }
   const auto main_path = dir / "imp_main.pit";
   {
@@ -1431,6 +1576,7 @@ int main() {
   failures += test_stop_after_stages();
   failures += test_extern_print_stdout();
   failures += test_import_runs();
+  failures += test_visibility_const_return();
   failures += test_generic_fn_runs();
   failures += test_generic_method_runs();
   failures += test_while_let_runs();

@@ -567,6 +567,81 @@ int test_cast_and_ptr_expr() {
       "public { fn f(): void {} } private { fn g(): void {} }", held, info);
   CHERRY_CHECK(one_each.has_value());
 
+  // Visibility is recorded: public{}/lone public stamp flag::is_public,
+  // private{}/lone private/bare declarations do not.
+  auto first_fn_public = [&](std::string_view text) -> std::optional<bool> {
+    auto r = parse_text(text, held, info);
+    if (!r)
+      return std::nullopt;
+    for (pit::ast::node_id n : r->items()) {
+      if (r->tag(n) == pit::ast::node_tag::fn_decl)
+        return (r->flags(n) & pit::ast::flag::is_public) != 0;
+    }
+    return std::nullopt;
+  };
+  CHERRY_CHECK(first_fn_public("public { fn f(): void {} }").value_or(false));
+  CHERRY_CHECK(first_fn_public("public fn f(): void {}").value_or(false));
+  CHERRY_CHECK(!first_fn_public("private { fn f(): void {} }").value_or(true));
+  CHERRY_CHECK(!first_fn_public("private fn f(): void {}").value_or(true));
+  CHERRY_CHECK(!first_fn_public("fn f(): void {}").value_or(true));
+
+  // Impl sub-blocks stamp their methods the same way (bare = private).
+  auto impl_res = parse_text(
+      "struct S { x: i32; } "
+      "impl S { fn bare(self): i32 { return 0; } "
+      "public { fn open(self): i32 { return 1; } } "
+      "private { fn shut(self): i32 { return 2; } } }",
+      held, info);
+  CHERRY_CHECK(impl_res.has_value());
+  if (impl_res) {
+    for (pit::ast::node_id n : impl_res->items()) {
+      if (impl_res->tag(n) != pit::ast::node_tag::impl_decl)
+        continue;
+      const auto ie =
+          impl_res->extra<pit::ast::impl_extra>(impl_res->lhs_extra(n));
+      const auto methods = impl_res->range<pit::ast::node_id>(ie.methods);
+      CHERRY_CHECK(methods.size() == 3);
+      if (methods.size() == 3) {
+        const auto pub = [&](pit::ast::node_id m) {
+          return (impl_res->flags(m) & pit::ast::flag::is_public) != 0;
+        };
+        CHERRY_CHECK(!pub(methods[0])); // bare
+        CHERRY_CHECK(pub(methods[1]));  // public { }
+        CHERRY_CHECK(!pub(methods[2])); // private { }
+      }
+    }
+  }
+
+  // Nested visibility scopes and duplicate prefixes are parse errors.
+  CHERRY_CHECK(!parse_text("private { public { fn f(): void {} } }", held,
+                           info)
+                    .has_value());
+  CHERRY_CHECK(!parse_text("public { private { fn f(): void {} } }", held,
+                           info)
+                    .has_value());
+  CHERRY_CHECK(!parse_text("public { public fn f(): void {} }", held, info)
+                    .has_value());
+  CHERRY_CHECK(
+      !parse_text("public public fn f(): void {}", held, info).has_value());
+  CHERRY_CHECK(
+      !parse_text("public private fn f(): void {}", held, info).has_value());
+  CHERRY_CHECK(
+      !parse_text("private private fn f(): void {}", held, info).has_value());
+  CHERRY_CHECK(!parse_text("struct S { x: i32; } impl S { public { private { "
+                           "fn m(self): i32 { return 0; } } } }",
+                           held, info)
+                    .has_value());
+
+  // Lowercase type names scan as generics in static-base position
+  // (`vector<string_view>.new()`), while `a < b > (c)` stays a comparison.
+  CHERRY_CHECK(parse_text("fn f(): void { let v = vector<string_view>.new(); }",
+                          held, info)
+                   .has_value());
+  CHERRY_CHECK(parse_text("fn f(a: i32, b: i32, c: i32): bool { "
+                          "return a < b > (c); }",
+                          held, info)
+                   .has_value());
+
   // New-style `name: Type` parameters alongside legacy `Type name`.
   auto np = parse_text("fn f(a: i32, b: T): void { }", held, info);
   CHERRY_CHECK(np.has_value());

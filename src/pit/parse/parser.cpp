@@ -170,15 +170,22 @@ parse_result parser::parse() {
   }
 }
 
-ast::node_id parser::parse_top_level() {
+ast::node_id parser::parse_top_level(visibility ctx, bool prefixed) {
   const depth_guard guard{*this};
   (void)guard;
-  // `public { ... }` groups declarations without introducing a scope.
-  // `private { ... }` is the explicit spelling of the default: without a
-  // scope the declarations are file-private. Visibility is not enforced
-  // yet, so both flatten identically; the blocks are documentation.
-  if ((check(token_type::kw_public) || check(token_type::kw_private)) &&
-      peek_type(1) == token_type::left_brace) {
+  // `public { ... }` groups declarations without introducing a scope;
+  // declarations inside (or after a lone `public`) are stamped with
+  // flag::is_public. `private { ... }` / lone `private` is the explicit
+  // spelling of the default: file-private, no flag. Visibility blocks
+  // flatten to top-level declarations but may not nest, and a lone
+  // prefix may not be repeated or combined with a block.
+  const bool vis_token =
+      check(token_type::kw_public) || check(token_type::kw_private);
+  if (vis_token && prefixed)
+    fail("duplicate visibility prefix");
+  if (vis_token && ctx != visibility::none)
+    fail("visibility scopes cannot be nested");
+  if (vis_token && peek_type(1) == token_type::left_brace) {
     const bool is_public = check(token_type::kw_public);
     if (is_public && saw_public_block_)
       fail("multiple 'public' scopes in one file (only one allowed)");
@@ -190,10 +197,15 @@ ast::node_id parser::parse_top_level() {
       saw_private_block_ = true;
     advance();
     advance(); // '{'
+    const visibility inner_ctx =
+        is_public ? visibility::public_ : visibility::private_;
     while (!check(token_type::right_brace) && !at_end()) {
-      const auto inner = parse_top_level();
-      if (inner != ast::node_id::none)
+      const auto inner = parse_top_level(inner_ctx);
+      if (inner != ast::node_id::none) {
+        if (is_public)
+          tree_.add_flags(inner, ast::flag::is_public);
         tree_.add_root(inner);
+      }
     }
     expect(token_type::right_brace,
            is_public ? "'}' to close public block"
@@ -201,12 +213,15 @@ ast::node_id parser::parse_top_level() {
     return ast::node_id::none;
   }
   if (check(token_type::kw_public)) {
-    advance(); // lone `public`: visibility is not enforced yet
-    return parse_top_level();
+    advance(); // lone `public`
+    const auto node = parse_top_level(visibility::public_, true);
+    if (node != ast::node_id::none)
+      tree_.add_flags(node, ast::flag::is_public);
+    return node;
   }
   if (check(token_type::kw_private)) {
-    advance(); // lone `private`: the default, not enforced yet
-    return parse_top_level();
+    advance(); // lone `private`: the explicit file-private default
+    return parse_top_level(visibility::private_, true);
   }
   if (check(token_type::kw_extern) &&
       peek_type(1) == token_type::left_brace) {
@@ -214,6 +229,8 @@ ast::node_id parser::parse_top_level() {
     advance(); // '{'
     while (!check(token_type::right_brace) && !at_end()) {
       const auto inner = parse_extern_fn();
+      if (ctx == visibility::public_)
+        tree_.add_flags(inner, ast::flag::is_public);
       tree_.add_root(inner);
     }
     expect(token_type::right_brace, "'}' to close extern block");
@@ -468,15 +485,22 @@ ast::node_id parser::parse_impl_decl() {
 
   const auto mark = scratch_.size();
   while (!check(token_type::right_brace) && !at_end()) {
-    // Std methods group under `public { ... }` (or `private { ... }`);
-    // visibility is accepted and ignored for now.
+    // Methods group under `public { ... }` (or `private { ... }`); the
+    // sub-block stamps flag::is_public on its methods (bare methods and
+    // `private {}` methods stay file-private). Nesting a visibility
+    // block inside a sub-block fails in parse_method_decl ("expected
+    // 'fn'"), matching the top-level nesting rule.
     if ((check(token_type::kw_public) || check(token_type::kw_private)) &&
         peek_type(1) == token_type::left_brace) {
       const bool is_public = check(token_type::kw_public);
       advance(); // 'public' / 'private'
       advance(); // '{'
-      while (!check(token_type::right_brace) && !at_end())
-        scratch_.push_back(parse_method_decl());
+      while (!check(token_type::right_brace) && !at_end()) {
+        const auto method = parse_method_decl();
+        if (is_public)
+          tree_.add_flags(method, ast::flag::is_public);
+        scratch_.push_back(method);
+      }
       expect(token_type::right_brace, is_public ? "'}' to close public block"
                                                 : "'}' to close private block");
       continue;
@@ -790,14 +814,17 @@ bool parser::is_type_start_token(std::uint32_t i) const noexcept {
   }
 }
 
-std::optional<std::uint32_t>
-parser::scan_generic_end(std::uint32_t i) const noexcept {
+std::optional<std::uint32_t> parser::scan_generic_end(
+    std::uint32_t i, bool require_type_start) const noexcept {
   if (peek_type(i) != token_type::less)
     return std::nullopt;
   // The first type argument must start like a type: a capitalized or
   // builtin identifier, or a `*`/`?`/`!` prefix. Anything else makes
   // the `<...>` a comparison (`a < b > (c)`, not a generic call).
-  if (!is_type_start_token(i + 1))
+  // Callers that require `.` or `{` after the closing `>` cannot be
+  // looking at a comparison, so they skip this check (lowercase type
+  // names like `string_view` are common in the stdlib).
+  if (require_type_start && !is_type_start_token(i + 1))
     return std::nullopt;
   int depth = 0;
   while (true) {
@@ -832,7 +859,7 @@ bool parser::starts_struct_literal() const noexcept {
   if (!check(token_type::identifier))
     return false;
 
-  const auto after = scan_generic_end(1);
+  const auto after = scan_generic_end(1, false);
   const std::uint32_t i = after.value_or(1);
   if (peek_type(i) != token_type::left_brace)
     return false;
@@ -1199,7 +1226,7 @@ ast::node_id parser::parse_postfix() {
     // A `Name<...>.` prefix is a static (type) base, not a comparison:
     // `V<T>.new()` must not parse as `V < T`.
     if (fresh_ident && check(token_type::less)) {
-      if (const auto after = scan_generic_end(0);
+      if (const auto after = scan_generic_end(0, false);
           after.has_value() && peek_type(*after) == token_type::dot) {
         const auto name_tok = tree_.main_token(expr);
         ast::node_id base = tree_.add(ast::node_tag::type_name, name_tok);
