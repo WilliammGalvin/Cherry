@@ -2,7 +2,7 @@
 
 #include <expected>
 #include <filesystem>
-#include <orchard/dot/load.hpp>
+#include <orchard/dot/pipeline.hpp>
 #include <orchard/project/manifest.hpp>
 #include <orchard/project/module.hpp>
 #include <string>
@@ -41,6 +41,11 @@ public:
   file_path entry_path() const { return _root / _manifest.source_dir / _manifest.entry; }
   const std::vector<module> &modules() const { return _modules; }
 
+  // Rendered pipeline diagnostics from the last failed manifest load
+  // (empty when the last scan succeeded or failed before manifest loading;
+  // mirrors the returned project_error message for load failures).
+  const std::string &last_error_detail() const { return _last_error_detail; }
+
   bool scanned() const { return _scanned; }
 
 private:
@@ -49,6 +54,7 @@ private:
   project_manifest _manifest;
   file_path _manifest_path;
   std::vector<module> _modules;
+  std::string _last_error_detail;
   bool _scanned{false};
 
   [[nodiscard]] std::expected<file_path, project_error>

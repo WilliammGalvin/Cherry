@@ -1,3 +1,4 @@
+@orchard
 # Print demo: single-file C interop via extern fn.
 project = "print_hello";
 version = "0.1.0";

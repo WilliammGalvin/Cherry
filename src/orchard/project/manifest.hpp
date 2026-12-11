@@ -2,6 +2,8 @@
 
 #include <orchard/dot/model/convert.hpp>
 #include <filesystem>
+#include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -56,14 +58,8 @@ inline bool valid_relative_path(std::string_view text) {
   return !escapes_root(std::filesystem::path(text).lexically_normal());
 }
 
-} // namespace detail
-
-inline dot::convert_result<project_manifest>
-from_value(dot::tag<project_manifest>, const dot::value &v) {
-  using dot::from_value;
-  using dot::tag;
-  project_manifest m;
-  dot::table_reader reader(v);
+inline void read_manifest_fields(dot::table_reader &reader,
+                                 project_manifest &m) {
   reader.allow_unknown();
   reader.required("project", m.project);
   reader.optional("version", m.version);
@@ -75,37 +71,66 @@ from_value(dot::tag<project_manifest>, const dot::value &v) {
   reader.optional("author", author_single);
   reader.optional("authors", authors_list);
   if (!author_single.empty())
-    m.authors.push_back(author_single);
-  m.authors.insert(m.authors.end(), authors_list.begin(), authors_list.end());
+    m.authors.push_back(std::move(author_single));
+  m.authors.insert(m.authors.end(),
+                   std::make_move_iterator(authors_list.begin()),
+                   std::make_move_iterator(authors_list.end()));
+}
 
+// Scalar validation: the dotorchard reader and the @orchard schema check
+// presence, type, and length only, so reject escaping/pathological values
+// here, at their source spans. Shared by from_value/from_value_all.
+inline std::optional<dot::diagnostic>
+validate_manifest(const project_manifest &ok, const dot::value &v) {
+  if (!valid_project_name(ok.project)) {
+    return dot::make_error(
+        dot::diag_code::out_of_range, value_span(v, "project"),
+        "invalid project name '" + ok.project +
+            "': must be a non-empty single path component (no '/', '\\', "
+            "'.' or '..')");
+  }
+  if (!valid_relative_path(ok.source_dir)) {
+    return dot::make_error(
+        dot::diag_code::out_of_range, value_span(v, "source_dir"),
+        "invalid source_dir '" + ok.source_dir +
+            "': must be a non-empty relative path contained in the "
+            "project root");
+  }
+  if (!valid_relative_path(ok.entry) ||
+      std::filesystem::path(ok.entry).lexically_normal() == ".") {
+    return dot::make_error(
+        dot::diag_code::out_of_range, value_span(v, "entry"),
+        "invalid entry '" + ok.entry +
+            "': must be a non-empty relative path inside source_dir");
+  }
+  return std::nullopt;
+}
+
+} // namespace detail
+
+inline dot::convert_result<project_manifest>
+from_value(dot::tag<project_manifest>, const dot::value &v) {
+  project_manifest m;
+  dot::table_reader reader(v);
+  detail::read_manifest_fields(reader, m);
   auto result = reader.finish(std::move(m));
   if (!result)
     return std::unexpected(std::move(result.error()));
+  if (auto diag = detail::validate_manifest(*result, v))
+    return std::unexpected(std::move(*diag));
+  return std::move(*result);
+}
 
-  // Scalar validation: the dotorchard reader checks presence and type
-  // only, so reject empty/escaping values here, at their source spans.
-  const project_manifest &ok = *result;
-  if (!detail::valid_project_name(ok.project)) {
-    return std::unexpected(dot::make_error(
-        dot::diag_code::out_of_range, detail::value_span(v, "project"),
-        "invalid project name '" + ok.project +
-            "': must be a non-empty single path component (no '/', '\\', "
-            "'.' or '..')"));
-  }
-  if (!detail::valid_relative_path(ok.source_dir)) {
-    return std::unexpected(dot::make_error(
-        dot::diag_code::out_of_range, detail::value_span(v, "source_dir"),
-        "invalid source_dir '" + ok.source_dir +
-            "': must be a non-empty relative path contained in the "
-            "project root"));
-  }
-  if (!detail::valid_relative_path(ok.entry) ||
-      std::filesystem::path(ok.entry).lexically_normal() == ".") {
-    return std::unexpected(dot::make_error(
-        dot::diag_code::out_of_range, detail::value_span(v, "entry"),
-        "invalid entry '" + ok.entry +
-            "': must be a non-empty relative path inside source_dir"));
-  }
+inline dot::convert_result_all<project_manifest>
+from_value_all(dot::tag<project_manifest>, const dot::value &v) {
+  project_manifest m;
+  dot::table_reader reader(v);
+  detail::read_manifest_fields(reader, m);
+  auto result = reader.finish_all(std::move(m));
+  if (!result)
+    return std::unexpected(std::move(result.error()));
+  if (auto diag = detail::validate_manifest(*result, v))
+    return std::unexpected(dot::diagnostics{std::move(*diag)});
   return std::move(*result);
 }
 

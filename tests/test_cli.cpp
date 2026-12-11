@@ -240,14 +240,14 @@ int test_manifest_diagnostics() {
     const char *needle;
   };
   const case_t cases[] = {
-      {"empty-project", "project = \"\";\nentry = \"main.pit\";\n", "project"},
-      {"escape-project", "project = \"../x\";\nentry = \"main.pit\";\n",
+      {"empty-project", "@orchard\nproject = \"\";\nentry = \"main.pit\";\n", "project"},
+      {"escape-project", "@orchard\nproject = \"../x\";\nentry = \"main.pit\";\n",
        "project"},
-      {"abs-project", "project = \"/tmp/abs\";\nentry = \"main.pit\";\n",
+      {"abs-project", "@orchard\nproject = \"/tmp/abs\";\nentry = \"main.pit\";\n",
        "project"},
-      {"empty-entry", "project = \"s\";\nentry = \"\";\n", "entry"},
+      {"empty-entry", "@orchard\nproject = \"s\";\nentry = \"\";\n", "entry"},
       {"escape-source-dir",
-       "project = \"s\";\nsource_dir = \"../\";\nentry = \"main.pit\";\n",
+       "@orchard\nproject = \"s\";\nsource_dir = \"../\";\nentry = \"main.pit\";\n",
        "source_dir"},
   };
   for (const auto &tc : cases) {
@@ -266,7 +266,7 @@ int test_manifest_diagnostics() {
   // Entry naming a directory: stderr diagnostic naming the entry path.
   {
     const auto root = make_temp_project(
-        "dir-entry", "project = \"s\";\nentry = \"subdir\";\n");
+        "dir-entry", "@orchard\nproject = \"s\";\nentry = \"subdir\";\n");
     std::filesystem::create_directories(root / "src" / "subdir");
     std::ostringstream out, err;
     CHERRY_CHECK(invoke(out, err, {"orchard", "check", root.string().c_str()}) ==
@@ -278,7 +278,7 @@ int test_manifest_diagnostics() {
   // Build reports the same class of failure on stderr with exit 2.
   {
     const auto root = make_temp_project(
-        "empty-project-build", "project = \"\";\nentry = \"main.pit\";\n");
+        "empty-project-build", "@orchard\nproject = \"\";\nentry = \"main.pit\";\n");
     std::ostringstream out, err;
     CHERRY_CHECK(invoke(out, err, {"orchard", "build", root.string().c_str()}) ==
                  2);
@@ -302,7 +302,7 @@ int test_freshness() {
   cherry_test::active = &c;
 
   const auto root = make_temp_project(
-      "fresh1", "project = \"freshapp\";\nentry = \"main.pit\";\n");
+      "fresh1", "@orchard\nproject = \"freshapp\";\nentry = \"main.pit\";\n");
   const auto exe = root / "build" / "freshapp";
   const auto stamp = std::filesystem::path(exe.string() + ".stamp");
   const auto run_build = [&](std::initializer_list<const char *> args) {
@@ -406,7 +406,7 @@ int test_artifact_naming() {
   cherry_test::active = &c;
 
   const auto root = make_temp_project(
-      "naming1", "project = \"nameapp\";\nentry = \"main.pit\";\n");
+      "naming1", "@orchard\nproject = \"nameapp\";\nentry = \"main.pit\";\n");
   const auto build_dir = root / "build";
   const std::string root_str = root.string();
   const auto build = [&](std::initializer_list<const char *> args) {
@@ -466,7 +466,7 @@ int test_run_plumbing() {
   // Non-zero child exit codes forward through `orchard run`.
   {
     const auto root = make_temp_project(
-        "run42", "project = \"runapp\";\nentry = \"main.pit\";\n");
+        "run42", "@orchard\nproject = \"runapp\";\nentry = \"main.pit\";\n");
     write_file(root / "src" / "main.pit",
                "fn main(): i32 { return 42; }\n");
     std::ostringstream out, err;
@@ -477,7 +477,7 @@ int test_run_plumbing() {
   // Signal death forwards as 128 + signo (SIGSEGV -> 139).
   {
     const auto root = make_temp_project(
-        "runsegv", "project = \"segvapp\";\nentry = \"main.pit\";\n");
+        "runsegv", "@orchard\nproject = \"segvapp\";\nentry = \"main.pit\";\n");
     write_file(root / "src" / "main.pit",
                "extern fn raise(i32 sig): i32;\nfn main(): i32 { "
                "raise(11); return 0; }\n");
@@ -490,7 +490,7 @@ int test_run_plumbing() {
   // exit 2 with a stderr message, not a node stack trace.
   if (std::system("node --version >/dev/null 2>&1") == 0) {
     const auto root = make_temp_project(
-        "runwlink", "project = \"wlinkapp\";\nentry = \"main.pit\";\n");
+        "runwlink", "@orchard\nproject = \"wlinkapp\";\nentry = \"main.pit\";\n");
     write_file(root / "src" / "main.pit",
                "extern fn malloc(i32 n): *u8;\nfn main(): i32 { *u8 p = "
                "malloc(4); return 0; }\n");

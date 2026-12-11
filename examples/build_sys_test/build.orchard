@@ -1,3 +1,4 @@
+@orchard
 # Test project for the orchard build system (dot.orchard syntax).
 project = "HelloWorld";
 version = "0.0.1";

@@ -1,0 +1,28 @@
+# Schema for orchard `build.orchard` project manifests.
+# Documents carry the `@orchard` directive; orchard::project resolves it to
+# this schema (embedded at configure time, see build_schema_embedded.hpp.in).
+# Unknown top-level keys are allowed to preserve historical leniency.
+
+project: string {
+  min_length = 1;
+}
+
+version: string? {
+  default = "0.0.1";
+}
+
+source_dir: string? {
+  default = "src";
+}
+
+entry: string {
+  min_length = 1;
+}
+
+author: string?;
+
+authors: list? {
+  of = "string";
+}
+
+allow_unknown = true;

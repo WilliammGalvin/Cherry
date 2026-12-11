@@ -1,3 +1,4 @@
+@orchard
 # Standard library (dot.orchard manifest).
 # orchard.toml is legacy and not read by orchard::project.
 project = "std";

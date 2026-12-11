@@ -1,9 +1,14 @@
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
+#include <optional>
+#include <string_view>
 #include <orchard/config.hpp>
 #include <orchard/dot/base/diagnostic.hpp>
 #include <orchard/project/project.hpp>
 #include <system_error>
+
+#include "build_schema_embedded.hpp"
 
 namespace orchard {
 
@@ -32,6 +37,23 @@ bool contained_in(const std::filesystem::path &path,
   return true;
 }
 
+// Schema-validation and model-conversion failures mean the manifest content
+// is invalid; lexer/parser/directive-resolution failures mean it could not
+// be loaded at all.
+bool is_content_error(dot::diag_code code) {
+  switch (code) {
+  case dot::diag_code::type_mismatch:
+  case dot::diag_code::missing_key:
+  case dot::diag_code::unknown_key:
+  case dot::diag_code::out_of_range:
+  case dot::diag_code::not_one_of:
+  case dot::diag_code::duplicate_item:
+    return true;
+  default:
+    return false;
+  }
+}
+
 } // namespace
 
 std::expected<void, project_error> project::scan() {
@@ -41,6 +63,7 @@ std::expected<void, project_error> project::scan() {
   _manifest = project_manifest{};
   _manifest_path.clear();
   _map = dot::source_map{};
+  _last_error_detail.clear();
 
   if (!std::filesystem::exists(_root) ||
       !std::filesystem::is_directory(_root))
@@ -54,16 +77,46 @@ std::expected<void, project_error> project::scan() {
     return std::unexpected(manifest_res.error());
   _manifest_path = manifest_res.value();
 
-  auto doc = dot::load_path(_map, _manifest_path.string());
-  if (!doc)
-    return std::unexpected(fail(pcode::manifest_parse_error,
-                                dot::render(doc.error(), _map)));
+  // Rendered pipeline diagnostics land in both _last_error_detail and the
+  // returned project_error message; the CLI prints the message once.
+  auto fail_diag = [&](pcode kind, const dot::diagnostics &diags)
+      -> std::expected<void, project_error> {
+    _last_error_detail = dot::render_all(diags, _map);
+    return std::unexpected(fail(kind, _last_error_detail));
+  };
 
-  auto model = from_value(dot::tag<project_manifest>{}, *doc);
-  if (!model)
-    return std::unexpected(fail(pcode::manifest_invalid,
-                                dot::render(model.error(), _map)));
-  _manifest = std::move(*model);
+  // The manifest schema is owned by the tool and embedded at configure
+  // time (see build.schema.orchard): manifests opt in with `@orchard`
+  // instead of shipping a sibling build.schema.orchard per project.
+  auto schema_res = dot::parse_schema(_map, "<orchard:build-schema>",
+                                      std::string(project_schema::kText));
+  if (!schema_res)
+    return fail_diag(pcode::manifest_invalid, schema_res.error());
+
+  dot::custom_directive_resolver resolve =
+      [&](std::string_view tag, const dot::file_path & /*document*/)
+      -> std::expected<std::optional<dot::schema>, dot::diagnostics> {
+    if (tag == "orchard")
+      return *schema_res;
+    return std::nullopt;
+  };
+
+  auto model =
+      dot::load_model_all<project_manifest>(_map, _manifest_path, resolve);
+  if (!model) {
+    const dot::diagnostics &diags = model.error();
+    bool content = !diags.empty();
+    for (const auto &diag : diags)
+      content = content && is_content_error(diag.code);
+    return fail_diag(content ? pcode::manifest_invalid
+                             : pcode::manifest_parse_error,
+                     diags);
+  }
+  if (!model->warnings.empty()) {
+    const std::string text = dot::render_all(model->warnings, _map);
+    std::fputs(text.c_str(), stderr);
+  }
+  _manifest = std::move(model->model);
 
   const file_path src_dir = _root / _manifest.source_dir;
   if (!contained_in(absolute_norm(src_dir), absolute_norm(_root)))

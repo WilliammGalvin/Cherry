@@ -28,7 +28,7 @@ std::filesystem::path make_project(const char *name, std::string_view manifest,
 }
 
 constexpr std::string_view kValid =
-    "project = \"demo\";\nversion = \"0.1.0\";\nauthors = [\"Ada\"];\n"
+    "@orchard\nproject = \"demo\";\nversion = \"0.1.0\";\nauthors = [\"Ada\"];\n"
     "source_dir = \"src\";\nentry = \"main.pit\";\n";
 
 int test_scan_valid() {
@@ -58,7 +58,7 @@ int test_manifest_forms() {
 
   // Singular author + defaulted version/source_dir.
   const auto root =
-      make_project("singular", "project = \"s\";\nentry = \"main.pit\";\n"
+      make_project("singular", "@orchard\nproject = \"s\";\nentry = \"main.pit\";\n"
                                "author = \"Solo\";\n");
   orchard::project proj(root);
   CHERRY_CHECK(proj.scan().has_value());
@@ -68,16 +68,27 @@ int test_manifest_forms() {
     CHERRY_CHECK(proj.manifest().authors.size() == 1);
   }
 
+  // Unknown keys are allowed (schema allow_unknown).
+  const auto lenient = make_project(
+      "lenient", "@orchard\nproject = \"s\";\nentry = \"main.pit\";\n"
+                 "future_key = 42;\n");
+  orchard::project lenient_proj(lenient);
+  CHERRY_CHECK(lenient_proj.scan().has_value());
+
   // Missing entry is invalid.
   const auto bad =
-      make_project("bad", "project = \"s\";\n", true);
+      make_project("bad", "@orchard\nproject = \"s\";\n", true);
   orchard::project bad_proj(bad);
-  CHERRY_CHECK(!bad_proj.scan().has_value());
+  const auto bad_res = bad_proj.scan();
+  CHERRY_CHECK(!bad_res.has_value());
   CHERRY_CHECK(!bad_proj.scanned());
+  if (!bad_res)
+    CHERRY_CHECK(bad_res.error().kind ==
+                 orchard::project_error::code::manifest_invalid);
 
   // Unparseable manifest.
   const auto broken =
-      make_project("broken", "project = ;\nentry = \"main.pit\";\n", true);
+      make_project("broken", "@orchard\nproject = ;\nentry = \"main.pit\";\n", true);
   orchard::project broken_proj(broken);
   const auto broken_res = broken_proj.scan();
   CHERRY_CHECK(!broken_res.has_value());
@@ -90,6 +101,55 @@ int test_manifest_forms() {
   }
 
   return cherry_test::report("project-manifest");
+}
+
+int test_directive_required() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // No directive and no sibling build.schema.orchard: fail-closed.
+  const auto no_directive = make_project(
+      "no-directive", "project = \"s\";\nentry = \"main.pit\";\n", true);
+  orchard::project proj(no_directive);
+  const auto res = proj.scan();
+  CHERRY_CHECK(!res.has_value());
+  CHERRY_CHECK(!proj.scanned());
+  if (!res)
+    CHERRY_CHECK(res.error().kind ==
+                 orchard::project_error::code::manifest_parse_error);
+
+  // Unknown custom tag: the resolver declines it.
+  const auto unknown_tag = make_project(
+      "unknown-tag", "@frobnicate\nproject = \"s\";\nentry = \"main.pit\";\n",
+      true);
+  orchard::project tag_proj(unknown_tag);
+  CHERRY_CHECK(!tag_proj.scan().has_value());
+  CHERRY_CHECK(!tag_proj.scanned());
+
+  // Empty project name violates the schema min_length constraint.
+  const auto empty_name = make_project(
+      "empty-name", "@orchard\nproject = \"\";\nentry = \"main.pit\";\n",
+      true);
+  orchard::project empty_proj(empty_name);
+  const auto empty_res = empty_proj.scan();
+  CHERRY_CHECK(!empty_res.has_value());
+  if (!empty_res)
+    CHERRY_CHECK(empty_res.error().kind ==
+                 orchard::project_error::code::manifest_invalid);
+
+  // Wrong-typed version violates the schema (previously a conversion error).
+  const auto bad_version = make_project(
+      "bad-version",
+      "@orchard\nproject = \"s\";\nversion = 3;\nentry = \"main.pit\";\n",
+      true);
+  orchard::project version_proj(bad_version);
+  const auto version_res = version_proj.scan();
+  CHERRY_CHECK(!version_res.has_value());
+  if (!version_res)
+    CHERRY_CHECK(version_res.error().kind ==
+                 orchard::project_error::code::manifest_invalid);
+
+  return cherry_test::report("project-directive");
 }
 
 int test_missing_layout() {  cherry_test::counter c;
@@ -123,7 +183,7 @@ int test_missing_layout() {  cherry_test::counter c;
 
   // Manifest entry pointing at a file that does not exist.
   const auto bad_entry = make_project(
-      "bad-entry", "project = \"s\";\nentry = \"nope.pit\";\n", true);
+      "bad-entry", "@orchard\nproject = \"s\";\nentry = \"nope.pit\";\n", true);
   orchard::project bad_entry_proj(bad_entry);
   const auto bad_entry_res = bad_entry_proj.scan();
   CHERRY_CHECK(!bad_entry_res.has_value());
@@ -155,34 +215,35 @@ int test_manifest_validation() {
 
   using code = orchard::project_error::code;
   expect_scan_fail("empty-project",
-                   "project = \"\";\nentry = \"main.pit\";\n",
+                   "@orchard\nproject = \"\";\nentry = \"main.pit\";\n",
                    code::manifest_invalid, "project");
   expect_scan_fail("escape-project",
-                   "project = \"../x\";\nentry = \"main.pit\";\n",
+                   "@orchard\nproject = \"../x\";\nentry = \"main.pit\";\n",
                    code::manifest_invalid, "project");
   expect_scan_fail("abs-project",
-                   "project = \"/tmp/abs\";\nentry = \"main.pit\";\n",
+                   "@orchard\nproject = \"/tmp/abs\";\nentry = \"main.pit\";\n",
                    code::manifest_invalid, "project");
   expect_scan_fail("slash-project",
-                   "project = \"sub/app\";\nentry = \"main.pit\";\n",
+                   "@orchard\nproject = \"sub/app\";\nentry = \"main.pit\";\n",
                    code::manifest_invalid, "project");
-  expect_scan_fail("empty-entry", "project = \"s\";\nentry = \"\";\n",
+  expect_scan_fail("empty-entry",
+                   "@orchard\nproject = \"s\";\nentry = \"\";\n",
                    code::manifest_invalid, "entry");
   expect_scan_fail("escape-entry",
-                   "project = \"s\";\nentry = \"../outside.pit\";\n",
+                   "@orchard\nproject = \"s\";\nentry = \"../outside.pit\";\n",
                    code::manifest_invalid, "entry");
   expect_scan_fail("escape-source-dir",
-                   "project = \"s\";\nsource_dir = \"../\";\n"
+                   "@orchard\nproject = \"s\";\nsource_dir = \"../\";\n"
                    "entry = \"main.pit\";\n",
                    code::manifest_invalid, "source_dir");
   expect_scan_fail("abs-source-dir",
-                   "project = \"s\";\nsource_dir = \"/tmp\";\n"
+                   "@orchard\nproject = \"s\";\nsource_dir = \"/tmp\";\n"
                    "entry = \"main.pit\";\n",
                    code::manifest_invalid, "source_dir");
 
   // Entry naming a directory is not a regular file.
-  const auto dir_entry =
-      make_project("dir-entry", "project = \"s\";\nentry = \"subdir\";\n");
+  const auto dir_entry = make_project(
+      "dir-entry", "@orchard\nproject = \"s\";\nentry = \"subdir\";\n");
   std::error_code ec;
   std::filesystem::create_directories(dir_entry / "src" / "subdir");
   orchard::project dir_proj(dir_entry);
@@ -197,7 +258,7 @@ int test_manifest_validation() {
   // Unknown keys stay allowed (forward compatibility).
   const auto unknown = make_project(
       "unknown-key",
-      "project = \"s\";\nentry = \"main.pit\";\nfuture_key = 1;\n");
+      "@orchard\nproject = \"s\";\nentry = \"main.pit\";\nfuture_key = 1;\n");
   orchard::project unknown_proj(unknown);
   CHERRY_CHECK(unknown_proj.scan().has_value());
 
@@ -215,7 +276,7 @@ int test_rescan_state() {
 
   // Break the manifest and rescan: stale scanned state must not survive.
   write_file(root / "build.orchard",
-             "project = \"\";\nentry = \"main.pit\";\n");
+             "@orchard\nproject = \"\";\nentry = \"main.pit\";\n");
   CHERRY_CHECK(!proj.scan().has_value());
   CHERRY_CHECK(!proj.scanned());
   CHERRY_CHECK(proj.modules().empty());
@@ -235,6 +296,7 @@ int main() {
   int failures = 0;
   failures += test_scan_valid();
   failures += test_manifest_forms();
+  failures += test_directive_required();
   failures += test_missing_layout();
   failures += test_manifest_validation();
   failures += test_rescan_state();

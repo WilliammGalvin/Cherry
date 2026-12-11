@@ -1,0 +1,15 @@
+#pragma once
+
+#include <string_view>
+
+// Embedded copy of build.schema.orchard, generated at configure time from
+// src/orchard/project/build.schema.orchard (the canonical source). The
+// `@orchard` directive resolver in project.cpp parses this text, so the
+// tool carries its manifest schema instead of requiring a sibling
+// build.schema.orchard next to every user project.
+
+namespace orchard::project_schema {
+
+inline constexpr std::string_view kText = R"orchard(@ORCHARD_BUILD_SCHEMA_TEXT@)orchard";
+
+} // namespace orchard::project_schema
