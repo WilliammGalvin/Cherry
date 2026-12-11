@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <string>
 
 namespace {
 
@@ -78,7 +79,15 @@ int test_manifest_forms() {
   const auto broken =
       make_project("broken", "project = ;\nentry = \"main.pit\";\n", true);
   orchard::project broken_proj(broken);
-  CHERRY_CHECK(!broken_proj.scan().has_value());
+  const auto broken_res = broken_proj.scan();
+  CHERRY_CHECK(!broken_res.has_value());
+  if (!broken_res) {
+    CHERRY_CHECK(broken_res.error().kind ==
+                 orchard::project_error::code::manifest_parse_error);
+    // The rendered diagnostic names the manifest file.
+    CHERRY_CHECK(broken_res.error().message.find("build.orchard") !=
+                 std::string::npos);
+  }
 
   return cherry_test::report("project-manifest");
 }
@@ -96,7 +105,8 @@ int test_missing_layout() {  cherry_test::counter c;
   const auto empty_res = empty.scan();
   CHERRY_CHECK(!empty_res.has_value());
   if (!empty_res)
-    CHERRY_CHECK(empty_res.error() == orchard::project_error::manifest_not_found);
+    CHERRY_CHECK(empty_res.error().kind ==
+                 orchard::project_error::code::manifest_not_found);
 
   // Manifest present but src dir missing.
   const auto no_src = make_project("no-src", kValid, false);
@@ -118,9 +128,105 @@ int test_missing_layout() {  cherry_test::counter c;
   const auto bad_entry_res = bad_entry_proj.scan();
   CHERRY_CHECK(!bad_entry_res.has_value());
   if (!bad_entry_res)
-    CHERRY_CHECK(bad_entry_res.error() == orchard::project_error::entry_not_found);
+    CHERRY_CHECK(bad_entry_res.error().kind ==
+                 orchard::project_error::code::entry_not_found);
 
   return cherry_test::report("project-layout");
+}
+
+void expect_scan_fail(const char *name, std::string_view manifest,
+                      orchard::project_error::code kind,
+                      std::string_view needle) {
+  const auto root = make_project(name, manifest);
+  orchard::project proj(root);
+  const auto res = proj.scan();
+  CHERRY_CHECK(!res.has_value());
+  CHERRY_CHECK(!proj.scanned());
+  if (!res) {
+    CHERRY_CHECK(res.error().kind == kind);
+    CHERRY_CHECK(!res.error().message.empty());
+    CHERRY_CHECK(res.error().message.find(needle) != std::string::npos);
+  }
+}
+
+int test_manifest_validation() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  using code = orchard::project_error::code;
+  expect_scan_fail("empty-project",
+                   "project = \"\";\nentry = \"main.pit\";\n",
+                   code::manifest_invalid, "project");
+  expect_scan_fail("escape-project",
+                   "project = \"../x\";\nentry = \"main.pit\";\n",
+                   code::manifest_invalid, "project");
+  expect_scan_fail("abs-project",
+                   "project = \"/tmp/abs\";\nentry = \"main.pit\";\n",
+                   code::manifest_invalid, "project");
+  expect_scan_fail("slash-project",
+                   "project = \"sub/app\";\nentry = \"main.pit\";\n",
+                   code::manifest_invalid, "project");
+  expect_scan_fail("empty-entry", "project = \"s\";\nentry = \"\";\n",
+                   code::manifest_invalid, "entry");
+  expect_scan_fail("escape-entry",
+                   "project = \"s\";\nentry = \"../outside.pit\";\n",
+                   code::manifest_invalid, "entry");
+  expect_scan_fail("escape-source-dir",
+                   "project = \"s\";\nsource_dir = \"../\";\n"
+                   "entry = \"main.pit\";\n",
+                   code::manifest_invalid, "source_dir");
+  expect_scan_fail("abs-source-dir",
+                   "project = \"s\";\nsource_dir = \"/tmp\";\n"
+                   "entry = \"main.pit\";\n",
+                   code::manifest_invalid, "source_dir");
+
+  // Entry naming a directory is not a regular file.
+  const auto dir_entry =
+      make_project("dir-entry", "project = \"s\";\nentry = \"subdir\";\n");
+  std::error_code ec;
+  std::filesystem::create_directories(dir_entry / "src" / "subdir");
+  orchard::project dir_proj(dir_entry);
+  const auto dir_res = dir_proj.scan();
+  CHERRY_CHECK(!dir_res.has_value());
+  if (!dir_res) {
+    CHERRY_CHECK(dir_res.error().kind == code::entry_not_found);
+    CHERRY_CHECK(dir_res.error().message.find("regular file") !=
+                 std::string::npos);
+  }
+
+  // Unknown keys stay allowed (forward compatibility).
+  const auto unknown = make_project(
+      "unknown-key",
+      "project = \"s\";\nentry = \"main.pit\";\nfuture_key = 1;\n");
+  orchard::project unknown_proj(unknown);
+  CHERRY_CHECK(unknown_proj.scan().has_value());
+
+  return cherry_test::report("project-validation");
+}
+
+int test_rescan_state() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto root = make_project("rescan", kValid);
+  orchard::project proj(root);
+  CHERRY_CHECK(proj.scan().has_value());
+  CHERRY_CHECK(proj.scanned());
+
+  // Break the manifest and rescan: stale scanned state must not survive.
+  write_file(root / "build.orchard",
+             "project = \"\";\nentry = \"main.pit\";\n");
+  CHERRY_CHECK(!proj.scan().has_value());
+  CHERRY_CHECK(!proj.scanned());
+  CHERRY_CHECK(proj.modules().empty());
+
+  // Repair it and rescan: modules do not accumulate.
+  write_file(root / "build.orchard", kValid);
+  CHERRY_CHECK(proj.scan().has_value());
+  CHERRY_CHECK(proj.scanned());
+  CHERRY_CHECK(proj.modules().size() == 1);
+
+  return cherry_test::report("project-rescan");
 }
 
 } // namespace
@@ -130,5 +236,7 @@ int main() {
   failures += test_scan_valid();
   failures += test_manifest_forms();
   failures += test_missing_layout();
+  failures += test_manifest_validation();
+  failures += test_rescan_state();
   return failures == 0 ? 0 : 1;
 }

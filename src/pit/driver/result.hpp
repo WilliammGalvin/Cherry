@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <vector>
 
 namespace pit::driver {
 
@@ -13,6 +15,10 @@ enum class compile_status : std::uint8_t {
 struct compile_result {
   compile_status status{compile_status::ok};
   std::uint32_t error_count{0};
+
+  // Every input actually compiled, after @import expansion (canonical
+  // paths). Populated on success paths; empty on failure.
+  std::vector<std::filesystem::path> compiled_inputs;
 
   constexpr bool ok() const { return status == compile_status::ok; }
 

@@ -2151,6 +2151,120 @@ int test_block_scoped_defer() {
   return cherry_test::report("driver-defer-scope");
 }
 
+bool has_filename(const std::vector<std::filesystem::path> &paths,
+                  const char *name) {
+  for (const auto &p : paths) {
+    if (p.filename() == name)
+      return true;
+  }
+  return false;
+}
+
+std::string read_prefix(const std::filesystem::path &path, std::size_t n) {
+  std::ifstream in(path, std::ios::binary);
+  std::string data(n, '\0');
+  in.read(data.data(), static_cast<std::streamsize>(n));
+  data.resize(static_cast<std::size_t>(in.gcount()));
+  return data;
+}
+
+int test_compiled_inputs_and_naming() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  const auto dir = std::filesystem::temp_directory_path() / "cherry-driver";
+  std::filesystem::create_directories(dir);
+  std::error_code ec;
+
+  // Driver surfaces every compiled input, including @import-expanded
+  // files that were not in compile_options::input_paths.
+  const auto helper = write_temp("expmod.pit",
+                                 "public fn answer(): i32 { return 42; }\n");
+  const auto main_src = write_temp(
+      "exp_main.pit",
+      "@import expmod;\nfn main(): i32 { return expmod.answer(); }\n");
+  {
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.emit = pit::driver::emit_kind::exe;
+    opts.input_paths.push_back(main_src);
+    opts.output_path = dir / "exp_main";
+    const auto res = pit::driver::compile(opts, sm);
+    CHERRY_CHECK(res.ok());
+    CHERRY_CHECK(has_filename(res.compiled_inputs, "exp_main.pit"));
+    CHERRY_CHECK(has_filename(res.compiled_inputs, "expmod.pit"));
+    (void)helper;
+  }
+
+  // Default output naming: wasm obj gets the -wasm infix, native obj
+  // does not; the two artifacts are distinct files with distinct magic.
+  const auto obj_src =
+      write_temp("objname.pit", "fn f(): i32 { return 0; }\n");
+  {
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.emit = pit::driver::emit_kind::obj;
+    opts.target = pit::driver::build_target::wasm32;
+    opts.input_paths.push_back(obj_src);
+    CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+    const auto wasm_obj = dir / "objname-wasm.o";
+    CHERRY_CHECK(std::filesystem::exists(wasm_obj));
+    if (std::filesystem::exists(wasm_obj)) {
+      const std::string magic = read_prefix(wasm_obj, 4);
+      CHERRY_CHECK(magic.size() == 4 && magic[0] == '\0' && magic[1] == 'a' &&
+                   magic[2] == 's' && magic[3] == 'm');
+    }
+  }
+  {
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.emit = pit::driver::emit_kind::obj;
+    opts.input_paths.push_back(obj_src);
+    CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+    const auto native_obj = dir / "objname.o";
+    CHERRY_CHECK(std::filesystem::exists(native_obj));
+    if (std::filesystem::exists(native_obj)) {
+      const std::string magic = read_prefix(native_obj, 4);
+      CHERRY_CHECK(magic.size() == 4 &&
+                   static_cast<unsigned char>(magic[0]) == 0x7f &&
+                   magic[1] == 'E');
+    }
+  }
+
+  // Explicit wasm obj path gets the -wasm infix inserted before .o.
+  {
+    std::filesystem::remove(dir / "explicit.o", ec);
+    std::filesystem::remove(dir / "explicit-wasm.o", ec);
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.emit = pit::driver::emit_kind::obj;
+    opts.target = pit::driver::build_target::wasm32;
+    opts.input_paths.push_back(obj_src);
+    opts.output_path = dir / "explicit.o";
+    CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+    CHERRY_CHECK(std::filesystem::exists(dir / "explicit-wasm.o"));
+  }
+
+  // --dump-ir sidecar appends .ll to the full output name.
+  {
+    std::filesystem::remove(dir / "side.ll", ec);
+    std::filesystem::remove(dir / "side.b.ll", ec);
+    common::io::source_manager sm;
+    pit::driver::compile_options opts;
+    opts.emit = pit::driver::emit_kind::exe;
+    opts.dump_ir = true;
+    opts.input_paths.push_back(write_temp(
+        "side_main.pit", "fn main(): i32 { return 0; }\n"));
+    opts.output_path = dir / "side.b";
+    CHERRY_CHECK(pit::driver::compile(opts, sm).ok());
+    CHERRY_CHECK(std::filesystem::exists(dir / "side.b"));
+    CHERRY_CHECK(std::filesystem::exists(dir / "side.b.ll"));
+    CHERRY_CHECK(!std::filesystem::exists(dir / "side.ll"));
+  }
+
+  return cherry_test::report("driver-inputs-naming");
+}
+
 } // namespace
 
 int main() {
@@ -2198,5 +2312,6 @@ int main() {
   failures += test_assignment_sequencing();
   failures += test_main_validation();
   failures += test_block_scoped_defer();
+  failures += test_compiled_inputs_and_naming();
   return failures == 0 ? 0 : 1;
 }
