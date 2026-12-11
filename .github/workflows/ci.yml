@@ -28,8 +28,8 @@ jobs:
             llvm: 22
             werror: ON
           - name: linux-clang-llvm22
-            cc: clang
-            cxx: clang++
+            cc: clang-22
+            cxx: clang++-22
             llvm: 22
             werror: ON
           - name: linux-gcc-llvm23
@@ -38,14 +38,17 @@ jobs:
             llvm: 23
             werror: ON
           - name: linux-clang-llvm23
-            cc: clang
-            cxx: clang++
+            cc: clang-23
+            cxx: clang++-23
             llvm: 23
             werror: ON
 
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
+      # Pin the LLVM install: without LLVM_DIR, find_package can pick a
+      # different preinstalled version (e.g. llvm-17 on the runner).
+      LLVM_DIR: /usr/lib/llvm-${{ matrix.llvm }}/lib/cmake/llvm
 
     steps:
       - uses: actions/checkout@v4
@@ -109,8 +112,8 @@ jobs:
     # Clang, not GCC: GCC's ASan runtime breaks petal's constexpr command
     # validation (handler addresses stop being constant expressions).
     env:
-      CC: clang
-      CXX: clang++
+      CC: clang-22
+      CXX: clang++-22
       ASAN_OPTIONS: detect_leaks=0
       UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
 
