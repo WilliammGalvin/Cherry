@@ -21,6 +21,10 @@
 #include <llvm/IR/Type.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/IR/CFG.h>
+#include <llvm/MC/TargetRegistry.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Target/TargetMachine.h>
+#include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
 
@@ -3874,8 +3878,23 @@ generate(llvm::LLVMContext &ctx, const codegen_input &in) {
     // Canonical wasm32 data layout (matches clang's default).
     mod->setDataLayout("e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128");
   } else {
-    mod->setTargetTriple(
-        llvm::Triple(llvm::sys::getDefaultTargetTriple()));
+    const llvm::Triple triple(llvm::sys::getDefaultTargetTriple());
+    mod->setTargetTriple(triple);
+    // Real native datalayout from the host target machine, mirroring the
+    // wasm branch above: an empty layout computes struct sizes without
+    // ABI padding (@size_of(P{u8, i64}) was 12 instead of 16).
+    llvm::InitializeNativeTarget();
+    std::string tm_error;
+    const llvm::Target *target =
+        llvm::TargetRegistry::lookupTarget(triple, tm_error);
+    if (target != nullptr) {
+      const llvm::TargetOptions options;
+      std::unique_ptr<llvm::TargetMachine> tm(
+          target->createTargetMachine(triple, llvm::sys::getHostCPUName(),
+                                      {}, options, std::nullopt));
+      if (tm)
+        mod->setDataLayout(tm->createDataLayout());
+    }
   }
   generator gen(ctx, mod.get());
 
