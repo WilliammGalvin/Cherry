@@ -110,6 +110,11 @@ signature or local type under the cursor. Neovim users: a shipped
 filetype/syntax/LSP setup lives in
 [editors/nvim](editors/nvim/README.md).
 
+Editor integrations live under [`editors/`](editors/): the
+[VS Code extension](editors/vscode/) (TextMate highlighting plus an LSP
+client) and the Neovim pack in [`editors/nvim/`](editors/nvim/) — see
+each one's README for install steps.
+
 ## Layout
 
 - `src/pit/` — the Pit compiler: `lex` → `parse` (+AST) → `sema` →
