@@ -2220,6 +2220,22 @@ private:
     return true;
   }
 
+  // Allocas for locals and captures hoist to the entry block (like
+  // params) so loop bodies don't stack-allocate per iteration and
+  // the optimizer sees one allocation site. Insert at the front of
+  // the entry block (which may already be terminated by a branch to
+  // a loop header when this runs).
+  llvm::AllocaInst *create_entry_alloca(llvm::Type *ty,
+                                        llvm::IRBuilder<> &builder,
+                                        const std::string &name) {
+    llvm::Function *fn = builder.GetInsertBlock()->getParent();
+    llvm::BasicBlock &entry = fn->getEntryBlock();
+    llvm::IRBuilder<> eb(&entry);
+    if (!entry.empty())
+      eb.SetInsertPoint(&*entry.begin());
+    return eb.CreateAlloca(ty, nullptr, name);
+  }
+
   bool emit_block(node_id block, llvm::IRBuilder<> &builder, llvm::Type *ret_ty,
                   const std::string &fn_name, std::string &error) {
     scope_frame block_scope(*this);
@@ -2429,7 +2445,7 @@ private:
           error = "unsupported local type for '" + name + "'";
           return false;
         }
-        llvm::AllocaInst *uslot = builder.CreateAlloca(uty, nullptr, name);
+        llvm::AllocaInst *uslot = create_entry_alloca(uty, builder, name);
         if (!declare(name, uslot, _cur.tree->lhs(stmt),
                      llvm::dyn_cast<llvm::StructType>(uty), error,
                      type_node_unsigned(_cur.tree->lhs(stmt))))
@@ -2443,7 +2459,7 @@ private:
         if (probe == nullptr)
           return false;
         ty = probe->getType();
-        llvm::AllocaInst *slot = builder.CreateAlloca(ty, nullptr, name);
+        llvm::AllocaInst *slot = create_entry_alloca(ty, builder, name);
         builder.CreateStore(probe, slot);
         if (!declare(name, slot, node_id::none,
                      llvm::dyn_cast<llvm::StructType>(ty), error,
@@ -2461,7 +2477,7 @@ private:
         llvm::Value *v = emit_none(init, ty, builder, error);
         if (v == nullptr)
           return false;
-        llvm::AllocaInst *slot = builder.CreateAlloca(ty, nullptr, name);
+        llvm::AllocaInst *slot = create_entry_alloca(ty, builder, name);
         builder.CreateStore(v, slot);
         if (!declare(name, slot, _cur.tree->lhs(stmt),
                      llvm::dyn_cast<llvm::StructType>(ty), error,
@@ -2474,7 +2490,7 @@ private:
         llvm::Value *v = emit_string_slice(init, ty, builder, error);
         if (v == nullptr)
           return false;
-        llvm::AllocaInst *slot = builder.CreateAlloca(ty, nullptr, name);
+        llvm::AllocaInst *slot = create_entry_alloca(ty, builder, name);
         builder.CreateStore(v, slot);
         if (!declare(name, slot, _cur.tree->lhs(stmt),
                      llvm::dyn_cast<llvm::StructType>(ty), error,
@@ -2491,7 +2507,7 @@ private:
         error += " in initializer of '" + name + "'";
         return false;
       }
-      llvm::AllocaInst *slot = builder.CreateAlloca(ty, nullptr, name);
+      llvm::AllocaInst *slot = create_entry_alloca(ty, builder, name);
       builder.CreateStore(v, slot);
       if (!declare(name, slot, _cur.tree->lhs(stmt),
                    llvm::dyn_cast<llvm::StructType>(ty), error,
@@ -2751,7 +2767,7 @@ private:
       {
         scope_frame capture_scope(*this);
         llvm::AllocaInst *slot =
-            builder.CreateAlloca(elem_ty, nullptr, "capture");
+            create_entry_alloca(elem_ty, builder, "capture");
         builder.CreateStore(payload, slot);
         const std::string name(spelling(extra.capture));
         if (!declare(name, slot, node_id::none,
@@ -3429,7 +3445,7 @@ private:
     llvm::Value *has = builder.CreateExtractValue(cond, 0);
     llvm::Value *payload = builder.CreateExtractValue(cond, 1);
     llvm::AllocaInst *slot =
-        builder.CreateAlloca(elem_ty, nullptr, "capture");
+        create_entry_alloca(elem_ty, builder, "capture");
     builder.CreateStore(payload, slot);
 
     llvm::Function *fn = builder.GetInsertBlock()->getParent();

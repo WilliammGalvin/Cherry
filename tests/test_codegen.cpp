@@ -537,6 +537,37 @@ int test_slice_layout_validation() {
   return cherry_test::report("codegen-slice-valid");
 }
 
+int test_alloca_hoisting() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  bool ok = false;
+  // A local declared inside a branch has its alloca in the entry
+  // block (before the first conditional branch).
+  std::string ir = ir_of(
+      "fn f(c: bool): i32 {\n"
+      "  i32 r = 0;\n"
+      "  if c { i32 inner = 3; r = inner; }\n"
+      "  return r;\n"
+      "}",
+      ok);
+  CHERRY_CHECK(ok);
+  const std::size_t alloca_pos = ir.find("inner = alloca");
+  const std::size_t br_pos = ir.find("br i1");
+  CHERRY_CHECK(alloca_pos != std::string::npos);
+  CHERRY_CHECK(br_pos != std::string::npos);
+  CHERRY_CHECK(alloca_pos < br_pos);
+  // if-let captures also hoist.
+  ir = ir_of(
+      "fn get(b: bool): ?i32 { if b { return 41; } return none; }\n"
+      "fn f(): i32 { if get(true) |v| { return v; } return 0; }",
+      ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("capture = alloca") != std::string::npos);
+
+  return cherry_test::report("codegen-alloca-hoist");
+}
+
 int test_native_datalayout_sizeof() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -584,5 +615,6 @@ int main() {
   failures += test_float_promotion_codegen();
   failures += test_global_validation();
   failures += test_slice_layout_validation();
+  failures += test_alloca_hoisting();
   return failures == 0 ? 0 : 1;
 }
