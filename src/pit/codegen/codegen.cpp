@@ -3379,9 +3379,20 @@ private:
       v = emit_error_value(operand, ret_ty, builder, error);
       if (v == nullptr)
         return nullptr;
+      // Error-value operands always take the error path: branch to a
+      // landing pad that drains deferred actions and returns, leaving
+      // a fresh (unreachable) continuation block for the caller
+      // instead of emitting into the terminated block.
+      llvm::BasicBlock *err_bb =
+          llvm::BasicBlock::Create(_ctx, "try.err", fn);
+      llvm::BasicBlock *ok_bb =
+          llvm::BasicBlock::Create(_ctx, "try.ok", fn);
+      builder.CreateBr(err_bb);
+      builder.SetInsertPoint(err_bb);
       if (!emit_deferred(builder, true, error))
         return nullptr;
       builder.CreateRet(v);
+      builder.SetInsertPoint(ok_bb);
       if (ret_found->second->isVoidTy())
         return llvm::UndefValue::get(llvm::Type::getInt1Ty(_ctx));
       return llvm::UndefValue::get(ret_found->second);

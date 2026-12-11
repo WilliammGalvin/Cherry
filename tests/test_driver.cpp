@@ -1730,6 +1730,30 @@ int test_bare_block() {
   return cherry_test::report("driver-bare-block");
 }
 
+int test_try_error_value() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  // `try error.boom` used as a value: the error path returns from f;
+  // code after the try in f must not corrupt the IR.
+  CHERRY_CHECK(build_run_output(
+      "try_error_value",
+      "error { boom, }\n"
+      "extern fn putchar(i32 c): i32;\n"
+      "fn f(): !i32 {\n"
+      "  errdefer putchar(69);\n"
+      "  i32 v = try error.boom;\n"
+      "  return v + 1;\n"
+      "}\n"
+      "fn main(): i32 {\n"
+      "  !i32 r = f();\n"
+      "  return 11;\n"
+      "}",
+      "E", 11));
+
+  return cherry_test::report("driver-try-error-value");
+}
+
 } // namespace
 
 int main() {
@@ -1769,5 +1793,6 @@ int main() {
   failures += test_binop_promotion();
   failures += test_float_suffix();
   failures += test_bare_block();
+  failures += test_try_error_value();
   return failures == 0 ? 0 : 1;
 }
