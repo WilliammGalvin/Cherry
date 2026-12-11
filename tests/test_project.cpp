@@ -290,6 +290,116 @@ int test_rescan_state() {
   return cherry_test::report("project-rescan");
 }
 
+std::filesystem::path make_outside_dir(const char *name) {
+  const auto dir =
+      std::filesystem::temp_directory_path() / "cherry-proj-outside" / name;
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::filesystem::create_directories(dir);
+  return dir;
+}
+
+int test_symlink_containment() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  using code = orchard::project_error::code;
+  std::error_code ec;
+
+  // src/ symlinked outside the root: canonical source_dir escapes.
+  {
+    const auto root = make_project("symlink-src", kValid);
+    const auto outside = make_outside_dir("symlink-src-out");
+    write_file(outside / "main.pit", "fn main(): void { return; }\n");
+    std::filesystem::remove_all(root / "src", ec);
+    std::filesystem::create_directory_symlink(outside, root / "src", ec);
+    CHERRY_CHECK(!ec);
+    orchard::project proj(root);
+    const auto res = proj.scan();
+    CHERRY_CHECK(!res.has_value());
+    CHERRY_CHECK(!proj.scanned());
+    if (!res) {
+      CHERRY_CHECK(res.error().kind == code::manifest_invalid);
+      CHERRY_CHECK(res.error().message.find("source_dir") !=
+                   std::string::npos);
+    }
+  }
+
+  // Entry file symlinked outside source_dir: canonical entry escapes.
+  {
+    const auto root = make_project("symlink-entry", kValid);
+    const auto outside = make_outside_dir("symlink-entry-out");
+    write_file(outside / "evil.pit", "fn main(): void { return; }\n");
+    std::filesystem::remove(root / "src" / "main.pit", ec);
+    std::filesystem::create_symlink(outside / "evil.pit",
+                                    root / "src" / "main.pit", ec);
+    CHERRY_CHECK(!ec);
+    orchard::project proj(root);
+    const auto res = proj.scan();
+    CHERRY_CHECK(!res.has_value());
+    CHERRY_CHECK(!proj.scanned());
+    if (!res) {
+      CHERRY_CHECK(res.error().kind == code::manifest_invalid);
+      CHERRY_CHECK(res.error().message.find("entry") != std::string::npos);
+    }
+  }
+
+  // A non-entry .pit symlink escaping source_dir is rejected during scan.
+  {
+    const auto root = make_project("symlink-file", kValid);
+    const auto outside = make_outside_dir("symlink-file-out");
+    write_file(outside / "evil.pit", "fn evil(): void { return; }\n");
+    std::filesystem::create_symlink(outside / "evil.pit",
+                                    root / "src" / "evil.pit", ec);
+    CHERRY_CHECK(!ec);
+    orchard::project proj(root);
+    const auto res = proj.scan();
+    CHERRY_CHECK(!res.has_value());
+    CHERRY_CHECK(!proj.scanned());
+    if (!res) {
+      CHERRY_CHECK(res.error().kind == code::manifest_invalid);
+      CHERRY_CHECK(res.error().message.find("evil.pit") !=
+                   std::string::npos);
+    }
+  }
+
+  // Legitimate in-tree symlinks (resolving inside the root) still scan:
+  // a .pit link to a sibling file, an entry link inside source_dir, and
+  // source_dir itself as a link to a directory inside the root.
+  {
+    const auto root = make_project("symlink-inside-file", kValid);
+    std::filesystem::create_symlink(root / "src" / "main.pit",
+                                    root / "src" / "linked.pit", ec);
+    CHERRY_CHECK(!ec);
+    orchard::project proj(root);
+    CHERRY_CHECK(proj.scan().has_value());
+  }
+  {
+    const auto root = make_project("symlink-inside-entry", kValid);
+    write_file(root / "src" / "real_main.pit",
+               "fn main(): void { return; }\n");
+    std::filesystem::remove(root / "src" / "main.pit", ec);
+    std::filesystem::create_symlink("real_main.pit",
+                                    root / "src" / "main.pit", ec);
+    CHERRY_CHECK(!ec);
+    orchard::project proj(root);
+    CHERRY_CHECK(proj.scan().has_value());
+  }
+  {
+    const auto root = make_project("symlink-inside-src", kValid);
+    std::filesystem::create_directories(root / "real_src");
+    write_file(root / "real_src" / "main.pit",
+               "fn main(): void { return; }\n");
+    std::filesystem::remove_all(root / "src", ec);
+    std::filesystem::create_directory_symlink("real_src", root / "src", ec);
+    CHERRY_CHECK(!ec);
+    orchard::project proj(root);
+    CHERRY_CHECK(proj.scan().has_value());
+  }
+
+  return cherry_test::report("project-symlink");
+}
+
 } // namespace
 
 int main() {
@@ -300,5 +410,6 @@ int main() {
   failures += test_missing_layout();
   failures += test_manifest_validation();
   failures += test_rescan_state();
+  failures += test_symlink_containment();
   return failures == 0 ? 0 : 1;
 }

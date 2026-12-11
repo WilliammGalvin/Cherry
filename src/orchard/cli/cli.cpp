@@ -10,6 +10,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <cstdio>
 #include <string>
 #include <system_error>
@@ -108,6 +109,74 @@ std::string normalized_path(const std::filesystem::path &p) {
 
 std::string normalized_std(const std::optional<std::filesystem::path> &std) {
   return std.has_value() ? normalized_path(*std) : std::string{};
+}
+
+// Component-wise `base` prefix test on lexically normal paths.
+bool contained_in(const std::filesystem::path &path,
+                  const std::filesystem::path &base) {
+  auto pit = path.begin();
+  for (auto bit = base.begin(); bit != base.end(); ++bit, ++pit) {
+    if (pit == path.end() || *pit != *bit)
+      return false;
+  }
+  return true;
+}
+
+// Canonicalize `p` resolving symlinks in every existing component
+// (weakly_canonical, so a not-yet-existing tail under a symlinked parent
+// still resolves through the link), plus a final-component symlink even
+// when its target does not exist (which weakly_canonical leaves lexical).
+// Symlinks resolving back inside the base stay allowed. Returns nullopt
+// on resolution failure (loops, unreadable links); callers fail closed.
+std::optional<std::filesystem::path>
+resolve_path(const std::filesystem::path &p) {
+  std::error_code ec;
+  auto current = std::filesystem::absolute(p, ec);
+  if (ec)
+    return std::nullopt;
+  bool settled = false;
+  for (int hops = 0; hops < 40; ++hops) {
+    ec.clear();
+    const auto st = std::filesystem::symlink_status(current, ec);
+    if (ec || st.type() != std::filesystem::file_type::symlink) {
+      settled = true;
+      break;
+    }
+    auto target = std::filesystem::read_symlink(current, ec);
+    if (ec)
+      return std::nullopt;
+    current =
+        target.is_absolute() ? target : current.parent_path() / target;
+  }
+  if (!settled)
+    return std::nullopt;
+  ec.clear();
+  auto resolved = std::filesystem::weakly_canonical(current, ec);
+  if (ec)
+    return std::nullopt;
+  return resolved.lexically_normal();
+}
+
+std::optional<std::filesystem::path>
+canonical_existing(const std::filesystem::path &p) {
+  std::error_code ec;
+  auto canon = std::filesystem::canonical(p, ec);
+  if (ec)
+    return std::nullopt;
+  return canon;
+}
+
+// True when a pre-existing path at `path` (whatever its type, including a
+// broken symlink) resolves outside `canon_dir`. A missing path is fine:
+// its parent directory has already been canonical-checked by the caller.
+bool final_component_escapes(const std::filesystem::path &path,
+                             const std::filesystem::path &canon_dir) {
+  std::error_code ec;
+  const auto st = std::filesystem::symlink_status(path, ec);
+  if (ec || st.type() == std::filesystem::file_type::not_found)
+    return false;
+  const auto resolved = resolve_path(path);
+  return !resolved || !contained_in(*resolved, canon_dir);
 }
 
 std::optional<long long> mtime_count(const std::filesystem::path &p) {
@@ -282,37 +351,71 @@ void write_stamp(const project &proj, const std::filesystem::path &output,
                  const build_request &req,
                  const std::vector<std::filesystem::path> &inputs) {
   const auto stamp = stamp_path_for(output);
-  const auto tmp = std::filesystem::path(
-      stamp.string() + ".tmp-" +
-      std::to_string(static_cast<long long>(::getpid())));
+  std::ostringstream content;
+  content << "cherry-stamp\t1\n";
+  content << "target\t" << target_name(req.target) << '\n';
+  content << "emit\t" << emit_name(req.emit) << '\n';
+  content << "opt\t" << static_cast<long long>(req.opt) << '\n';
+  content << "std\t" << normalized_std(req.std_root) << '\n';
+  content << "dump_ir\t" << (req.dump_ir ? 1 : 0) << '\n';
+  content << "sidecar\t";
+  if (req.dump_ir && req.emit != pit::driver::emit_kind::ir)
+    content << sidecar_path_for(output).string();
+  content << '\n';
+  const std::string manifest_key = normalized_path(proj.manifest_path());
+  if (const auto mt = mtime_count(proj.manifest_path()); mt.has_value())
+    content << "manifest\t" << manifest_key << '\t' << *mt << '\n';
+  std::set<std::string> seen;
+  for (const auto &input : inputs) {
+    const std::string key = normalized_path(input);
+    if (!seen.insert(key).second)
+      continue;
+    if (const auto mt = mtime_count(input); mt.has_value())
+      content << "input\t" << key << '\t' << *mt << '\n';
+  }
+
+  // Unique temp via O_EXCL (pid + counter): never follow a pre-planted
+  // symlink at a predictable temp path.
+  std::filesystem::path tmp;
+  int fd = -1;
   {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out)
-      return;
-    out << "cherry-stamp\t1\n";
-    out << "target\t" << target_name(req.target) << '\n';
-    out << "emit\t" << emit_name(req.emit) << '\n';
-    out << "opt\t" << static_cast<long long>(req.opt) << '\n';
-    out << "std\t" << normalized_std(req.std_root) << '\n';
-    out << "dump_ir\t" << (req.dump_ir ? 1 : 0) << '\n';
-    out << "sidecar\t";
-    if (req.dump_ir && req.emit != pit::driver::emit_kind::ir)
-      out << sidecar_path_for(output).string();
-    out << '\n';
-    const std::string manifest_key = normalized_path(proj.manifest_path());
-    if (const auto mt = mtime_count(proj.manifest_path()); mt.has_value())
-      out << "manifest\t" << manifest_key << '\t' << *mt << '\n';
-    std::set<std::string> seen;
-    for (const auto &input : inputs) {
-      const std::string key = normalized_path(input);
-      if (!seen.insert(key).second)
-        continue;
-      if (const auto mt = mtime_count(input); mt.has_value())
-        out << "input\t" << key << '\t' << *mt << '\n';
+    static int counter = 0;
+    for (int attempt = 0; attempt < 1000 && fd < 0; ++attempt) {
+      auto candidate = std::filesystem::path(
+          stamp.string() + ".tmp-" +
+          std::to_string(static_cast<long long>(::getpid())) + "-" +
+          std::to_string(counter++));
+      const int opened =
+          ::open(candidate.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+      if (opened >= 0) {
+        tmp = std::move(candidate);
+        fd = opened;
+      } else if (errno != EEXIST) {
+        break;
+      }
     }
-    out.flush();
-    if (!out)
-      return;
+  }
+  if (fd < 0)
+    return;
+  const std::string text = content.str();
+  std::size_t written = 0;
+  bool ok = true;
+  while (written < text.size()) {
+    const ssize_t n =
+        ::write(fd, text.data() + written, text.size() - written);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0) {
+      ok = false;
+      break;
+    }
+    written += static_cast<std::size_t>(n);
+  }
+  ::close(fd);
+  if (!ok) {
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
+    return;
   }
   std::error_code ec;
   std::filesystem::rename(tmp, stamp, ec);
@@ -330,7 +433,31 @@ build_result do_build(const build_request &req) {
     return {2, {}};
   }
 
+  // Symlink-aware containment for everything written under build/: a
+  // pre-planted symlink must not redirect the artifact (or the stamp)
+  // outside the project. Links resolving back inside stay allowed, and a
+  // not-yet-existing build/ resolves through the canonical root.
+  const auto canon_root = canonical_existing(root);
+  if (!canon_root) {
+    std::fprintf(stderr, "error: cannot resolve project root '%s'\n",
+                 root.string().c_str());
+    return {2, {}};
+  }
   const auto out_dir = root / "build";
+  {
+    std::error_code ec;
+    const auto st = std::filesystem::symlink_status(out_dir, ec);
+    if (!ec && st.type() != std::filesystem::file_type::not_found) {
+      const auto resolved = resolve_path(out_dir);
+      if (!resolved || !contained_in(*resolved, *canon_root)) {
+        std::fprintf(stderr,
+                     "error: output directory '%s' escapes the project "
+                     "root\n",
+                     out_dir.string().c_str());
+        return {2, {}};
+      }
+    }
+  }
   std::error_code ec;
   std::filesystem::create_directories(out_dir, ec);
   if (ec || !std::filesystem::is_directory(out_dir, ec)) {
@@ -338,8 +465,31 @@ build_result do_build(const build_request &req) {
                  out_dir.string().c_str());
     return {2, {}};
   }
+  const auto canon_build = canonical_existing(out_dir);
+  if (!canon_build || !contained_in(*canon_build, *canon_root)) {
+    std::fprintf(stderr,
+                 "error: output directory '%s' escapes the project root\n",
+                 out_dir.string().c_str());
+    return {2, {}};
+  }
   const auto output = pit::driver::artifact_path_for(
       out_dir / proj.manifest().project, tgt, req.emit);
+  // Reject pre-existing final components (artifact, stamp, IR sidecar)
+  // that resolve outside the canonical build directory before the driver
+  // or the freshness check touches them.
+  const auto check_final = [&](const std::filesystem::path &p) {
+    if (!final_component_escapes(p, *canon_build))
+      return true;
+    std::fprintf(stderr,
+                 "error: output path '%s' escapes the build directory\n",
+                 p.string().c_str());
+    return false;
+  };
+  if (!check_final(output) || !check_final(stamp_path_for(output)))
+    return {2, {}};
+  if (req.dump_ir && req.emit != pit::driver::emit_kind::ir &&
+      !check_final(sidecar_path_for(output)))
+    return {2, {}};
 
   if (!force && output_is_fresh(proj, output, req)) {
     std::printf("up to date: %s\n", output.string().c_str());
