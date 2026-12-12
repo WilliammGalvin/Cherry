@@ -1653,6 +1653,57 @@ int test_visibility_const_return() {
   expect_ok({"fn f(): i32 { i32 x = 2; *i32 p = &x; return *p; }\n"},
             "address of mutable");
 
+  // Const enforcement reaches through field/index targets: a non-pointer
+  // const binding cannot be mutated via a member, and a member's address
+  // cannot escape.
+  expect_fail({"struct P { x: i32; }\n"
+               "fn f(): i32 { const P p = P { x: 1 }; p.x = 41; "
+               "return p.x; }\n"},
+              "cannot assign to constant 'p'");
+  expect_fail({"struct P { x: i32; }\n"
+               "fn f(): i32 { const P p = P { x: 1 }; p.x += 1; "
+               "return p.x; }\n"},
+              "cannot assign to constant 'p'");
+  expect_fail({"struct P { x: i32; }\n"
+               "fn f(): i32 { const P p = P { x: 1 }; *i32 q = &p.x; "
+               "return *q; }\n"},
+              "cannot take the address of const 'p'");
+  expect_fail({"fn f(): i32 { let a: i32[3]; const i32[3] b = a; "
+               "b[0] = 1; return b[0]; }\n"},
+              "cannot assign to constant 'b'");
+  // A const pointer binding still aliases mutable storage: mutating (and
+  // addressing) the pointee stays legal, at sema and build-and-run level.
+  expect_ok({"struct P { x: i32; }\n"
+             "fn f(): i32 { P real = P { x: 1 }; const P* p = &real; "
+             "p.x = 41; *i32 q = &p.x; return *q; }\n"},
+            "const pointer pointee mutation");
+  expect_ok({"fn f(): i32 { i32 real = 1; const *i32 p = &real; "
+             "*p = 41; return *p; }\n"},
+            "const pointer deref mutation");
+  CHERRY_CHECK(build_run_exit(
+      "const_ptr_pointee",
+      "struct P { x: i32; }\n"
+      "fn main(): i32 {\n"
+      "  P real = P { x: 1 };\n"
+      "  const P* p = &real;\n"
+      "  p.x = 41;\n"
+      "  return p.x + 1;\n"
+      "}",
+      42));
+
+  // --- pointer equality requires matching pointees ---
+  expect_fail({"fn f(a: *i32, b: *u8): i32 { if a == b { return 1; } "
+               "return 0; }\n"},
+              "cannot compare");
+  expect_fail({"fn f(a: *i32, b: *u8): i32 { if a != b { return 1; } "
+               "return 0; }\n"},
+              "cannot compare");
+  expect_ok({"fn f(a: *i32, b: *i32): i32 { if a == b { return 1; } "
+             "return 0; }\n"},
+            "matched pointee equality");
+  expect_ok({"fn f<T>(a: T, b: T): bool { return a == b; }\n"},
+            "generic placeholder equality");
+
   // --- missing return ---
   expect_fail({"fn f(): i32 { }\n"}, "missing a return value");
   expect_fail({"fn f(): !i32 { }\n"}, "missing a return value");
