@@ -448,6 +448,59 @@ int test_unsigned_codegen() {
   return cherry_test::report("codegen-unsigned");
 }
 
+// Generic instantiations keyed by mangled name must distinguish Pit
+// type arguments that differ only in signedness or integer width
+// (LLVM types erase signedness, and i16/u16/i128/u128 used to share
+// the label "t"): half<i16> instantiated first must not make
+// half<u16>(65535) reuse the i16 body (spurious out-of-range), and
+// i32/u32 must not share an instantiation either.
+int test_generic_mangle_signedness() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  bool ok = false;
+  std::string ir = ir_of("fn half<T>(a: T): T { return a / 2; }\n"
+                         "fn main(): i32 {\n"
+                         "  i16 s = half<i16>((-4) as i16);\n"
+                         "  u16 u = half<u16>(65535 as u16);\n"
+                         "  return (s as i32) + (u as i32);\n"
+                         "}",
+                         ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("half$i16") != std::string::npos);
+  CHERRY_CHECK(ir.find("half$u16") != std::string::npos);
+  // No udiv check here: `a / 2` promotes a 16-bit operand to the
+  // i32 literal's width, which keeps the division signed.
+  CHERRY_CHECK(ir.find("sdiv") != std::string::npos);
+
+  ir = ir_of("fn half<T>(a: T): T { return a / 2; }\n"
+             "fn main(): i32 {\n"
+             "  i32 s = half<i32>(-4);\n"
+             "  u32 u = half<u32>(3000000000 as u32);\n"
+             "  return (s as i32) + (u as i32);\n"
+             "}",
+             ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("half$i32") != std::string::npos);
+  CHERRY_CHECK(ir.find("half$u32") != std::string::npos);
+  CHERRY_CHECK(ir.find("sdiv") != std::string::npos);
+  CHERRY_CHECK(ir.find("udiv") != std::string::npos);
+
+  // Generic struct types go through the same labels and cache.
+  ir = ir_of("struct Box<T> { v: T; }\n"
+             "fn main(): i32 {\n"
+             "  Box<i16> a = Box<i16> { v: -4 };\n"
+             "  Box<u16> b = Box<u16> { v: 65535 };\n"
+             "  return (a.v as i32) + (b.v as i32);\n"
+             "}",
+             ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("Box<i16>") != std::string::npos);
+  CHERRY_CHECK(ir.find("Box<u16>") != std::string::npos);
+
+  return cherry_test::report("codegen-generic-mangle");
+}
+
 int test_float_promotion_codegen() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -639,6 +692,7 @@ int main() {
   failures += test_codegen_errors();
   failures += test_native_datalayout_sizeof();
   failures += test_unsigned_codegen();
+  failures += test_generic_mangle_signedness();
   failures += test_float_promotion_codegen();
   failures += test_global_validation();
   failures += test_slice_layout_validation();
