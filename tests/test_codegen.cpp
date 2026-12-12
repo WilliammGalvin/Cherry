@@ -501,6 +501,38 @@ int test_generic_mangle_signedness() {
   return cherry_test::report("codegen-generic-mangle");
 }
 
+// A static associated function returning its own generic struct type
+// (`wrap<u16>.new(...)`, the stdlib `map<K, V>.new()` pattern) must
+// produce the same LLVM struct type as the annotated local it is
+// assigned to: the receiver's concrete instantiation carries the
+// type arguments' signedness/labels, while the method signature is
+// lowered through the impl's generic parameters, and both paths must
+// canonicalize to one cache entry. Signed and unsigned instantiations
+// must still stay distinct afterwards.
+int test_generic_struct_static_new() {
+  cherry_test::counter c;
+  cherry_test::active = &c;
+
+  bool ok = false;
+  const std::string ir =
+      ir_of("struct wrap<T> { v: T; }\n"
+            "impl<T> wrap<T> {\n"
+            "  fn new(v: T): wrap<T> { return wrap<T> { v: v }; }\n"
+            "  fn get(self): T { return self.v; }\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "  let a: wrap<i16> = wrap<i16>.new(-4);\n"
+            "  let b: wrap<u16> = wrap<u16>.new(9);\n"
+            "  return (a.get() as i32) + (b.get() as i32);\n"
+            "}",
+            ok);
+  CHERRY_CHECK(ok);
+  CHERRY_CHECK(ir.find("pit.wrap<i16>") != std::string::npos);
+  CHERRY_CHECK(ir.find("pit.wrap<u16>") != std::string::npos);
+
+  return cherry_test::report("codegen-generic-struct-static-new");
+}
+
 int test_float_promotion_codegen() {
   cherry_test::counter c;
   cherry_test::active = &c;
@@ -693,6 +725,7 @@ int main() {
   failures += test_native_datalayout_sizeof();
   failures += test_unsigned_codegen();
   failures += test_generic_mangle_signedness();
+  failures += test_generic_struct_static_new();
   failures += test_float_promotion_codegen();
   failures += test_global_validation();
   failures += test_slice_layout_validation();

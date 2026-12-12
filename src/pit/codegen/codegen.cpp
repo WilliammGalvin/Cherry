@@ -1474,8 +1474,44 @@ private:
       std::string &error,
       const std::vector<std::optional<bool>> &arg_unsigneds = {},
       const std::vector<std::string> &arg_labels = {}) {
+    // Canonicalize signedness/labels before keying: callers reach this
+    // cache through concrete type nodes (signedness + node labels),
+    // generic substitutions (env-bound parameters), or bare LLVM
+    // types with hints, and the same Pit instantiation must land on
+    // one entry / one LLVM type regardless of path. Effective
+    // signedness falls back to an exact integer node label when the
+    // caller did not supply it, and integer labels are re-derived
+    // from the effective signedness so a default-signed hint cannot
+    // split one instantiation (e.g. Box<u16> reached through a
+    // generic parameter) into a second entry. Non-integer labels
+    // keep the caller's node label where supplied (pointer /
+    // optional / array element spelling), else the LLVM label.
+    std::vector<std::optional<bool>> eff_unsigneds(args.size());
+    std::vector<std::string> eff_labels(args.size());
+    for (std::size_t i = 0; i < args.size(); ++i) {
+      std::optional<bool> eff =
+          i < arg_unsigneds.size() ? arg_unsigneds[i] : std::nullopt;
+      const bool have_label =
+          arg_labels.size() == args.size() && !arg_labels[i].empty();
+      if (!eff.has_value() && have_label && args[i]->isIntegerTy()) {
+        const std::string &lab = arg_labels[i];
+        const std::string suffix =
+            std::to_string(args[i]->getIntegerBitWidth());
+        if (lab == "i" + suffix)
+          eff = false;
+        else if (lab == "u" + suffix)
+          eff = true;
+      }
+      eff_unsigneds[i] = eff;
+      if (args[i]->isIntegerTy())
+        eff_labels[i] = type_label(args[i], eff);
+      else if (have_label)
+        eff_labels[i] = arg_labels[i];
+      else
+        eff_labels[i] = type_label(args[i], eff);
+    }
     const struct_key key{entry.unit, static_cast<std::uint32_t>(entry.decl),
-                         args, arg_unsigneds, arg_labels};
+                         args, eff_unsigneds, eff_labels};
     const auto hit = _struct_types.find(key);
     if (hit != _struct_types.end())
       return hit->second;
@@ -1506,12 +1542,7 @@ private:
       for (std::size_t i = 0; i < args.size(); ++i) {
         if (i != 0)
           label += ",";
-        if (arg_labels.size() == args.size())
-          label += arg_labels[i];
-        else
-          label += type_label(args[i],
-                              i < arg_unsigneds.size() ? arg_unsigneds[i]
-                                                       : std::nullopt);
+        label += eff_labels[i];
       }
       label += ">";
     }
@@ -1522,6 +1553,10 @@ private:
     std::vector<std::string> field_names;
     {
       unit_guard guard(*this, entry.unit);
+      // Bind this instantiation's parameters as the ambient env so
+      // nested generic field types (e.g. vector<entry<K, V>>) take
+      // their signedness/labels from these arguments, not the caller.
+      env_guard env(*this, param_names, args, eff_unsigneds);
       for (node_id f : field_nodes) {
         field_names.push_back(std::string(spelling_of(f)));
         llvm::Type *field_type = lower_type_node(_cur.tree->lhs(f), param_names,
@@ -1546,7 +1581,7 @@ private:
                          param_names,
                          std::move(field_names),
                          std::move(field_type_nodes),
-                         arg_unsigneds};
+                         eff_unsigneds};
     _struct_layouts[type] = std::move(layout);
     return type;
   }
@@ -1584,8 +1619,11 @@ private:
 
   bool match_target(node_id target, const struct_entry &receiver,
                     const std::vector<llvm::Type *> &receiver_args,
+                    const std::vector<std::optional<bool>> &receiver_unsigneds,
                     const std::vector<std::string> &generic_names,
-                    std::vector<llvm::Type *> &env, std::string &error) {
+                    std::vector<llvm::Type *> &env,
+                    std::vector<std::optional<bool>> &env_unsigneds,
+                    std::string &error) {
     // _cur must be the impl's unit. Binds impl generic params by unifying
     // the impl target against the concrete receiver instantiation.
     if (_cur.tree->tag(target) == node_tag::type_name) {
@@ -1620,6 +1658,10 @@ private:
             return false;
           }
           env[j] = receiver_args[i];
+          if (j < env_unsigneds.size())
+            env_unsigneds[j] =
+                i < receiver_unsigneds.size() ? receiver_unsigneds[i]
+                                              : std::nullopt;
         }
         if (is_param)
           continue;
@@ -1646,6 +1688,8 @@ private:
     }
     const struct_entry entry = identity->second.entry;
     const std::vector<llvm::Type *> receiver_args = identity->second.args;
+    const std::vector<std::optional<bool>> receiver_unsigneds =
+        identity->second.arg_unsigneds;
     const std::string struct_name = struct_name_of(entry);
     const std::string fn_name =
         receiver->getName().str() + "." + method_name;
@@ -1683,8 +1727,11 @@ private:
       }
 
       std::vector<llvm::Type *> env(impl.generic_names.size(), nullptr);
+      std::vector<std::optional<bool>> env_unsigneds(
+          impl.generic_names.size(), std::nullopt);
       if (!match_target(extra.target_type, entry, receiver_args,
-                        impl.generic_names, env, error))
+                        receiver_unsigneds, impl.generic_names, env,
+                        env_unsigneds, error))
         continue;
       for (llvm::Type *bound : env) {
         if (bound == nullptr) {
@@ -1708,6 +1755,13 @@ private:
         }
       }
 
+      // Bind the impl parameters (with the receiver instantiation's
+      // signedness) as the ambient env while lowering the signature:
+      // generic return/parameter types such as `map<K, V>` must
+      // canonicalize to the receiver's concrete instantiation, not
+      // to the caller's env. The queued body job carries the same
+      // signedness env for the same reason.
+      env_guard method_env(*this, impl.generic_names, env, env_unsigneds);
       std::vector<llvm::Type *> param_types;
       std::vector<std::optional<bool>> param_unsigneds;
       bool first = true;
@@ -1722,7 +1776,7 @@ private:
             return method_callee{};
           param_types.push_back(pt);
           param_unsigneds.push_back(generic_param_unsigned(
-              tree->lhs(pm), impl.generic_names, _env_unsigneds));
+              tree->lhs(pm), impl.generic_names, env_unsigneds));
         }
         first = false;
       }
@@ -1741,7 +1795,8 @@ private:
       _methods[fn_name] = method_entry{fn, takes_receiver};
       _param_unsigned[fn] = param_unsigneds;
       _method_queue.push_back(method_job{fn, impl.unit, method,
-                                         impl.generic_names, env, {}});
+                                         impl.generic_names, env,
+                                         env_unsigneds});
       return method_callee{fn, takes_receiver};
     }
 
@@ -4857,6 +4912,10 @@ private:
     llvm::Type *ret_ty = nullptr;
     {
       unit_guard guard(*this, entry.unit);
+      // Signature generic types must take their signedness/labels
+      // from this instantiation's arguments, not the caller's env.
+      env_guard sig_env(*this, entry.generic_names, type_args,
+                        arg_unsigneds);
       const ast::tree *tree = _cur.tree;
       const auto fe = tree->extra<ast::fn_extra>(tree->lhs_extra(entry.decl));
       for (node_id pm : tree->range<node_id>(fe.params)) {
@@ -5070,6 +5129,7 @@ private:
           llvm::Type *ret_ty = nullptr;
           {
             unit_guard guard2(*this, impl.unit);
+            env_guard sig_env(*this, mgnames, type_args, type_arg_unsigneds);
             for (node_id pm : tree->range<node_id>(fe.params)) {
               llvm::Type *pt = lower_type_node(tree->lhs(pm), mgnames,
                                                type_args, error);
