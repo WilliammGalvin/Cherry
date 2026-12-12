@@ -64,9 +64,16 @@ struct struct_key {
   std::uint32_t unit{0};
   std::uint32_t decl{0};
   std::vector<llvm::Type *> args;
+  // Parallel to `args`: Pit signedness and mangling label of each type
+  // argument. LLVM types erase signedness (i16 and u16 are the same
+  // LLVM type), so neither may be omitted from the cache key.
+  std::vector<std::optional<bool>> arg_unsigneds;
+  std::vector<std::string> arg_labels;
 
   bool operator==(const struct_key &other) const {
-    return unit == other.unit && decl == other.decl && args == other.args;
+    return unit == other.unit && decl == other.decl && args == other.args &&
+           arg_unsigneds == other.arg_unsigneds &&
+           arg_labels == other.arg_labels;
   }
 };
 
@@ -75,6 +82,11 @@ struct struct_key_hash {
     std::size_t h = std::hash<std::uint32_t>{}(key.unit * 31u + key.decl);
     for (llvm::Type *arg : key.args)
       h = h * 31u + std::hash<const void *>{}(arg);
+    for (const auto &u : key.arg_unsigneds)
+      h = h * 31u +
+          std::hash<std::uint32_t>{}(u.has_value() ? (*u ? 1u : 0u) : 2u);
+    for (const std::string &label : key.arg_labels)
+      h = h * 31u + std::hash<std::string>{}(label);
     return h;
   }
 };
@@ -1321,38 +1333,149 @@ private:
         tree->range<node_id>(extra.generic_params).size());
   }
 
-  std::string type_label(llvm::Type *type) {
+  // Mangling label for an LLVM type. LLVM erases Pit signedness (i32
+  // and u32 are the same LLVM type), so integer labels take the
+  // call-site signedness hint (nullopt = signed, matching the
+  // pre-existing defaults for i32/i64): the label is `i<width>` or
+  // `u<width>` with the exact width, so i8/u8, i16/u16, i32/u32,
+  // i64/u64, and i128/u128 never share a label. Optional/error-union
+  // struct types append their element label (built with the same
+  // hint) so ?T/!T instantiations stay distinct.
+  std::string type_label(llvm::Type *type,
+                         std::optional<bool> unsigned_hint = std::nullopt) {
     if (type->isVoidTy())
       return "void";
     if (type->isIntegerTy(1))
       return "bool";
-    if (type->isIntegerTy(8))
-      return "u8";
-    if (type->isIntegerTy(32))
-      return "i32";
-    if (type->isIntegerTy(64))
-      return "i64";
+    if (type->isIntegerTy())
+      return (unsigned_hint.value_or(false) ? "u" : "i") +
+             std::to_string(type->getIntegerBitWidth());
     if (type->isFloatTy())
       return "f32";
     if (type->isDoubleTy())
       return "f64";
     if (type->isPointerTy())
       return "ptr";
-    if (auto *struct_type =
-            llvm::dyn_cast<llvm::StructType>(type))
-      return struct_type->getName().str();
+    if (auto *struct_type = llvm::dyn_cast<llvm::StructType>(type)) {
+      const std::string name = struct_type->getName().str();
+      const auto opt = _optional_elem.find(struct_type);
+      if (opt != _optional_elem.end())
+        return name + type_label(opt->second, unsigned_hint);
+      const auto err = _error_union_elem.find(struct_type);
+      if (err != _error_union_elem.end()) {
+        if (err->second->isVoidTy())
+          return "pit.result.void";
+        return name + type_label(err->second, unsigned_hint);
+      }
+      return name;
+    }
     if (type->isArrayTy())
       return "arr" + std::to_string(type->getArrayNumElements()) + "x" +
              type_label(type->getArrayElementType());
     return "t";
   }
 
+  // Mangling label derived from a Pit type-argument node, for call
+  // sites where the node is available: exact type spelling (through
+  // aliases) where the node is concrete, recursion through
+  // pointer/optional/error-union/array/generic wrappers, and a
+  // fallback to type_label on the substituted LLVM type (with its
+  // signedness hint) for generic parameters bound by the caller.
+  // Constructs mirror type_label above (`pit.optional`, `pit.result`,
+  // `arr<N>x`, `pit.Name<...>`, `ptr`) so a concrete type argument
+  // labels the same whether reached directly or through substitution
+  // of plain integer/struct arguments.
+  std::string type_node_label(
+      node_id n, const std::vector<std::string> &param_names,
+      const std::vector<llvm::Type *> &param_args) {
+    if (n == node_id::none)
+      return "t";
+    switch (_cur.tree->tag(n)) {
+    case node_tag::type_name: {
+      const std::string name(spelling_of(n));
+      for (std::size_t i = 0; i < param_names.size(); ++i) {
+        if (param_names[i] == name && i < param_args.size())
+          return type_label(param_args[i], arg_unsigneds_for(n, param_names));
+      }
+      for (std::size_t i = 0; i < _env_names.size(); ++i) {
+        if (_env_names[i] == name && i < _env_types.size())
+          return type_label(_env_types[i],
+                            i < _env_unsigneds.size() ? _env_unsigneds[i]
+                                                      : std::nullopt);
+      }
+      if (const builtin_info info = builtin_type_info(name);
+          info.ty != nullptr)
+        return type_label(info.ty, info.is_unsigned);
+      const auto alias = _aliases.find(name);
+      if (alias != _aliases.end()) {
+        bool cyclic = false;
+        for (const auto &frame : _alias_stack)
+          cyclic = cyclic || frame == name;
+        if (!cyclic) {
+          _alias_stack.push_back(name);
+          unit_guard guard(*this, alias->second.unit);
+          std::string label = type_node_label(
+              _cur.tree->lhs(alias->second.node), param_names, param_args);
+          _alias_stack.pop_back();
+          return label;
+        }
+        return name;
+      }
+      if (_structs.contains(name))
+        return "pit." + name;
+      return name;
+    }
+    case node_tag::type_pointer:
+      return "ptr" + type_node_label(_cur.tree->lhs(n), param_names, param_args);
+    case node_tag::type_optional:
+      return "pit.optional" +
+             type_node_label(_cur.tree->lhs(n), param_names, param_args);
+    case node_tag::type_error_union: {
+      const std::string inner =
+          type_node_label(_cur.tree->lhs(n), param_names, param_args);
+      if (inner == "void")
+        return "pit.result.void";
+      return "pit.result" + inner;
+    }
+    case node_tag::type_array: {
+      std::string len(spelling_of(_cur.tree->rhs(n)));
+      std::string digits;
+      for (char ch : len) {
+        if (ch != '_')
+          digits += ch;
+      }
+      return "arr" + digits + "x" +
+             type_node_label(_cur.tree->lhs(n), param_names, param_args);
+    }
+    case node_tag::type_generic: {
+      const node_id base = _cur.tree->lhs(n);
+      if (_cur.tree->tag(base) != node_tag::type_name)
+        return "t";
+      std::string label = "pit." + std::string(spelling_of(base)) + "<";
+      const auto args_range =
+          _cur.tree->range<node_id>(_cur.tree->data_range(_cur.tree->rhs(n)));
+      bool first = true;
+      for (node_id a : args_range) {
+        if (!first)
+          label += ",";
+        first = false;
+        label += type_node_label(a, param_names, param_args);
+      }
+      label += ">";
+      return label;
+    }
+    default:
+      return "t";
+    }
+  }
+
   llvm::StructType *instantiate_struct(
       const struct_entry &entry, const std::vector<llvm::Type *> &args,
       std::string &error,
-      const std::vector<std::optional<bool>> &arg_unsigneds = {}) {
+      const std::vector<std::optional<bool>> &arg_unsigneds = {},
+      const std::vector<std::string> &arg_labels = {}) {
     const struct_key key{entry.unit, static_cast<std::uint32_t>(entry.decl),
-                         args};
+                         args, arg_unsigneds, arg_labels};
     const auto hit = _struct_types.find(key);
     if (hit != _struct_types.end())
       return hit->second;
@@ -1383,7 +1506,12 @@ private:
       for (std::size_t i = 0; i < args.size(); ++i) {
         if (i != 0)
           label += ",";
-        label += type_label(args[i]);
+        if (arg_labels.size() == args.size())
+          label += arg_labels[i];
+        else
+          label += type_label(args[i],
+                              i < arg_unsigneds.size() ? arg_unsigneds[i]
+                                                       : std::nullopt);
       }
       label += ">";
     }
@@ -2012,19 +2140,21 @@ private:
           _cur.tree->range<node_id>(_cur.tree->data_range(_cur.tree->rhs(n)));
       std::vector<llvm::Type *> arg_types;
       std::vector<std::optional<bool>> arg_unsigneds;
+      std::vector<std::string> arg_labels;
       for (node_id a : args_range) {
         llvm::Type *arg = lower_type_node(a, param_names, param_args, error);
         if (arg == nullptr)
           return nullptr;
         arg_types.push_back(arg);
         arg_unsigneds.push_back(arg_unsigneds_for(a, param_names));
+        arg_labels.push_back(type_node_label(a, param_names, param_args));
       }
       if (arg_types.size() != generic_count_of(found->second)) {
         error = "wrong number of generic arguments for '" + name + "'";
         return nullptr;
       }
       return instantiate_struct(found->second, arg_types, error,
-                                arg_unsigneds);
+                                arg_unsigneds, arg_labels);
     }
     default:
       error = "unsupported type";
@@ -4696,11 +4826,17 @@ private:
   llvm::Function *get_or_instantiate_generic(
       const std::string &name, const std::vector<llvm::Type *> &type_args,
       std::string &error,
-      const std::vector<std::optional<bool>> &arg_unsigneds = {}) {
+      const std::vector<std::optional<bool>> &arg_unsigneds = {},
+      const std::vector<std::string> &arg_labels = {}) {
     std::string mangled = name;
-    for (auto *ta : type_args) {
+    for (std::size_t i = 0; i < type_args.size(); ++i) {
       mangled += "$";
-      mangled += type_label(ta);
+      if (arg_labels.size() == type_args.size())
+        mangled += arg_labels[i];
+      else
+        mangled += type_label(type_args[i],
+                              i < arg_unsigneds.size() ? arg_unsigneds[i]
+                                                       : std::nullopt);
     }
     const auto hit = _generic_instances.find(mangled);
     if (hit != _generic_instances.end())
@@ -4826,6 +4962,7 @@ private:
         _cur.tree->rhs_extra(n));
     std::vector<llvm::Type *> type_args;
     std::vector<std::optional<bool>> type_arg_unsigneds;
+    std::vector<std::string> type_arg_labels;
     for (node_id tn : _cur.tree->range<node_id>(extra.type_args)) {
       llvm::Type *ty =
           lower_type_node(tn, _env_names, _env_types, error);
@@ -4833,6 +4970,7 @@ private:
         return nullptr;
       type_args.push_back(ty);
       type_arg_unsigneds.push_back(type_node_unsigned(tn));
+      type_arg_labels.push_back(type_node_label(tn, _env_names, _env_types));
     }
 
     // Generic method call (`recv.method<T>(...)`) when the base is a known
@@ -4955,9 +5093,15 @@ private:
             }
           }
           std::string mangled = struct_name + "." + method;
-          for (auto *ta : type_args) {
+          for (std::size_t i = 0; i < type_args.size(); ++i) {
             mangled += "$";
-            mangled += type_label(ta);
+            if (type_arg_labels.size() == type_args.size())
+              mangled += type_arg_labels[i];
+            else
+              mangled += type_label(
+                  type_args[i],
+                  i < type_arg_unsigneds.size() ? type_arg_unsigneds[i]
+                                                 : std::nullopt);
           }
           const auto hit = _generic_instances.find(mangled);
           llvm::Function *fn = nullptr;
@@ -5021,7 +5165,7 @@ private:
       return nullptr;
     }
     llvm::Function *callee = get_or_instantiate_generic(
-        name, type_args, error, type_arg_unsigneds);
+        name, type_args, error, type_arg_unsigneds, type_arg_labels);
     if (callee == nullptr)
       return nullptr;
     const auto arg_ids = _cur.tree->range<node_id>(extra.args);
