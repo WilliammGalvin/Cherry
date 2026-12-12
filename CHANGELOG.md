@@ -4,6 +4,10 @@
 
 ### Added
 
+- Documentation site source under `website/` (Docusaurus, hosted on
+  Vercel at cherry.williamgalvin.me): long-form pages are generated
+  from the root README at build time, so the hosted language/compiler
+  reference cannot drift from the in-repo documentation.
 - Pit language server is now whole-program per project group: open
   buffers are grouped by nearest `build.orchard` ancestor (else workspace
   root, else own directory), `@import`s are followed within the group

@@ -1,0 +1,27 @@
+{
+  "name": "cherry-website",
+  "version": "0.1.0",
+  "description": "Cherry documentation site (Docusaurus). Content lives in ../README.md and per-area READMEs; scripts/sync-readme.mjs generates long-form pages at build time.",
+  "private": true,
+  "scripts": {
+    "docusaurus": "docusaurus",
+    "sync-readme": "node scripts/sync-readme.mjs",
+    "prestart": "node scripts/sync-readme.mjs",
+    "prebuild": "node scripts/sync-readme.mjs",
+    "start": "docusaurus start",
+    "build": "docusaurus build",
+    "serve": "docusaurus serve",
+    "clear": "docusaurus clear"
+  },
+  "dependencies": {
+    "@docusaurus/core": "3.10.2",
+    "@docusaurus/faster": "3.10.2",
+    "@docusaurus/preset-classic": "3.10.2",
+    "@mdx-js/react": "^3.1.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

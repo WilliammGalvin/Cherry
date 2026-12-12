@@ -88,6 +88,14 @@ undecided: do not present invented visuals as settled.
   it again.
 - `build/`, `.cache/`, `Testing/` are gitignored build artifacts; never commit
   them.
+- Documentation site: `website/` (Docusaurus, hosted on Vercel at
+  cherry.williamgalvin.me, production branch `develop`). Long-form pages
+  are generated from the root `README.md` by
+  `website/scripts/sync-readme.mjs` on prebuild/prestart into
+  `website/content/generated/` (gitignored) — edit the README, never the
+  generated pages. Build-check locally with `npm --prefix website ci`
+  and `npm --prefix website run build` (broken links throw); the
+  `Website` workflow build-checks PRs/pushes, Vercel deploys.
 
 ## Targets & includes
 
@@ -372,7 +380,7 @@ undecided: do not present invented visuals as settled.
   slicing syntax — stdlib uses a `slice<T>` struct + `sub()` method.
 - Codegen targets/emit: native (host triple) and wasm32
   (`wasm32-unknown-unknown` + canonical datalayout, via `build --target
-  wasm32`). `emit.cpp` links via `clang -x ir` (`ir` writes `.ll`; wasm exe
+wasm32`). `emit.cpp` links via `clang -x ir` (`ir` writes `.ll`; wasm exe
   adds `-nostdlib -Wl,--no-entry -Wl,--export-all -Wl,--allow-undefined`,
   so `extern fn` decls become `env` imports and every function is exported;
   the `obj` path omits those flags). Sema has already rejected errors

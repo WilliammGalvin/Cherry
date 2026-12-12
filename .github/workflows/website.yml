@@ -1,0 +1,47 @@
+name: Website
+
+# Build-check only: production deployment is handled by Vercel
+# (project rooted at website/, production branch develop,
+# cherry.williamgalvin.me). This workflow just proves the site
+# builds — including the README sync and broken-link checks — on
+# every relevant change.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - 'website/**'
+      - 'README.md'
+      - '.github/workflows/website.yml'
+  pull_request:
+    paths:
+      - 'website/**'
+      - 'README.md'
+      - '.github/workflows/website.yml'
+
+jobs:
+  build:
+    name: website-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Build website
+        run: npm run build

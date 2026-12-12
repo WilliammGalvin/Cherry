@@ -715,6 +715,24 @@ stdlib declaration is an error, so import and call the public surface.
 is exercised by CI (`orchard build --emit ir stdlib/pit/std`) and by the
 `--std` examples. See [stdlib/pit/std/README.md](stdlib/pit/std/README.md).
 
+## Documentation site
+
+This README is also published as a documentation site at
+<https://cherry.williamgalvin.me>, hosted on Vercel. The site source
+lives in [`website/`](website/) (Docusaurus); its long-form pages are
+generated from this README at build time (`website/scripts/sync-readme.mjs`),
+so this file stays canonical — edit here, not in the generated pages.
+Build it locally with:
+
+```sh
+npm --prefix website ci
+npm --prefix website run build
+```
+
+Production deploys come from Vercel watching `develop` (root directory
+`website/`); PRs get preview deployments, and the `Website` workflow
+build-checks every relevant change on GitHub.
+
 ## Editor support
 
 `orchard lsp` runs a Pit language server over stdio (JSON-RPC 2.0,

@@ -6,4 +6,7 @@ dist/
 *.tar.gz
 Testing/
 install/
+website/node_modules/
+website/.docusaurus/
+website/content/generated/
 
