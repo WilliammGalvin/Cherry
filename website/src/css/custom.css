@@ -85,3 +85,32 @@
   color: var(--ifm-color-primary);
   margin-bottom: 0.35rem;
 }
+
+.cherry-pipeline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0.5rem;
+  margin: 1.5rem 0;
+}
+
+.cherry-pipeline-stage {
+  flex: 1 1 9rem;
+  background: var(--ifm-card-background-color);
+  border: 1px solid var(--ifm-color-emphasis-200);
+  border-radius: var(--ifm-card-border-radius, 0.5rem);
+  padding: 0.85rem 1rem;
+  text-align: center;
+}
+
+.cherry-pipeline-arrow {
+  align-self: center;
+  color: var(--ifm-color-primary);
+  font-weight: 700;
+}
+
+.cherry-cta-band {
+  border-top: 3px solid var(--ifm-color-primary);
+  margin-top: 2.5rem;
+  padding-top: 1.5rem;
+}

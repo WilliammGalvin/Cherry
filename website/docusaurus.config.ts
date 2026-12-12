@@ -66,7 +66,21 @@ const config: Config = {
         {
           to: '/',
           position: 'left',
-          label: 'Docs',
+          label: 'Home',
+        },
+        {
+          type: 'dropdown',
+          label: 'Documentation',
+          position: 'left',
+          items: [
+            {to: '/getting-started/', label: 'Getting started'},
+            {to: '/generated/language-lexical-rules', label: 'The Pit language'},
+            {to: '/generated/language-tour', label: 'Language tour'},
+            {to: '/generated/compiler-pipeline', label: 'Compiler pipeline'},
+            {to: '/generated/orchard-projects', label: 'Orchard build driver'},
+            {to: '/generated/standard-library', label: 'Standard library'},
+            {to: '/generated/editor-support', label: 'Editors and LSP'},
+          ],
         },
         {
           href: 'https://github.com/WilliammGalvin/Cherry/tree/develop/examples',
@@ -84,19 +98,44 @@ const config: Config = {
       style: 'dark',
       links: [
         {
-          title: 'Docs',
+          title: 'Documentation',
           items: [
             {
               label: 'Introduction',
               to: '/',
             },
             {
+              label: 'Getting started',
+              to: '/getting-started/',
+            },
+            {
               label: 'The Pit language',
               to: '/generated/language-lexical-rules',
             },
             {
+              label: 'Language tour',
+              to: '/generated/language-tour',
+            },
+          ],
+        },
+        {
+          title: 'Build',
+          items: [
+            {
               label: 'Compiler pipeline',
               to: '/generated/compiler-pipeline',
+            },
+            {
+              label: 'Orchard projects',
+              to: '/generated/orchard-projects',
+            },
+            {
+              label: 'Standard library',
+              to: '/generated/standard-library',
+            },
+            {
+              label: 'Editors and LSP',
+              to: '/generated/editor-support',
             },
           ],
         },
@@ -111,6 +150,19 @@ const config: Config = {
               label: 'Changelog',
               href: 'https://github.com/WilliammGalvin/Cherry/blob/develop/CHANGELOG.md',
             },
+            {
+              label: 'Status and known limits',
+              to: '/generated/status-and-known-limits',
+            },
+            {
+              label: 'Examples',
+              href: 'https://github.com/WilliammGalvin/Cherry/tree/develop/examples',
+            },
+          ],
+        },
+        {
+          title: 'Ecosystem',
+          items: [
             {
               label: 'dot.orchard',
               href: 'https://dotorchard.williamgalvin.me',

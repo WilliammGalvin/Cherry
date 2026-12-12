@@ -96,6 +96,55 @@ stamp-based freshness, and exit-code forwarding — CLI parsing by
 
 </div>
 
+## How Cherry is put together
+
+<div className="cherry-pipeline">
+
+<div className="cherry-pipeline-stage">
+
+**Lex** — tokens, literals, doc comments
+
+</div>
+
+<div className="cherry-pipeline-arrow" aria-hidden="true">→</div>
+
+<div className="cherry-pipeline-stage">
+
+**Parse** — Pit source to AST
+
+</div>
+
+<div className="cherry-pipeline-arrow" aria-hidden="true">→</div>
+
+<div className="cherry-pipeline-stage">
+
+**Sema** — whole-program checks
+
+</div>
+
+<div className="cherry-pipeline-arrow" aria-hidden="true">→</div>
+
+<div className="cherry-pipeline-stage">
+
+**Codegen** — one LLVM module
+
+</div>
+
+<div className="cherry-pipeline-arrow" aria-hidden="true">→</div>
+
+<div className="cherry-pipeline-stage">
+
+**Link** — `clang`, native or wasm32
+
+</div>
+
+</div>
+
+Orchard drives the whole pipeline over `source_dir/**/*.pit` plus
+`@import` expansions, optimizes in-process at `-O1`–`-O3`, and links
+through `clang -x ir`. [The pipeline in full](/generated/compiler-pipeline)
+covers targets, artifact names, and stamp-based freshness.
+
 ## From clone to running program
 
 <ol className="cherry-steps">
@@ -124,6 +173,67 @@ optionals, error unions, and block-scoped `defer`.
 
 </ol>
 
+## Explore the documentation
+
+<div className="cherry-features">
+
+<div className="cherry-feature-card">
+
+### Getting started
+
+Prerequisites, the first build, your first program, and
+troubleshooting — the short path from clone to running code.
+
+[Start here](/getting-started/)
+
+</div>
+
+<div className="cherry-feature-card">
+
+### The Pit language
+
+Programs and modules, literals, types, declarations, statements,
+expressions, typing rules, and what Pit deliberately does not have.
+
+[Language reference](/generated/language-lexical-rules)
+
+</div>
+
+<div className="cherry-feature-card">
+
+### Compiler and Orchard
+
+The pipeline and diagnostics, targets and artifacts, `build.orchard`
+manifests, and every `orchard` command and option.
+
+[Compiler pipeline](/generated/compiler-pipeline)
+
+</div>
+
+<div className="cherry-feature-card">
+
+### Standard library and editors
+
+The opt-in `--std` modules, and the language server: diagnostics,
+hover with docstrings, definition, references, symbols, completion.
+
+[Standard library](/generated/standard-library) · [Editors and LSP](/generated/editor-support)
+
+</div>
+
+</div>
+
+## One ecosystem, three names
+
+Cherry is the whole project; Pit and Orchard are its two halves, and
+the same naming extends to the libraries underneath them:
+[dot.orchard](https://dotorchard.williamgalvin.me) is the configuration
+format `build.orchard` manifests are written in, and
+[petal](https://petal.williamgalvin.me) is the CLI library behind
+`orchard` itself. The Pit standard library — `core`, `alloc`,
+`collections`, `text`, `io`, `os`, `sys` — is opt-in via `--std`
+rather than linked by default.
+
 ## Where it came from
 
 Cherry began as William's first language project in high school and
@@ -131,20 +241,24 @@ returned years later as a simple Pit-to-C transpiler, then grew piece
 by piece into a compiler. That origin sets its principles: freedom
 from legacy compatibility, runnable growth one stage at a time, and
 smallness over completeness — keep the features worth keeping, leave
-out the rest. The ecosystem around it follows the same naming:
-[dot.orchard](https://dotorchard.williamgalvin.me) for configuration,
-[petal](https://petal.williamgalvin.me) for CLIs, and the opt-in Pit
-standard library selected with `--std`.
+out the rest.
 
-## Where to go next
+<div className="cherry-cta-band">
 
-- [Getting started](/getting-started/): prerequisites, first build,
-  troubleshooting.
-- [Standard library](/generated/standard-library): `core`, `alloc`,
-  `collections`, `text`, `io`, `os`, `sys`.
-- [Editors and LSP](/generated/editor-support): diagnostics, hover
-  with docstrings, definition, references, completion.
-- [Status and known limits](/generated/status-and-known-limits):
-  what v0.1.0 (beta) does today — and what it deliberately does not.
-- [Examples](https://github.com/WilliammGalvin/Cherry/tree/develop/examples):
-  a runnable collection, one feature per program.
+### Build it yourself
+
+Clone, build with CMake, and run the C-interop demo — native or as
+WebAssembly. Then browse the
+[examples](https://github.com/WilliammGalvin/Cherry/tree/develop/examples)
+and the [status page](/generated/status-and-known-limits) for what
+v0.1.0 (beta) does today.
+
+<div className="cherry-cta-row">
+
+<a className="button button--primary button--lg" href="/getting-started/">Get started</a>
+
+<a className="button button--secondary button--lg" href="https://github.com/WilliammGalvin/Cherry">View on GitHub</a>
+
+</div>
+
+</div>
