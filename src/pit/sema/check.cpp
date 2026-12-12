@@ -211,6 +211,25 @@ private:
     return nullptr;
   }
 
+  // Root const binding of a field/index/deref chain, if any: walk to
+  // the innermost operand; a `const` local whose type is not a pointer
+  // makes the whole chain immutable. A const pointer binding is fine:
+  // it aliases mutable pointee storage. Sets `root_tok` to the root
+  // identifier's token when the chain is const-rooted.
+  bool const_rooted(node_id target, token_id &root_tok) {
+    node_id cur = target;
+    while (_tree.tag(cur) == node_tag::field_access ||
+           _tree.tag(cur) == node_tag::index ||
+           _tree.tag(cur) == node_tag::deref)
+      cur = _tree.lhs(cur);
+    if (_tree.tag(cur) != node_tag::identifier)
+      return false;
+    root_tok = _tree.main_token(cur);
+    const local_slot *slot = lookup_local(intern_token(root_tok));
+    return slot != nullptr && slot->is_const &&
+           !_cx.types.is_pointer(slot->type);
+  }
+
   // File visibility for top-level defs reached through the shared module
   // scope: same-file use is always allowed; cross-file use requires the
   // declaration to be public (public{}/lone public in its file).
@@ -387,6 +406,13 @@ private:
       if (_tree.tag(target) == node_tag::field_access ||
           _tree.tag(target) == node_tag::index ||
           _tree.tag(target) == node_tag::deref) {
+        token_id root_tok = token_id::none;
+        if (const_rooted(target, root_tok)) {
+          error(root_tok, "cannot assign to constant '" +
+                              std::string(_text(root_tok)) + "'");
+          (void)infer(value);
+          return false;
+        }
         const type_id want = lvalue_type(target);
         if (_tree.tag(value) == node_tag::none_literal) {
           if (!accepts_none(want)) {
@@ -966,8 +992,10 @@ private:
       }
       // The type system has no const-pointee types, so a pointer to a
       // const local would silently allow mutation through it. Diagnose
-      // at address-of instead (limitation: `&const_struct.field` is not
-      // covered, only a plain const local identifier).
+      // at address-of instead: a plain const identifier always, and a
+      // field/index/deref chain rooted at a non-pointer const local.
+      // A const pointer binding may still have its pointee addressed
+      // (`&p.x`, `&*p`).
       if (tag == node_tag::identifier) {
         const name_id base_name = intern_token(_tree.main_token(base));
         if (const local_slot *local = lookup_local(base_name);
@@ -975,6 +1003,14 @@ private:
           error(_tree.main_token(n),
                 "cannot take the address of const '" +
                     std::string(_text(_tree.main_token(base))) + "'");
+          return type_id::error;
+        }
+      } else {
+        token_id root_tok = token_id::none;
+        if (const_rooted(base, root_tok)) {
+          error(_tree.main_token(n),
+                "cannot take the address of const '" +
+                    std::string(_text(root_tok)) + "'");
           return type_id::error;
         }
       }
@@ -1077,8 +1113,22 @@ private:
         return type_id::bool_;
       // Pointer equality: `p == 0 as u8*`, `a == b` for same pointee.
       if ((_tree.tag(n) == node_tag::eq || _tree.tag(n) == node_tag::ne) &&
-          _cx.types.is_pointer(lhs) && _cx.types.is_pointer(rhs))
+          _cx.types.is_pointer(lhs) && _cx.types.is_pointer(rhs)) {
+        const type_id lhs_elem = _cx.types.elem_of(lhs);
+        const type_id rhs_elem = _cx.types.elem_of(rhs);
+        // Generic placeholders (and pointers to them) stay permissive:
+        // their concrete pointee is only known at monomorphization.
+        if (!_cx.types.is_generic_param(lhs) &&
+            !_cx.types.is_generic_param(rhs) &&
+            !_cx.types.is_generic_param(lhs_elem) &&
+            !_cx.types.is_generic_param(rhs_elem) && lhs_elem != rhs_elem) {
+          error(_tree.main_token(n),
+                "cannot compare " + _cx.type_name(lhs) + " with " +
+                    _cx.type_name(rhs) +
+                    ": pointer operands must have the same pointee type");
+        }
         return type_id::bool_;
+      }
       // Generic placeholders compare like their concrete types will.
       if (_cx.types.is_generic_param(lhs) ||
           _cx.types.is_generic_param(rhs))
