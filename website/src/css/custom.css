@@ -1,6 +1,87 @@
 /**
- * Minimal site styling. Cherry's visual identity (palette, logo,
+ * Homepage layout only. Cherry's visual identity (palette, logo,
  * typography) is undecided — see ../AGENTS.md ("do not present
- * invented visuals as settled") — so v1 ships with Docusaurus'
- * default Infima theme and only layout-neutral tweaks here.
+ * invented visuals as settled") — so everything below uses the
+ * default Infima theme variables and introduces no brand assets,
+ * colors, or fonts of its own.
  */
+
+.cherry-hero {
+  padding: 2.5rem 0 1rem;
+}
+
+.cherry-eyebrow {
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ifm-color-primary);
+  margin-bottom: 0.75rem;
+}
+
+.cherry-hero h1 {
+  font-size: 2.6rem;
+  line-height: 1.15;
+  margin-bottom: 1rem;
+  max-width: 22ch;
+}
+
+.cherry-lede {
+  font-size: 1.15rem;
+  line-height: 1.6;
+  max-width: 62ch;
+}
+
+.cherry-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 1.5rem 0 2rem;
+}
+
+.cherry-hero-code {
+  max-width: 44rem;
+}
+
+.cherry-features {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 1rem;
+  margin: 2rem 0;
+}
+
+.cherry-feature-card {
+  background: var(--ifm-card-background-color);
+  border: 1px solid var(--ifm-color-emphasis-200);
+  border-radius: var(--ifm-card-border-radius, 0.5rem);
+  padding: 1.25rem 1.25rem 0.75rem;
+}
+
+.cherry-feature-card h3 {
+  margin-top: 0;
+  margin-bottom: 0.5rem;
+}
+
+.cherry-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 1rem;
+  margin: 1.5rem 0 2rem;
+  counter-reset: cherry-step;
+  list-style: none;
+  padding-left: 0;
+}
+
+.cherry-steps li {
+  border-top: 3px solid var(--ifm-color-primary);
+  padding-top: 0.75rem;
+}
+
+.cherry-steps li::before {
+  counter-increment: cherry-step;
+  content: counter(cherry-step, decimal-leading-zero);
+  display: block;
+  font-weight: 700;
+  color: var(--ifm-color-primary);
+  margin-bottom: 0.35rem;
+}

@@ -10,6 +10,7 @@ const sidebars: SidebarsConfig = {
       label: 'Getting started',
       items: [
         'index',
+        'getting-started/index',
         'getting-started/first-program',
         'generated/building-cherry',
       ],
