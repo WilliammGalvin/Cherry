@@ -5,6 +5,9 @@ CMake C++23 monorepo: `pit` (language compiler) + `orchard` (build driver).
 work happens on separate worktree branches. There is no `dev/pit` branch (it
 survives only as a stale CI trigger). CMake files are the source of truth.
 `docs/` was removed (recreated elsewhere) — do not re-add prose docs here.
+In-repo user documentation lives in the root `README.md` (plus per-area
+READMEs under `examples/`, `editors/`, and `stdlib/`); keep those accurate
+instead of recreating `docs/`.
 
 ## Identity
 
@@ -25,7 +28,7 @@ compiler through incremental work at each stage. The pipeline made it
 possible to build the language piece by piece, and William grew to love both
 that process and the study of programming languages. This story is the
 inspiration that should shape future documentation, the website and the
-README (kept outside this repo; see above on `docs/`).
+README (the in-repo `README.md` at the root; see above on `docs/`).
 
 Principles that should guide future work:
 
@@ -107,7 +110,9 @@ undecided: do not present invented visuals as settled.
   opt → clang over `common::io::source_manager`. `orchard build` passes the
   scanned inputs and an explicit output `<root>/build/<project>`; the
   standalone driver API derives its output from the first input instead.
-  `exe` output requires `fn main(): i32`.
+  `exe` output requires `fn main(): i32` — checked post-codegen on the
+  LLVM return type only; `main` parameters are not inspected, and
+  `orchard run` supplies none (native `argc == 1`).
 - CLI parsing is `petal::petal` (`orchard::cli` in `src/orchard/cli/`). petal
   configs are `constexpr` structs whose option/positional arrays must have
   static storage duration (`inline constexpr` at namespace scope in
@@ -155,7 +160,8 @@ undecided: do not present invented visuals as settled.
   invisible, and
   `run` builds if stale (either target), then fork/execs native (no args) or
   runs wasm32 via an embedded temp node shim (bridges only
-  `env.puts`/`env.putchar`), forwarding exit status (signal → 128). `lsp`
+  `env.puts`/`env.putchar`), forwarding exit status (signal → 128 + signo).
+  `lsp`
   runs the Pit language server on stdio (see below).
 - `tests/` — 12 executables + `support/test.hpp` (CHECK macros, no framework).
   Fixtures are inline, under temp dirs, or `examples/build_sys_test/`.
@@ -163,10 +169,12 @@ undecided: do not present invented visuals as settled.
   flow, structs/methods/generics, optionals, error unions/`defer`, pointers/
   casts, globals/`@size_of`, extern `puts` stdout, wasm magic) plus
   sema-failure and stop-after-stage cases. `@import` expansion is covered
-  (`test_compiled_inputs_and_naming` checks `compiled_inputs` naming);
-  real `--std` `std_root` resolution has no CTest coverage (`test_cli`
-  uses `--std` only as a freshness key).
-  `test_codegen` checks IR text for `@main`; `test_cli` drives the real
+  (`test_compiled_inputs_and_naming` checks `compiled_inputs` naming),
+  including real `--std` `std_root` resolution (`test_std_import_runs`
+  sets `opts.std_root` to the canonical stdlib and runs `min<i32>` → 40;
+  `test_cli` additionally uses `--std` as a freshness key).
+  `test_codegen` checks IR text (`@main`, unsigned/float promotion, global
+  and slice-layout validation, native datalayout/`@size_of`); `test_cli` drives the real
   petal CLI (`help`/`--version`/unknown/`check`/`build` variants/`run`
   incl. wasm32-under-node; petal streams via `ostringstream` plus fd-1
   capture for handler `printf`); `test_stdlib` lex/parses the canonical
@@ -176,30 +184,58 @@ undecided: do not present invented visuals as settled.
 
 - `src/pit/lsp/` implements a JSON-RPC 2.0 server over stdio
   (`pit::lsp::run(istream, ostream, version)`, runnable as `orchard lsp`):
-  `initialize` (full sync, hover provider, `serverInfo` "pit-lsp"/version) /
-  `initialized`, full-sync `didOpen`/`didChange` (first change only) /
-  `didClose` (publishes clearing diagnostics, then erases the doc) with
-  `publishDiagnostics`, `hover`, `shutdown`/`exit`; unknown requests get
-  `-32601` — there is no definition/references/completion. No third-party
-  JSON — `json.{hpp,cpp}` is a hand-rolled value model, parser, and
-  serializer.
-- Diagnostics are per single document, not whole-program: the LSP runs its
-  own lex → parse → single-file sema sequence and never follows `@import`
-  (a lex failure publishes only the lex error, a parse failure pre-empts
-  sema, and signature errors pre-empt body checking). Ranges are 0-based;
-  severity maps error → 1, warning → 2, note → Information (3).
+  `initialize` (full sync; hover, definition, references, documentSymbol
+  providers; completion with triggerCharacters `["."]`; `serverInfo`
+  "pit-lsp"/version) / `initialized`, full-sync `didOpen`/`didChange`
+  (all changes applied in order, last valid text wins) / `didClose`
+  (publishes clearing diagnostics, then erases the doc) with
+  `publishDiagnostics`, `hover`, `definition`, `references`,
+  `documentSymbol`, `completion`, `shutdown`/`exit`; unknown requests get
+  `-32601`. Lifecycle: anything but `exit` before `initialize` gets
+  `-32002`, requests after `shutdown` get `-32600`, and `run()` returns 0
+  only after shutdown+exit (1 on EOF/`exit` alone), with a 16 MiB
+  Content-Length cap. No third-party JSON — `json.{hpp,cpp}` is a
+  hand-rolled value model, parser, and serializer.
+- Analysis is whole-program per project group, mirroring the driver: open
+  buffers are grouped by nearest `build.orchard` ancestor (else workspace
+  root, else own directory; non-`file:` documents stay single-file and
+  never follow imports), each group gets one shared `sema_context`, and
+  `@import`s are followed within the group (unopened files load from disk
+  on demand; buffer text wins; cycles dedupe). A lex failure publishes
+  only the lex error for that unit, a parse failure pre-empts sema for
+  that unit only (other units still analyze), a missing import is a
+  per-importer diagnostic that does not stop the rest, and any sema
+  (signature-phase) error pre-empts body checking — hence all hover/
+  definition/references/completion resolutions — group-wide. Ranges are
+  0-based; severity maps error → 1, warning → 2, note → Information (3).
+  The stdlib resolves from `initializationOptions.stdRoot` if given,
+  else by searching workspace/file ancestors for `stdlib/pit/std/src`;
+  the first discovered root is cached session-wide (not per group).
 - Hover matches tokens recorded during sema body checking (`resolved_use`
   in `sema/check.hpp`: fn definitions, params, locals/globals, fields,
-  methods, calls); detail strings are copied into per-document resolutions
-  (the document also retains its `sema_context` until reanalysis/close);
-  rendered as a ```pit code block, e.g. `extern fn puts(s: *u8): i32`.
+  methods, calls, captures); detail strings are copied into per-unit
+  resolutions and rendered as a ```pit code block, e.g.
+  `extern fn puts(s: *u8): i32`, plus any `///`/`/** */` doc comment
+  attached to the target fn/struct (methods included; constants/fields
+  get no doc even when documented). Definition/references resolve through
+  the same records (`def`/`def_file`/`def_token` identity, incl.
+  declaration-token requests for locals); document symbols are
+  hierarchical (methods nested under their struct, `const`/`static` =
+  kind 14) with `range == selectionRange == name-token range`; completion
+  is a textual v1 (member access incl. call-result receivers; generic-call
+  and indexing receivers return nothing; bare context = 25 keywords +
+  visible defs + enclosing params/locals, block-insensitive, no captures;
+  items unfiltered/unsorted, client filters).
 - Positions convert between byte offsets and UTF-16 code units in both
   directions; documents are keyed by URI and re-analyzed wholesale on
   every change.
 - `tests/test_lsp.cpp` drives `run(istream, ostream, version)` in-process
   with scripted sessions (no subprocesses): JSON round-trip,
-  initialize/shutdown/exit, a broken-then-fixed file, hover on a call and
-  on a definition, unknown-method handling.
+  initialize/shutdown/exit lifecycle and codes, a broken-then-fixed file,
+  hover on a call and on a definition (incl. docstrings and UTF-16),
+  definition/references/documentSymbol/completion, multi-file and
+  per-project-group analysis, selective-import privacy, stdRoot
+  resolution, load-on-demand of unopened files, unknown-method handling.
 - Probe the `orchard lsp` binary with piped JSON when behavior is in doubt,
   not just the test harness.
 
@@ -234,7 +270,7 @@ undecided: do not present invented visuals as settled.
   requires for `exe` output.
 - `pit::sema` runs in full on every `orchard build`/`run` (in driver
   `compile`, before codegen; `orchard check` only scans/prints the manifest,
-  and the LSP runs its own single-file pass): `driver/sema.cpp` collects all
+  and the LSP mirrors this whole-program pass per project group): `driver/sema.cpp` collects all
   files' top-level decls into one shared module scope, validates selective
   `@import`s, resolves signatures (structs/impls/aliases/globals), then
   checks bodies per file only if no errors so far. Body checking covers
@@ -247,13 +283,25 @@ undecided: do not present invented visuals as settled.
   `@size_of`, pointer arithmetic, boolean conditions, and loop discipline —
   all as `path:line:col` diagnostics with notes. Generic static calls,
   generic methods on generic structs, and qualified type paths (`mod.Type`)
-  are rejected. `public`/`private` blocks are enforced (at most one of
-  each per file): same-file use is always allowed, cross-file references,
+  are rejected. `public`/`private` blocks are enforced (at most one braced
+  block of each kind per file — lone `public`/`private` prefixes are not
+  counted by the parser's block counters, so multiple lone prefixes are
+  possible): same-file use is always allowed, cross-file references,
   methods, and selective `@import`s require `public` (`check_visible`/
   `method_visible` in `check.cpp`, `_check_visible` in `resolve.cpp`,
-  driver selective-import validation); only struct fields are unchecked.
-  `mod.name` still falls back to the bare global. Codegen errors carry the
-  same locations via `format_location`.
+  driver selective-import validation); struct fields are unchecked, a
+  selective import is only checked for existence/publicness (not bound to
+  the named module path), and `@import` presence does not gate name use
+  (shared scope). `mod.name` still falls back to the bare global when the
+  base is neither a local nor a struct/fn name. Diagnostic columns count
+  bytes; sema emits no warnings (unused locals/params/imports are
+  silent). Codegen errors carry the same locations via `format_location`.
+  `try` does not cross-check its payload against the enclosing
+  function's success type (annotated bindings convert, direct mismatched
+  returns are rejected at the return check). `const` is enforced through
+  field/index/deref chains rooted at a non-pointer const local (a const
+  pointer binding still aliases a mutable pointee), and pointer `==`/`!=`
+  requires equal pointee types (generic placeholders exempt).
 - `examples/` holds the runnable collection (see `examples/README.md` for the
   index: hello, countdown, fizzbuzz, factorial, fibonacci, floats, chars,
   multi, print_hello — plus `hello_std`, `std_demo`, `std_modules`, which
@@ -308,12 +356,19 @@ undecided: do not present invented visuals as settled.
   targeting std `slice<u8>` lowers to `{ptr, len}`), char literals,
   `if`/`else` + if-let, `while`/`while-let`/`for` with `break`/`continue`,
   optionals (`?T`, `none`, `??` incl. `?? return/break/continue`), error
-  unions (`!T`, `error.X`, `try`), and fn-scoped `defer`/`errdefer`. Types:
+  unions (`!T`, `error.X`, `try`), and block-scoped `defer`/`errdefer`
+  (LIFO at block exit/return/break/continue; `errdefer` also on error
+  propagation through the block). Types:
   `void`, `bool`, `i8`–`i128`/`u8`–`u128` (signed/unsigned share LLVM
-  widths), `isize`/`usize`, `f32`/`f64`, `error`, `*T`/`T*`, `[N]T`,
+  widths), `isize`/`usize`, `f32`/`f64`, `error`, `*T`/`T*`, `T[N]`
+  (postfix — `[N]T` does not parse),
   structs/aliases, `?T`, `!T` (mixed int/float converts like C; unsigned
   comparisons, division, conversions, and literals follow unsigned
-  semantics). No
+  semantics). Generic mangling labels are signedness/width-exact from
+  Pit type-argument nodes at call sites (`type_node_label`; struct keys
+  carry arg unsigneds+labels) — residual: pointer/array element
+  signedness reached only through generic-parameter substitution labels
+  less precisely. No
   slicing syntax — stdlib uses a `slice<T>` struct + `sub()` method.
 - Codegen targets/emit: native (host triple) and wasm32
   (`wasm32-unknown-unknown` + canonical datalayout, via `build --target

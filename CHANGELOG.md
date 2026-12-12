@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+### Added
+
+- Pit language server is now whole-program per project group: open
+  buffers are grouped by nearest `build.orchard` ancestor (else workspace
+  root, else own directory), `@import`s are followed within the group
+  (unopened files load from disk on demand), and one shared sema context
+  mirrors the driver. New capabilities alongside diagnostics and hover:
+  go-to-definition, references, hierarchical document symbols, and
+  completion (member access incl. call-result receivers, plus a bare
+  keyword/visible-def/local set) with `.` as trigger character.
+  `initializationOptions.stdRoot` (or a workspace ancestor search) locates
+  the Pit standard library; doc comments (`///`, `/** … */`) on functions
+  and structs surface in hover and completion.
+- Editor support: VS Code extension (TextMate grammar + LSP client) and a
+  Neovim pack (filetype/syntax/LSP setup, incl. a LazyVim snippet) under
+  `editors/`. Both grammars cover all 25 lexer keywords.
+- Standard library docstrings across `core`, `alloc`, `collections`,
+  `text`, `io`, `os`, and `sys`.
+
+### Fixed
+
+- Generic mangling labels are now signedness- and width-exact (derived
+  from Pit type-argument nodes at call sites; struct cache keys include
+  argument signedness/labels), so instantiations such as `half<i16>` and
+  `half<u16>` no longer collide and reuse the wrong body.
+- Sema now enforces `const` through field/index/deref chains rooted at a
+  non-pointer const local (assignment and address-of), while a const
+  pointer binding may still mutate its pointee.
+- Pointer `==`/`!=` now requires equal pointee types (generic
+  placeholders remain permissive).
+
+### Documentation
+
+- README rewritten as a Pit language and compiler-pipeline reference
+  built from the implementation and tests. Corrections include: array
+  types are postfix `T[N]` (not `[N]T`), `defer`/`errdefer` are
+  block-scoped, the executable `fn main(): i32` check inspects only the
+  return type (parameters are not rejected; `orchard run` supplies none),
+  and known remaining quirks (`try` payload conversion rules, unchecked
+  struct-field visibility, unbound selective imports, substituted
+  pointer/array mangling labels) are listed as implemented.
+
 ## 0.1.0 - 2026-12-11
 
 First public release: one source file in, a runnable program out — on Linux
@@ -18,7 +60,7 @@ and in the browser. Pins: petal v2.0.0, dotorchard v1.0.1, LLVM 17...23
   structs with `impl` blocks and methods, generics, optionals (`?T`, `??`),
   error unions (`!T`, `try`, `error.X`, `defer` / `errdefer`), `as` casts,
   and `@size_of`. Types: `void`, `bool`, `i8`–`i128` / `u8`–`u128`,
-  `isize` / `usize`, `f32` / `f64`, `error`, `*T` / `T*`, `[N]T`, structs
+  `isize` / `usize`, `f32` / `f64`, `error`, `*T` / `T*`, `T[N]`, structs
   and aliases, `?T`, `!T`.
 - Two compile targets: native executables and `wasm32-unknown-unknown`
   modules (`build --target wasm32`; wasm obj/ir artifacts carry a `-wasm`
