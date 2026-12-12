@@ -32,6 +32,10 @@
   pointer binding may still mutate its pointee.
 - Pointer `==`/`!=` now requires equal pointee types (generic
   placeholders remain permissive).
+- Generic struct instantiation is canonicalized across label paths
+  (concrete type nodes vs. method/generic signature substitution), so
+  e.g. `map<u8, u8>.new()` no longer splits one Pit type into two LLVM
+  struct types and fails conversion.
 
 ### Documentation
 
